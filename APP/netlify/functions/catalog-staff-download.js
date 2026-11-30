@@ -16,7 +16,7 @@ export const createCatalogStaffDownloadHandler = (dependencies = {}) => async (e
     if (!session) return jsonResponse({ error: 'Employee catalog access is required.' }, 401);
 
     const url = new URL(CATALOG_PUBLIC_URL);
-    url.searchParams.set('download', 'Prime-Line-Catalog-Autumn-2026.pdf');
+    url.searchParams.set('download', 'Prime-Line-Catalog.pdf');
     return {
       statusCode: 302,
       headers: {

@@ -1628,7 +1628,7 @@ test('staff download requires an employee session and returns the existing publi
     getEmployeeSession: async () => ({ email: 'sales@primelinedist.com', resource: 'catalog-pdf' })
   })(makeEvent('GET'));
   assert.equal(response.statusCode, 302);
-  assert.equal(response.headers.Location, `${CATALOG_PUBLIC_URL}?download=Prime-Line-Catalog-Autumn-2026.pdf`);
+  assert.equal(response.headers.Location, `${CATALOG_PUBLIC_URL}?download=Prime-Line-Catalog.pdf`);
   assert.equal(response.headers['Cache-Control'], 'no-store');
 });
 

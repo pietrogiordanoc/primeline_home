@@ -13,7 +13,7 @@ export const GUEST_INVITATION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
 export const GUEST_VERIFICATION_LIFETIME_MS = 15 * 60 * 1000;
 export const GUEST_SESSION_LIFETIME_SECONDS = 7 * 24 * 60 * 60;
 export const GUEST_DEVICE_COOKIE_MAX_AGE_SECONDS = 400 * 24 * 60 * 60;
-export const CATALOG_PUBLIC_URL = 'https://fcdrjlzqrbvnbsehkqgm.supabase.co/storage/v1/object/public/PDF%20Catalog/Autumn%202026.pdf';
+export const CATALOG_PUBLIC_URL = 'https://fcdrjlzqrbvnbsehkqgm.supabase.co/storage/v1/object/public/PDF%20Catalog/catalogpdf.pdf';
 export const GUEST_DURATIONS = Object.freeze({
   '24-hours': '24 Hours',
   '7-days': '7 Days',

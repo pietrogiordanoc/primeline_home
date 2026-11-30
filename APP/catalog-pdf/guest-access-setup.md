@@ -1,8 +1,10 @@
 # Catalog Guest Access
 
-Guest and staff catalog views use the existing public Autumn 2026 PDF:
+Guest and staff catalog views use the current public catalog PDF:
 
-`https://fcdrjlzqrbvnbsehkqgm.supabase.co/storage/v1/object/public/PDF%20Catalog/Autumn%202026.pdf`
+`https://fcdrjlzqrbvnbsehkqgm.supabase.co/storage/v1/object/public/PDF%20Catalog/catalogpdf.pdf`
+
+For each new edition, replace the file at this exact bucket and path without renaming it. Browsers may temporarily show a cached previous edition after replacement.
 
 No private bucket or storage setup is required. The guest PDF endpoint checks the active guest session and then returns this public URL. Staff download still requires an authorized employee catalog session. Web-to-PDF staff transfers additionally require the server-side Supabase credentials described below.
 
