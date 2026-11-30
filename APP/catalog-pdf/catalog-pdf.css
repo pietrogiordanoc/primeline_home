@@ -19,7 +19,7 @@ body{
   justify-content: flex-end;
   gap: 10px;
 }
-@media (max-width: 900px){
+@media (max-width: 1200px){
   .catalog-header{flex-wrap:wrap;gap:8px}
   .catalog-header-actions{flex:1 1 auto;min-width:0;flex-wrap:wrap}
 }
@@ -58,7 +58,7 @@ body{
   stroke-linejoin: round;
   stroke-width: 1.7;
 }
-.catalog-brand{ display: block; }
+.catalog-brand{ display: block; flex: none; }
 .catalog-brand img{
   display: block;
   width: clamp(125px, 10vw, 150px);
@@ -69,7 +69,6 @@ body{
   margin: 0 auto;
   padding: 18px 0 20px;
 }
-.catalog-heading{ margin-bottom: 12px; }
 .catalog-eyebrow{
   display: block;
   margin-bottom: 4px;
@@ -78,12 +77,6 @@ body{
   font-weight: 600;
   letter-spacing: .16em;
   text-transform: uppercase;
-}
-.catalog-heading h1{
-  margin: 0;
-  color: var(--pl-navy);
-  font-size: clamp(25px, 2.5vw, 32px);
-  line-height: 1.15;
 }
 .catalog-access-status{
   margin: 0;
@@ -246,8 +239,6 @@ body{
     width: calc(100% - 32px);
     padding: 14px 0 24px;
   }
-  .catalog-heading{ margin-bottom: 12px; }
-  .catalog-heading h1{ max-width: 540px; font-size: clamp(23px, 6vw, 30px); }
   .catalog-viewer{
     height: calc(100svh - 180px);
     min-height: 380px;
@@ -266,6 +257,5 @@ body{
     flex-wrap: wrap;
   }
   .catalog-main{ padding-top: 12px; padding-bottom: 12px; }
-  .catalog-heading h1{ font-size: clamp(22px, 7vw, 28px); }
   .catalog-viewer{ height: calc(100svh - 225px); min-height: 340px; }
 }
