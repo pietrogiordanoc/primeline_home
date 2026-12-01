@@ -6,6 +6,15 @@ const viewerStatus = document.querySelector('#catalogViewerStatus');
 const viewerError = document.querySelector('#catalogViewerError');
 const viewerRetry = document.querySelector('#catalogViewerRetry');
 const frame = document.querySelector('#catalogFrame');
+const openWeeklySpecials = document.querySelector('#openWeeklySpecials');
+const catalogSpecials = document.querySelector('#catalogSpecials');
+const backToMagazine = document.querySelector('#backToMagazine');
+const catalogSpecialsLoading = document.querySelector('#catalogSpecialsLoading');
+const catalogSpecialsError = document.querySelector('#catalogSpecialsError');
+const catalogSpecialsErrorMessage = document.querySelector('#catalogSpecialsErrorMessage');
+const catalogSpecialsEmpty = document.querySelector('#catalogSpecialsEmpty');
+const catalogSpecialsImages = document.querySelector('#catalogSpecialsImages');
+const retryWeeklySpecials = document.querySelector('#retryWeeklySpecials');
 const catalogMode = document.querySelector('#catalogMode');
 const staffDownloadButton = document.querySelector('#staffDownloadButton');
 const shareCatalogButton = document.querySelector('#shareCatalogButton');
@@ -22,6 +31,7 @@ const doneShareCatalog = document.querySelector('#doneShareCatalog');
 const staffFullName = document.querySelector('#staffFullName');
 const staffCorporateEmail = document.querySelector('#staffCorporateEmail');
 let loadTimeout;
+let specialsLoadId = 0;
 
 const setAccessStatus = (message, isError = false) => {
   accessStatus.textContent = message;
@@ -37,6 +47,7 @@ const showViewerError = () => {
 
 const loadViewer = () => {
   viewer.hidden = false;
+  openWeeklySpecials.hidden = false;
   viewerError.hidden = true;
   viewerStatus.hidden = false;
   frame.src = ISSUU_URL;
@@ -50,8 +61,68 @@ frame.addEventListener('load', () => {
 });
 frame.addEventListener('error', showViewerError);
 
+const loadWeeklySpecials = async () => {
+  const loadId = ++specialsLoadId;
+  catalogSpecialsLoading.hidden = false;
+  catalogSpecialsError.hidden = true;
+  catalogSpecialsEmpty.hidden = true;
+  catalogSpecialsImages.hidden = true;
+  catalogSpecialsImages.replaceChildren();
+
+  try {
+    const { fetchWeeklySpecialFiles, getWeeklySpecialUrl } = await import('./weekly-specials.js');
+    const files = await fetchWeeklySpecialFiles();
+    if (loadId !== specialsLoadId) return;
+
+    if (files.length === 0) {
+      catalogSpecialsEmpty.hidden = false;
+      return;
+    }
+
+    files.forEach((file, index) => {
+      const image = document.createElement('img');
+      image.src = getWeeklySpecialUrl(file.name);
+      image.alt = `Weekly special ${Number(file.name.match(/\d+/)[0])}`;
+      image.loading = index < 2 ? 'eager' : 'lazy';
+      image.decoding = 'async';
+      if (index < 2) image.fetchPriority = 'high';
+      catalogSpecialsImages.append(image);
+    });
+    catalogSpecialsImages.hidden = false;
+  } catch (error) {
+    if (loadId !== specialsLoadId) return;
+    console.error('Weekly specials could not be loaded.', error);
+    catalogSpecialsErrorMessage.textContent = 'Weekly specials could not be loaded. Please try again.';
+    catalogSpecialsError.hidden = false;
+  } finally {
+    if (loadId === specialsLoadId) catalogSpecialsLoading.hidden = true;
+  }
+};
+
+openWeeklySpecials.addEventListener('click', () => {
+  viewer.hidden = true;
+  openWeeklySpecials.hidden = true;
+  catalogSpecials.hidden = false;
+  backToMagazine.hidden = false;
+  window.scrollTo(0, 0);
+  loadWeeklySpecials();
+});
+
+const returnToMagazine = () => {
+  catalogSpecials.hidden = true;
+  backToMagazine.hidden = true;
+  viewer.hidden = false;
+  openWeeklySpecials.hidden = false;
+  window.scrollTo(0, 0);
+  openWeeklySpecials.focus();
+};
+
+backToMagazine.addEventListener('click', returnToMagazine);
+retryWeeklySpecials.addEventListener('click', loadWeeklySpecials);
+
 const validateCatalogSession = async () => {
   accessRetry.hidden = true;
+  openWeeklySpecials.hidden = true;
   catalogMode.hidden = true;
   setAccessStatus('Verifying your Catalog PDF access...');
 

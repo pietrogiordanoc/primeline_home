@@ -115,6 +115,7 @@
     box-shadow:0 -2px 10px rgba(13,24,48,.1);
   }
   .catalog-header-actions .catalog-back,
+  .catalog-header-actions .catalog-specials-button,
   .catalog-header-actions .catalog-download,
   .catalog-header-actions .catalog-share,
   .guest-header-actions .guest-home-link{

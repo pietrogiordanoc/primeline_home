@@ -38,6 +38,10 @@
     </a>
     <h1 class="catalog-header-title">Prime Line Magazine Catalog</h1>
     <nav class="catalog-header-actions" aria-label="Catalog actions">
+      <button class="catalog-header-button catalog-specials-button" id="openWeeklySpecials" type="button" aria-label="Open weekly specials" aria-controls="catalogSpecials" hidden>
+        <span class="catalog-specials-icon" aria-hidden="true">⭐</span>
+        <span class="catalog-desktop-label">Specials</span><span class="catalog-mobile-label">Specials</span>
+      </button>
       <a class="catalog-header-button catalog-back" href="/" aria-label="Back to Home">
         <svg class="catalog-desktop-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m7 7-7-7 7-7"></path></svg>
         <svg class="catalog-mobile-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 11 9-8 9 8M5 10v10h14V10M9 20v-6h6v6"></path></svg>
@@ -88,6 +92,20 @@
         <p>The catalog viewer did not finish loading.</p>
         <button class="catalog-action" id="catalogViewerRetry" type="button">Retry viewer</button>
       </div>
+    </section>
+
+    <section class="catalog-specials" id="catalogSpecials" aria-labelledby="catalogSpecialsTitle" hidden>
+      <button class="catalog-header-button catalog-specials-return" id="backToMagazine" type="button" hidden>
+        <span aria-hidden="true">←</span> Back to PDF Magazine
+      </button>
+      <h2 id="catalogSpecialsTitle">Specials of the Week</h2>
+      <p class="catalog-specials-loading" id="catalogSpecialsLoading" role="status" aria-live="polite">Loading Specials of the Week...</p>
+      <div class="catalog-specials-error" id="catalogSpecialsError" role="alert" hidden>
+        <p id="catalogSpecialsErrorMessage"></p>
+        <button class="catalog-action" id="retryWeeklySpecials" type="button">Retry</button>
+      </div>
+      <p class="catalog-specials-empty" id="catalogSpecialsEmpty" hidden>No specials available this week.</p>
+      <div class="catalog-specials-images" id="catalogSpecialsImages" hidden></div>
     </section>
   </main>
 
