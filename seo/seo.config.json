@@ -1,0 +1,23 @@
+{
+  "site": {
+    "origin": "https://primelinedist.com",
+    "name": "Prime Line",
+    "logo": "/images/Logo1500.png"
+  },
+  "home": {
+    "title": "Prime Line | Specialty Food Importer & Distributor",
+    "description": "Importers and distributors of premium specialty foods, authentic Italian and international ingredients for restaurants, hotels and foodservice professionals.",
+    "socialImage": "/images/spots/condiments01.jpg",
+    "socialImageAlt": "Pesto, olive oil and specialty ingredients",
+    "socialImageWidth": 1200,
+    "socialImageHeight": 655
+  },
+  "publicPages": ["/"],
+  "privatePages": [
+    { "path": "/admin/", "file": "admin/index.html", "managed": false },
+    { "path": "/careers/admin/", "file": "careers/admin/index.html", "managed": false },
+    { "path": "/careers/apply.html", "file": "careers/apply.html", "managed": true },
+    { "path": "/catalog-pdf/", "file": "catalog-pdf/index.html", "managed": true },
+    { "path": "/catalog-pdf/guest/", "file": "catalog-pdf/guest/index.html", "managed": true }
+  ]
+}
