@@ -56,6 +56,7 @@ export const createVisitorHandler = ({ access, stores, storage }) => async (even
         return {
           id: item.id, parentId: item.parentId, type: item.type, name: item.name, size: item.size,
           mime: item.mime, updatedAt: item.updatedAt, sharedNote: item.sharedNote,
+          completeArtworkPackage: item.type === 'file' && /\.zip$/i.test(item.name || '') && item.completeArtworkPackage === true,
           thumbUrl: path && safePath(collection, path) ? await sign(collection, path) : null
         };
       }));

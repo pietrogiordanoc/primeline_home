@@ -201,6 +201,12 @@ table.list .nm span { overflow: hidden; text-overflow: ellipsis; white-space: no
 .activity-list > .hint { padding: 14px; }
 .guest-note { padding: 16px; margin-bottom: 18px; white-space: pre-wrap; }
 .guest-tile { padding: 0; text-align: left; width: 100%; }
+.artwork-packages { margin-bottom: 18px; padding: 0 16px; }
+.artwork-package { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 0; }
+.artwork-package + .artwork-package { border-top: 1px solid var(--line); }
+.artwork-package-info { display: grid; flex: 1 1 180px; min-width: 0; }
+.artwork-package-info span { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.package-option { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 
 #toasts { position: fixed; top: 16px; right: 16px; z-index: 90; display: grid; gap: 8px; }
 .toast { background: var(--navy); color: #fff; padding: 10px 16px; border-radius: 10px; box-shadow: var(--shadow); max-width: 360px; }

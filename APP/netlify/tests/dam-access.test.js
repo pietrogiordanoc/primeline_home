@@ -188,6 +188,9 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   await stores.collections.setJSON(draft, { id: draft, name: 'Draft', status: 'draft' });
   await stores.assets.setJSON(`${A}/${F}`, { id: F, collectionId: A, type: 'file', status: 'ready', name: 'test.pdf',
     path: `dam/${A}/${F}/test.pdf`, note: 'secret', pendingPath: 'secret', size: 23, mime: 'application/pdf' });
+  const zip = '55555555-5555-4555-8555-555555555555';
+  await stores.assets.setJSON(`${A}/${zip}`, { id: zip, collectionId: A, type: 'file', status: 'ready', name: 'artwork.zip',
+    path: `dam/${A}/${zip}/artwork.zip`, completeArtworkPackage: true, size: 10 });
   await s.grant('reader@example.com', { scope: 'selected', collections: [A, draft] });
   const session = await s.login('reader@example.com');
   const handle = createVisitorHandler({ access: s.access, stores, storage });
@@ -201,6 +204,7 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   assert.equal(files.items[0].note, undefined);
   assert.equal(files.items[0].path, undefined);
   assert.equal(files.items[0].pendingPath, undefined);
+  assert.equal(files.items.find((item) => item.id === zip).completeArtworkPackage, true);
   assert.equal((await call('asset.sign', { collectionId: B, id: F, mode: 'download' })).statusCode, 404);
   assert.equal((await call('asset.sign', { collectionId: A, id: F, mode: 'download' })).statusCode, 200);
   assert.ok(signed.every((path) => path.startsWith(`dam/${A}/`)));

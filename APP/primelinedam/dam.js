@@ -679,6 +679,17 @@ function visibleItems() {
   return rows.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name, undefined, { numeric: true }) : a.type === 'folder' ? -1 : 1));
 }
 
+function artworkPackages(items, download) {
+  const packages = items.filter((item) => item.type === 'file' && extOf(item.name) === 'zip' && item.completeArtworkPackage);
+  if (!packages.length) return null;
+  return h('section', { class: 'panel artwork-packages', 'aria-label': 'Complete Artwork Packages' },
+    packages.map((item) => h('div', { class: 'artwork-package' },
+      fileBadge(item, true),
+      h('div', { class: 'artwork-package-info' }, h('b', {}, 'Complete Artwork Package'),
+        h('span', {}, `${item.name} · ${fmtBytes(item.size)}`)),
+      h('button', { class: 'btn small', onClick: () => download(item) }, icon('download'), 'Download'))));
+}
+
 function renderExplorer() {
   const collection = state.collection;
   if (!collection) { go('collections'); return; }
@@ -751,7 +762,7 @@ function renderExplorer() {
 
   mainEl.replaceChildren(
     h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, 'Files Explorer'), h('p', {}, 'Browse, upload and organize assets.')), previewButton()),
-    head, panel);
+    head, ...(state.parentId === null ? [artworkPackages(state.items, (item) => downloadItems([item]))].filter(Boolean) : []), panel);
   renderItems();
 }
 
@@ -905,6 +916,8 @@ const openViewer = guard(async (item) => {
 
   const note = h('textarea', { maxlength: '5000' }, item.note || '');
   const shared = h('textarea', { maxlength: '5000' }, item.sharedNote || '');
+  const packageCheckbox = extOf(item.name) === 'zip'
+    ? h('input', { type: 'checkbox', checked: Boolean(item.completeArtworkPackage) }) : null;
   const thumb = createPasteZone({ label: 'Custom thumbnail', maxDimension: 1200, existingUrl: item.thumbPath ? item.thumbUrl : null });
   const previewId = crypto.randomUUID();
   const replaceInput = h('input', { type: 'file', hidden: true });
@@ -934,6 +947,7 @@ const openViewer = guard(async (item) => {
             toast('Cover updated.');
           }) }, icon('image'), 'Set as Cover') : null,
           replaceInput),
+        packageCheckbox ? h('label', { class: 'package-option' }, packageCheckbox, 'Complete Artwork Package') : null,
         h('label', { class: 'field' }, h('span', {}, 'Internal note'), note),
         h('label', { class: 'field' }, h('span', {}, 'Shared note'), shared),
         thumb.el)),
@@ -948,7 +962,10 @@ const openViewer = guard(async (item) => {
   save.addEventListener('click', guard(async () => {
     save.disabled = true;
     try {
-      await api('asset.update', { collectionId: state.collection.id, id: item.id, note: note.value, sharedNote: shared.value });
+      await api('asset.update', {
+        collectionId: state.collection.id, id: item.id, note: note.value, sharedNote: shared.value,
+        ...(packageCheckbox ? { completeArtworkPackage: packageCheckbox.checked } : {})
+      });
       if (thumb.blob) await uploadPreview(thumb.blob, state.collection.id, 'thumb', item.id, previewId);
       else if (thumb.cleared && item.thumbPath) await api('preview.commit', { collectionId: state.collection.id, kind: 'thumb', assetId: item.id, clear: true });
       dialog.close();
@@ -1394,6 +1411,7 @@ function renderGuestExplorer() {
     h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, collection.name),
       h('p', {}, collection.description || ''))),
     collection.sharedNote ? h('div', { class: 'panel guest-note' }, collection.sharedNote) : null,
+    guest.parentId === null ? artworkPackages(guest.items, downloadGuestItem) : null,
     h('div', { class: 'panel' }, h('div', { class: 'toolbar' }, crumbs),
       h('div', { class: 'drop' }, rows.length ? h('div', { class: 'grid' }, rows.map((item) =>
         h('button', { class: 'tile guest-tile', onClick: () => item.type === 'folder' ? navigate(item.id) : openGuestViewer(item) },
@@ -1407,6 +1425,12 @@ function renderGuestExplorer() {
         h('div', { class: 'empty' }, h('h3', {}, 'This folder is empty'))))].filter(Boolean));
 }
 
+const downloadGuestItem = guard(async (item) => {
+  const { url } = await visitorApi('asset.sign', { collectionId: guest.collection.id, id: item.id, mode: 'download' });
+  const link = h('a', { href: url, download: item.name, rel: 'noopener' });
+  document.body.append(link); link.click(); link.remove();
+});
+
 const openGuestViewer = guard(async (item) => {
   const stage = h('div', { class: 'stage' }, fileBadge(item));
   const isPdf = item.mime === 'application/pdf' || extOf(item.name) === 'pdf';
@@ -1419,11 +1443,7 @@ const openGuestViewer = guard(async (item) => {
     body: h('div', { class: 'viewer' }, stage, h('div', { class: 'side-info' },
       h('div', { class: 'kv' }, h('span', {}, 'Size'), h('b', {}, fmtBytes(item.size))),
       item.sharedNote ? h('div', { class: 'kv' }, h('span', {}, 'Notes'), h('p', {}, item.sharedNote)) : null,
-      h('button', { class: 'btn primary', onClick: guard(async () => {
-        const { url } = await visitorApi('asset.sign', { collectionId: guest.collection.id, id: item.id, mode: 'download' });
-        const link = h('a', { href: url, download: item.name, rel: 'noopener' });
-        document.body.append(link); link.click(); link.remove();
-      }) }, icon('download'), 'Download'))),
+      h('button', { class: 'btn primary', onClick: () => downloadGuestItem(item) }, icon('download'), 'Download'))),
     footer: h('div', { class: 'modal-f' }, h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'))
   });
 });

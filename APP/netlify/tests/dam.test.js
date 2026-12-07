@@ -79,6 +79,29 @@ test('folders keep structure, block self-moves and delete storage objects recurs
   assert.equal((await dam('asset.list', { collectionId: collection.id })).items.length, 0);
 });
 
+test('only uploaded ZIP files can be marked as artwork packages', async () => {
+  const { dam, storage } = setup();
+  const { collection } = await dam('collection.save', { name: 'Artwork' });
+  const zip = await dam('upload.init', { collectionId: collection.id, name: 'complete.ZIP', size: 5 });
+  await assert.rejects(dam('asset.update', { collectionId: collection.id, id: zip.assetId, completeArtworkPackage: true }), /Only uploaded ZIP/);
+  storage.objects.set(zip.path, 5);
+  await dam('upload.complete', { collectionId: collection.id, assetId: zip.assetId });
+  await dam('asset.update', { collectionId: collection.id, id: zip.assetId, completeArtworkPackage: true });
+  assert.equal((await dam('asset.list', { collectionId: collection.id })).items[0].completeArtworkPackage, true);
+  await assert.rejects(dam('asset.update', { collectionId: collection.id, id: zip.assetId, completeArtworkPackage: 'true' }), /Invalid artwork/);
+  await dam('asset.update', { collectionId: collection.id, id: zip.assetId, completeArtworkPackage: false });
+  assert.equal((await dam('asset.list', { collectionId: collection.id })).items[0].completeArtworkPackage, undefined);
+  await dam('asset.update', { collectionId: collection.id, id: zip.assetId, completeArtworkPackage: true });
+  await dam('asset.update', { collectionId: collection.id, id: zip.assetId, name: 'complete.pdf' });
+  assert.equal((await dam('asset.list', { collectionId: collection.id })).items[0].completeArtworkPackage, undefined);
+  await assert.rejects(dam('asset.update', { collectionId: collection.id, id: zip.assetId, completeArtworkPackage: true }), /Only uploaded ZIP/);
+  await dam('asset.update', { collectionId: collection.id, id: zip.assetId, name: 'complete.zip', completeArtworkPackage: true });
+  const replacement = await dam('upload.init', { collectionId: collection.id, replaceId: zip.assetId, name: 'replacement.pdf', size: 3 });
+  storage.objects.set(replacement.path, 3);
+  await dam('upload.complete', { collectionId: collection.id, assetId: zip.assetId });
+  assert.equal((await dam('asset.list', { collectionId: collection.id })).items[0].completeArtworkPackage, undefined);
+});
+
 test('preview paths outside the collection are rejected and unknown actions fail', async () => {
   const { dam } = setup();
   const { collection } = await dam('collection.save', { name: 'Brand' });

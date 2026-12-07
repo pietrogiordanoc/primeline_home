@@ -36,6 +36,8 @@ const validName = (value, label = 'Name') => {
   return name;
 };
 
+const isZip = (name) => typeof name === 'string' && /\.zip$/i.test(name);
+
 const safeObjectName = (name) => {
   const clean = name.normalize('NFKD').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '').slice(-120);
   return clean || 'file';
@@ -327,6 +329,7 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
         const previousPath = asset.path;
         const { pendingPath, pendingName, pendingSize, pendingMime, ...rest } = asset;
         const updated = { ...rest, path: pendingPath, name: pendingName, size: pendingSize, mime: pendingMime, updatedAt: timestamp };
+        if (!isZip(updated.name)) delete updated.completeArtworkPackage;
         await saveAsset(updated);
         await removeObjects([previousPath]);
         return { asset: updated };
@@ -412,7 +415,7 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
       return kind === 'thumb' ? { asset: target } : { collection: target };
     },
 
-    async 'asset.update'({ collectionId, id, name, note, sharedNote }) {
+    async 'asset.update'({ collectionId, id, name, note, sharedNote, completeArtworkPackage }) {
       const asset = await getAsset(collectionId, id);
       if (name !== undefined) {
         const next = validName(name);
@@ -421,9 +424,18 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
           fail('An item with that name already exists here.', 409);
         }
         asset.name = next;
+        if (!isZip(next)) delete asset.completeArtworkPackage;
       }
       if (note !== undefined) asset.note = text(note, 5000);
       if (sharedNote !== undefined) asset.sharedNote = text(sharedNote, 5000);
+      if (completeArtworkPackage !== undefined) {
+        if (typeof completeArtworkPackage !== 'boolean') fail('Invalid artwork package setting.');
+        if (completeArtworkPackage && (asset.type !== 'file' || asset.status !== 'ready' || !isZip(asset.name))) {
+          fail('Only uploaded ZIP files can be marked as a Complete Artwork Package.');
+        }
+        if (completeArtworkPackage) asset.completeArtworkPackage = true;
+        else delete asset.completeArtworkPackage;
+      }
       asset.updatedAt = now();
       await saveAsset(asset);
       return { asset };
