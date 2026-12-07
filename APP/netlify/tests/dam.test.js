@@ -33,6 +33,7 @@ test('uploads are only recorded after the object is verified in storage', async 
   const { dam, storage } = setup();
   const { collection } = await dam('collection.save', { name: 'US Foods Label' });
   const ticket = await dam('upload.init', { collectionId: collection.id, name: 'logo.ai', size: 10, uploadKey: 'k' });
+  assert.equal(ticket.bucket, 'DAM');
   assert.match(ticket.endpoint, /\/storage\/v1\/upload\/resumable\/sign$/);
   assert.ok(ticket.path.startsWith(`dam/${collection.id}/`));
 
@@ -77,6 +78,7 @@ test('folders keep structure, block self-moves and delete storage objects recurs
 test('preview paths outside the collection are rejected and unknown actions fail', async () => {
   const { dam } = setup();
   const { collection } = await dam('collection.save', { name: 'Brand' });
+  assert.equal((await dam('preview.init', { collectionId: collection.id, kind: 'cover' })).bucket, 'DAM');
   await assert.rejects(dam('preview.commit', { collectionId: collection.id, kind: 'cover', path: 'dam/other/previews/x.webp' }), /Invalid preview path/);
   await assert.rejects(dam('nope'), /Unknown action/);
   await assert.rejects(dam('constructor'), /Unknown action/);

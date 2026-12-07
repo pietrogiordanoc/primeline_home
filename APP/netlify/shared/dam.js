@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-export const DAM_BUCKET = 'digital-assets';
+export const DAM_BUCKET = 'DAM';
 export const DAM_PREFIX = 'dam/';
 export const MAX_FILE_BYTES = 5 * 1024 * 1024 * 1024;
 export const MAX_PREVIEW_BYTES = 25 * 1024 * 1024;
