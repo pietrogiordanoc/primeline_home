@@ -172,15 +172,17 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
     async 'collection.save'(input) {
       const timestamp = now();
       let collection;
+      let creating = false;
       if (input.id) {
         collection = await getCollection(input.id);
       } else {
-        collection = {
-          id: randomUUID(),
-          status: 'draft',
-          createdAt: timestamp,
-          order: timestamp
-        };
+        if (input.createId && !/^[0-9a-f-]{36}$/i.test(input.createId)) fail('Invalid collection ID.');
+        const id = input.createId || randomUUID();
+        collection = await collections.get(id, { type: 'json' });
+        if (!collection) {
+          creating = true;
+          collection = { id, status: 'draft', createdAt: timestamp, order: timestamp };
+        }
       }
       const next = {
         name: text(input.name ?? collection.name, 120, { required: true, label: 'Name' }),
@@ -193,7 +195,8 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
       if (!['draft', 'published'].includes(next.status)) fail('Invalid status.');
       for (const field of COLLECTION_FIELDS) collection[field] = next[field];
       collection.updatedAt = timestamp;
-      await collections.setJSON(collection.id, collection);
+      const result = await collections.setJSON(collection.id, collection, creating ? { onlyIfNew: true } : undefined);
+      if (result?.modified === false) fail('Collection could not be saved. Please retry.', 409);
       return { collection };
     },
 
@@ -212,6 +215,7 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
       await removeObjects([
         collection.coverPath,
         collection.logoPath,
+        ...(collection.pendingPreviews || []),
         ...rows.flatMap((asset) => [asset.path, asset.thumbPath, asset.pendingPath])
       ]);
       await mapLimit(rows, READ_CONCURRENCY, (asset) => assets.delete(assetKey(asset.collectionId, asset.id)));
@@ -346,10 +350,31 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
       return { ok: true };
     },
 
-    async 'preview.init'({ collectionId, kind }) {
+    async 'preview.init'({ collectionId, kind, uploadId }) {
       const collection = await getCollection(collectionId);
       if (!['cover', 'logo', 'thumb'].includes(kind)) fail('Invalid preview type.');
-      return uploadTicket(`${DAM_PREFIX}${collection.id}/previews/${randomUUID()}.webp`);
+      if (uploadId && !/^[0-9a-f-]{36}$/i.test(uploadId)) fail('Invalid preview ID.');
+      const path = `${DAM_PREFIX}${collection.id}/previews/${uploadId || randomUUID()}.webp`;
+      const pending = collection.pendingPreviews || [];
+      if (!pending.includes(path)) {
+        collection.pendingPreviews = [...pending, path];
+        await collections.setJSON(collection.id, collection);
+      }
+      return uploadTicket(path);
+    },
+
+    async 'preview.discard'({ collectionId, path }) {
+      const collection = await getCollection(collectionId);
+      if (typeof path !== 'string' || !path.startsWith(`${DAM_PREFIX}${collection.id}/previews/`) || path.includes('..')) {
+        fail('Invalid preview path.');
+      }
+      const rows = await listAssets(collection.id);
+      const referenced = collection.coverPath === path || collection.logoPath === path ||
+        rows.some((asset) => asset.thumbPath === path);
+      if (!referenced) await removeObjects([path]);
+      collection.pendingPreviews = (collection.pendingPreviews || []).filter((pending) => pending !== path);
+      await collections.setJSON(collection.id, collection);
+      return { ok: true };
     },
 
     async 'preview.commit'({ collectionId, kind, path, assetId, clear = false }) {
@@ -374,8 +399,16 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
       }
       target.updatedAt = now();
       if (kind === 'thumb') await saveAsset(target);
-      else await collections.setJSON(collection.id, target);
-      if (previous && previous !== target[field]) await removeObjects([previous]);
+      collection.pendingPreviews = (collection.pendingPreviews || []).filter((pending) => pending !== path);
+      if (previous && previous !== target[field] && !collection.pendingPreviews.includes(previous)) {
+        collection.pendingPreviews.push(previous);
+      }
+      await collections.setJSON(collection.id, collection);
+      if (previous && previous !== target[field]) {
+        await removeObjects([previous]);
+        collection.pendingPreviews = collection.pendingPreviews.filter((pending) => pending !== previous);
+        await collections.setJSON(collection.id, collection);
+      }
       return kind === 'thumb' ? { asset: target } : { collection: target };
     },
 

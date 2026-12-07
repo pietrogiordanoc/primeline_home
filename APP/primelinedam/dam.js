@@ -152,7 +152,7 @@ const runTus = (file, ticket, { onProgress, fingerprint } = {}) => {
       uploadDataDuringCreation: true,
       removeFingerprintOnSuccess: true,
       storeFingerprintForResuming: Boolean(fingerprint),
-      fingerprint: fingerprint ? async () => fingerprint : undefined,
+      ...(fingerprint ? { fingerprint: async () => fingerprint } : {}),
       metadata: {
         bucketName: ticket.bucket,
         objectName: ticket.path,
@@ -186,10 +186,24 @@ const runTus = (file, ticket, { onProgress, fingerprint } = {}) => {
   };
 };
 
-const uploadPreview = async (blob, collectionId, kind, assetId) => {
-  const ticket = await api('preview.init', { collectionId, kind });
-  await runTus(blob, ticket).promise;
-  return api('preview.commit', { collectionId, kind, assetId, path: ticket.path });
+const uploadPreview = async (blob, collectionId, kind, assetId, uploadId = crypto.randomUUID()) => {
+  const ticket = await api('preview.init', { collectionId, kind, uploadId });
+  const upload = runTus(blob, ticket);
+  let uploaded = false;
+  try {
+    await upload.promise;
+    uploaded = true;
+    return await api('preview.commit', { collectionId, kind, assetId, path: ticket.path });
+  } catch (error) {
+    const cleanupErrors = [];
+    if (!uploaded) {
+      try { await upload.abort(true); } catch (cleanupError) { cleanupErrors.push(cleanupError.message); }
+    }
+    try { await api('preview.discard', { collectionId, path: ticket.path }); }
+    catch (cleanupError) { cleanupErrors.push(cleanupError.message); }
+    if (cleanupErrors.length) throw new Error(`${error.message} Cleanup failed: ${cleanupErrors.join('; ')}`);
+    throw error;
+  }
 };
 
 /* ---------- State ---------- */
@@ -403,7 +417,14 @@ function createPasteZone({ label, maxDimension, existingUrl }) {
     el.classList.remove('over');
     set([...event.dataTransfer.files].find((file) => file.type.startsWith('image/')));
   });
-  const zone = { el, set, get blob() { return blob; }, get cleared() { return cleared; } };
+  const zone = {
+    el, set,
+    get blob() { return blob; },
+    get cleared() { return cleared; },
+    markSaved(savedBlob) {
+      if (blob === savedBlob) { blob = null; cleared = false; }
+    }
+  };
   draw();
   return zone;
 }
@@ -504,6 +525,8 @@ function wireReorder(card) {
 
 function openCollectionModal(collection = null) {
   const editing = Boolean(collection);
+  const createId = editing ? undefined : crypto.randomUUID();
+  const previewIds = { cover: crypto.randomUUID(), logo: crypto.randomUUID() };
   const field = (label, control) => h('label', { class: 'field' }, h('span', {}, label), control);
   const name = h('input', { type: 'text', maxlength: '120', value: collection?.name || '', placeholder: 'e.g. Delizia Olive Oil — Label 2026' });
   const category = h('input', { type: 'text', maxlength: '60', list: 'dam-cats', value: collection?.category || '', placeholder: 'Optional' });
@@ -536,11 +559,16 @@ function openCollectionModal(collection = null) {
     save.textContent = 'Saving…';
     try {
       const { collection: saved } = await api('collection.save', {
-        id: collection?.id, name: name.value, category: category.value, description: description.value,
+        id: collection?.id, createId, name: name.value, category: category.value, description: description.value,
         status: status.value, internalNote: internal.value, sharedNote: shared.value
       });
       for (const [kind, zone] of [['cover', cover], ['logo', logo]]) {
-        if (zone.blob) await uploadPreview(zone.blob, saved.id, kind);
+        if (zone.blob) {
+          const blob = zone.blob;
+          await uploadPreview(blob, saved.id, kind, undefined, previewIds[kind]);
+          zone.markSaved(blob);
+          previewIds[kind] = crypto.randomUUID();
+        }
         else if (zone.cleared) await api('preview.commit', { collectionId: saved.id, kind, clear: true });
       }
       dialog.close();
@@ -550,6 +578,14 @@ function openCollectionModal(collection = null) {
     } catch (error) {
       save.disabled = false;
       save.textContent = editing ? 'Save changes' : 'Create Collection';
+      if (dialog.modal.isConnected && !(error instanceof AuthError)) {
+        try {
+          await refreshCollections();
+          go(state.view);
+        } catch (refreshError) {
+          if (!(refreshError instanceof AuthError)) toast(`Could not refresh Collections: ${refreshError.message}`, true);
+        }
+      }
       throw error;
     }
   }));
@@ -836,6 +872,7 @@ const openViewer = guard(async (item) => {
   const note = h('textarea', { maxlength: '5000' }, item.note || '');
   const shared = h('textarea', { maxlength: '5000' }, item.sharedNote || '');
   const thumb = createPasteZone({ label: 'Custom thumbnail', maxDimension: 1200, existingUrl: item.thumbPath ? item.thumbUrl : null });
+  const previewId = crypto.randomUUID();
   const replaceInput = h('input', { type: 'file', hidden: true });
   replaceInput.addEventListener('change', () => {
     const file = replaceInput.files[0];
@@ -878,7 +915,7 @@ const openViewer = guard(async (item) => {
     save.disabled = true;
     try {
       await api('asset.update', { collectionId: state.collection.id, id: item.id, note: note.value, sharedNote: shared.value });
-      if (thumb.blob) await uploadPreview(thumb.blob, state.collection.id, 'thumb', item.id);
+      if (thumb.blob) await uploadPreview(thumb.blob, state.collection.id, 'thumb', item.id, previewId);
       else if (thumb.cleared && item.thumbPath) await api('preview.commit', { collectionId: state.collection.id, kind: 'thumb', assetId: item.id, clear: true });
       dialog.close();
       await reloadExplorer();

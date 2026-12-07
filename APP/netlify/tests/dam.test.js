@@ -7,7 +7,11 @@ const memoryStore = () => {
   return {
     data,
     async get(key) { return data.has(key) ? JSON.parse(data.get(key)) : null; },
-    async setJSON(key, value) { data.set(key, JSON.stringify(value)); },
+    async setJSON(key, value, options = {}) {
+      if (options.onlyIfNew && data.has(key)) return { modified: false };
+      data.set(key, JSON.stringify(value));
+      return { modified: true };
+    },
     async delete(key) { data.delete(key); },
     async list(options = {}) {
       return { blobs: [...data.keys()].filter((key) => key.startsWith(options.prefix || '')).map((key) => ({ key })) };
@@ -82,4 +86,57 @@ test('preview paths outside the collection are rejected and unknown actions fail
   await assert.rejects(dam('preview.commit', { collectionId: collection.id, kind: 'cover', path: 'dam/other/previews/x.webp' }), /Invalid preview path/);
   await assert.rejects(dam('nope'), /Unknown action/);
   await assert.rejects(dam('constructor'), /Unknown action/);
+});
+
+test('retrying a collection creation keeps the same collection and its metadata', async () => {
+  const { dam } = setup();
+  const createId = 'c7697c58-5c47-4f34-978a-653b1cc71d17';
+  const first = await dam('collection.save', { createId, name: 'Artwork' });
+  const second = await dam('collection.save', { createId, name: 'Artwork updated' });
+  assert.equal(first.collection.id, second.collection.id);
+  const { collections } = await dam('bootstrap');
+  assert.equal(collections.length, 1);
+  assert.equal(collections[0].name, 'Artwork updated');
+});
+
+test('failed previews can be discarded without deleting committed images', async () => {
+  const { dam, storage } = setup();
+  const { collection } = await dam('collection.save', { name: 'Artwork' });
+  const cover = await dam('preview.init', { collectionId: collection.id, kind: 'cover' });
+  storage.objects.set(cover.path, 10);
+  await dam('preview.commit', { collectionId: collection.id, kind: 'cover', path: cover.path });
+  await dam('preview.discard', { collectionId: collection.id, path: cover.path });
+  assert.equal(storage.objects.has(cover.path), true);
+
+  const logo = await dam('preview.init', { collectionId: collection.id, kind: 'logo' });
+  storage.objects.set(logo.path, 20);
+  await dam('preview.discard', { collectionId: collection.id, path: logo.path });
+  assert.equal(storage.objects.has(logo.path), false);
+
+  const file = await dam('upload.init', { collectionId: collection.id, name: 'art.ai', size: 5 });
+  storage.objects.set(file.path, 5);
+  await dam('upload.complete', { collectionId: collection.id, assetId: file.assetId });
+  const thumbnail = await dam('preview.init', { collectionId: collection.id, kind: 'thumb' });
+  storage.objects.set(thumbnail.path, 15);
+  await dam('preview.commit', { collectionId: collection.id, kind: 'thumb', assetId: file.assetId, path: thumbnail.path });
+  await dam('preview.discard', { collectionId: collection.id, path: thumbnail.path });
+  assert.equal(storage.objects.has(thumbnail.path), true);
+
+  const pending = await dam('preview.init', { collectionId: collection.id, kind: 'thumb' });
+  storage.objects.set(pending.path, 30);
+  await dam('collection.delete', { id: collection.id });
+  assert.equal(storage.objects.size, 0);
+});
+
+test('a preview remains tracked if cleanup fails', async () => {
+  const { dam, storage } = setup();
+  const { collection } = await dam('collection.save', { name: 'Artwork' });
+  const preview = await dam('preview.init', { collectionId: collection.id, kind: 'logo' });
+  storage.objects.set(preview.path, 20);
+  const remove = storage.remove;
+  storage.remove = async () => ({ error: new Error('unavailable') });
+  await assert.rejects(dam('preview.discard', { collectionId: collection.id, path: preview.path }), /could not be removed/);
+  storage.remove = remove;
+  await dam('collection.delete', { id: collection.id });
+  assert.equal(storage.objects.size, 0);
 });
