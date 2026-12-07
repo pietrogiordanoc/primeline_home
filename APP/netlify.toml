@@ -99,6 +99,16 @@
   status = 200
 
 [[redirects]]
+  from = "/api/dam/access"
+  to = "/.netlify/functions/dam-access"
+  status = 200
+
+[[redirects]]
+  from = "/api/dam/visitor"
+  to = "/.netlify/functions/dam-visitor"
+  status = 200
+
+[[redirects]]
   from = "/api/contact/send"
   to = "/.netlify/functions/send-contact"
   status = 200

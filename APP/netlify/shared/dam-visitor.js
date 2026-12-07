@@ -1,0 +1,88 @@
+import { AccessError } from './dam-access.js';
+import { jsonResponse, isSameOrigin, parseJsonBody } from './admin-auth.js';
+
+const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const IMAGE = /^image\/(png|jpe?g|webp|gif|svg\+xml)$/i;
+const SIGN_SECONDS = 300;
+
+export const createVisitorHandler = ({ access, stores, storage }) => async (event) => {
+  if (event.httpMethod !== 'POST') return jsonResponse({ error: 'Method not allowed.' }, 405);
+  if (!isSameOrigin(event)) return jsonResponse({ error: 'Request could not be completed.' }, 403);
+  const { payload, error } = parseJsonBody(event);
+  if (error || typeof payload.action !== 'string') return jsonResponse({ error: 'Invalid request.' }, 400);
+  try {
+    const session = await access.requireVisitor(event);
+    const canSee = (collection) => collection?.status === 'published' &&
+      (session.scope === 'full' || session.collections.includes(collection.id));
+    const collectionFor = async (id) => {
+      if (typeof id !== 'string' || !ID.test(id)) throw new AccessError('Collection not found.', 404);
+      const collection = await stores.collections.get(id, { type: 'json' });
+      if (!canSee(collection)) throw new AccessError('Collection not found.', 404);
+      return collection;
+    };
+    const safePath = (collection, path) => typeof path === 'string' &&
+      path.startsWith(`dam/${collection.id}/`) && !path.includes('..');
+    const sign = async (collection, path, download) => {
+      if (!safePath(collection, path)) throw new AccessError('File not available.', 404);
+      const { data, error: signingError } = await storage.createSignedUrl(
+        path, SIGN_SECONDS, download ? { download } : undefined
+      );
+      if (signingError || !data?.signedUrl) throw new AccessError('The file link could not be created.', 502);
+      return data.signedUrl;
+    };
+    const collectionView = async (collection) => ({
+      id: collection.id, name: collection.name, category: collection.category,
+      description: collection.description, sharedNote: collection.sharedNote,
+      logoUrl: collection.logoPath && safePath(collection, collection.logoPath) ? await sign(collection, collection.logoPath) : null,
+      coverUrl: collection.coverPath && safePath(collection, collection.coverPath) ? await sign(collection, collection.coverPath) : null
+    });
+
+    if (payload.action === 'collections.list') {
+      const { blobs } = await stores.collections.list();
+      const rows = await Promise.all(blobs.map(({ key }) => stores.collections.get(key, { type: 'json' })));
+      const visible = rows.filter(canSee).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      return jsonResponse({ collections: await Promise.all(visible.map(collectionView)) });
+    }
+
+    if (payload.action === 'asset.list') {
+      const collection = await collectionFor(payload.collectionId);
+      const { blobs } = await stores.assets.list({ prefix: `${collection.id}/` });
+      const rows = await Promise.all(blobs.map(({ key }) => stores.assets.get(key, { type: 'json' })));
+      const ready = rows.filter((item) => item?.collectionId === collection.id && item.status === 'ready' &&
+        ['file', 'folder'].includes(item.type));
+      const items = await Promise.all(ready.map(async (item) => {
+        const path = item.thumbPath || (item.type === 'file' && IMAGE.test(item.mime || '') &&
+          item.size <= 10 * 1024 * 1024 ? item.path : null);
+        return {
+          id: item.id, parentId: item.parentId, type: item.type, name: item.name, size: item.size,
+          mime: item.mime, updatedAt: item.updatedAt, sharedNote: item.sharedNote,
+          thumbUrl: path && safePath(collection, path) ? await sign(collection, path) : null
+        };
+      }));
+      await access.log(event, 'collection_visit', session.email, { collectionId: collection.id, collectionName: collection.name });
+      return jsonResponse({ collection: await collectionView(collection), items });
+    }
+
+    if (payload.action === 'asset.sign') {
+      const collection = await collectionFor(payload.collectionId);
+      if (typeof payload.id !== 'string' || !ID.test(payload.id) || !['view', 'download'].includes(payload.mode)) {
+        throw new AccessError('Invalid request.', 400);
+      }
+      const item = await stores.assets.get(`${collection.id}/${payload.id}`, { type: 'json' });
+      if (!item || item.collectionId !== collection.id || item.type !== 'file' || item.status !== 'ready') {
+        throw new AccessError('File not found.', 404);
+      }
+      if (payload.mode === 'download') {
+        await access.log(event, 'download_requested', session.email, {
+          collectionId: collection.id, collectionName: collection.name, assetId: item.id, assetName: item.name
+        });
+      }
+      return jsonResponse({ url: await sign(collection, item.path, payload.mode === 'download' ? item.name : undefined), expiresIn: SIGN_SECONDS });
+    }
+    return jsonResponse({ error: 'Unknown action.' }, 404);
+  } catch (caught) {
+    if (caught instanceof AccessError) return jsonResponse({ error: caught.message }, caught.status);
+    console.error('DAM visitor request failed.', caught);
+    return jsonResponse({ error: 'The service is temporarily unavailable.' }, 503);
+  }
+};

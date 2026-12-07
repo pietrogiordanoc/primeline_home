@@ -76,6 +76,7 @@ const api = async (action, data = {}) => {
   const body = await response.json().catch(() => ({}));
   if (response.status === 401) { showLogin(); throw new AuthError('Session expired.'); }
   if (!response.ok) throw new Error(body.error || 'Request failed.');
+  if (body.activityWarning) toast(body.activityWarning, true);
   return body;
 };
 
@@ -86,6 +87,19 @@ const post = async (url, data) => {
   });
   const body = await response.json().catch(() => ({}));
   return { ok: response.ok, status: response.status, body };
+};
+
+const accessApi = async (action, data = {}) => {
+  const result = await post('/api/dam/access', { action, ...data });
+  if (!result.ok) throw new Error(result.body.error || 'Request failed.');
+  return result.body;
+};
+
+const visitorApi = async (action, data = {}) => {
+  const result = await post('/api/dam/visitor', { action, ...data });
+  if (result.status === 401) { showLogin(); throw new AuthError('Session expired.'); }
+  if (!result.ok) throw new Error(result.body.error || 'Request failed.');
+  return result.body;
 };
 
 const guard = (fn) => async (...args) => {
@@ -226,7 +240,7 @@ let mainEl;
 let sideUsageEl;
 
 /* ---------- Auth ---------- */
-function showLogin(step = 'email') {
+function showLogin(step = 'email', admin = false) {
   document.body.classList.remove('has-shell');
   let email = localStorage.getItem('dam-email') || '';
   const error = h('div', { class: 'err' });
@@ -236,10 +250,12 @@ function showLogin(step = 'email') {
   const form = h('form', { class: 'auth-card' },
     h('img', { src: '/images/Logo1500.png', alt: 'Prime Line' }),
     h('h1', {}, 'Prime Line DAM', h('small', {}, 'Digital Asset Management')),
-    h('p', {}, step === 'email' ? 'Sign in with your authorized email to receive an access code.' : 'Enter the 6-digit code we sent to your email.'),
+    h('p', {}, step === 'email' ? (admin ? 'Administrator sign in.' : 'Sign in with your authorized email to receive an access code.') : 'If your email is authorized, a code has been sent. Enter it below.'),
     step === 'email' ? input : code,
     error,
-    button
+    button,
+    h('button', { type: 'button', class: 'btn', style: 'justify-content:center', onClick: () => showLogin('email', step === 'code' ? admin : !admin) },
+      step === 'code' ? 'Use another email' : (admin ? 'Visitor sign in' : 'Administrator sign in'))
   );
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -248,14 +264,25 @@ function showLogin(step = 'email') {
     try {
       if (step === 'email') {
         email = input.value.trim();
-        const result = await post('/api/admin/request-code', { email });
+        const result = admin
+          ? await post('/api/admin/request-code', { email })
+          : await post('/api/dam/access', { action: 'auth.request', email });
         if (!result.ok) throw new Error('The code could not be requested. Please try again.');
         localStorage.setItem('dam-email', email);
-        showLogin('code');
+        showLogin('code', admin);
       } else {
-        const result = await post('/api/admin/verify-code', { code: code.value.trim() });
+        const result = admin
+          ? await post('/api/admin/verify-code', { code: code.value.trim() })
+          : await post('/api/dam/access', { action: 'auth.verify', code: code.value.trim() });
         if (!result.ok) throw new Error(result.body.error || 'The code is invalid or expired.');
-        start();
+        if (admin) {
+          try { await accessApi('activity.admin_auth'); }
+          catch (logError) {
+            console.error('DAM administrator authentication could not be logged.', logError);
+            toast('Activity Log is unavailable; your administrator session is active.', true);
+          }
+          await start();
+        } else await startVisitor(true);
       }
     } catch (caught) {
       error.textContent = caught.message;
@@ -270,8 +297,12 @@ function showLogin(step = 'email') {
 const NAV = [
   ['collections', 'Collections', 'grid'],
   ['explorer', 'Files Explorer', 'folder'],
+  ['access', 'Access & Sharing', 'share'],
+  ['activity', 'Activity Log', 'activity'],
   ['settings', 'Settings', 'settings']
 ];
+
+const previewButton = () => h('button', { class: 'btn small', onClick: () => previewGuest() }, icon('eye'), 'Preview as Guest');
 
 function renderShell() {
   const nav = h('nav', { class: 'nav' }, NAV.map(([id, label, ic]) => {
@@ -317,6 +348,8 @@ function go(view) {
   if (view === 'explorer' && !state.collection) {
     renderCollections('Files Explorer', 'Choose a Collection to browse its files.');
   } else if (view === 'explorer') renderExplorer();
+  else if (view === 'access') renderAccess();
+  else if (view === 'activity') renderActivity();
   else if (view === 'settings') renderSettings();
   else renderCollections();
   window.scrollTo(0, 0);
@@ -457,6 +490,7 @@ function renderCollections(title = 'Prime Line DAM', subtitle = 'Digital Asset M
     h('div', { class: 'head' },
       h('div', { class: 'grow title' }, h('h1', {}, title), h('p', {}, subtitle)),
       h('div', { class: 'search' }, icon('search'), search),
+      previewButton(),
       h('button', { class: 'admin-chip', onClick: () => go('settings') }, h('span', { class: 'avatar' }, 'PL'), 'Prime Line Admin')),
     h('div', { class: 'actions bar-actions' },
       h('button', { class: 'btn primary', onClick: () => openCollectionModal() }, icon('plus'), 'New Collection')),
@@ -716,7 +750,7 @@ function renderExplorer() {
   }));
 
   mainEl.replaceChildren(
-    h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, 'Files Explorer'), h('p', {}, 'Browse, upload and organize assets.'))),
+    h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, 'Files Explorer'), h('p', {}, 'Browse, upload and organize assets.')), previewButton()),
     head, panel);
   renderItems();
 }
@@ -1118,7 +1152,7 @@ function renderSettings() {
     toast('Settings saved.');
   }));
   mainEl.replaceChildren(
-    h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, 'Settings'), h('p', {}, 'Preferences for Prime Line DAM.'))),
+    h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, 'Settings'), h('p', {}, 'Preferences for Prime Line DAM.')), previewButton()),
     h('div', { class: 'settings' },
       h('div', { class: 'panel' },
         h('h3', {}, 'Storage'),
@@ -1132,12 +1166,299 @@ function renderSettings() {
         h('button', { class: 'btn', onClick: async () => { await post('/api/admin/logout'); location.reload(); } }, icon('logout'), 'Sign out'))));
 }
 
+/* ---------- Access and activity ---------- */
+const guest = { session: null, collections: [], collection: null, items: [], parentId: null };
+
+function renderAccess(isGuest = false) {
+  const collections = isGuest ? guest.collections : state.collections;
+  const content = h('div', { class: 'settings' }, h('p', { class: 'hint' }, 'Loading…'));
+  mainEl.replaceChildren(
+    h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, 'Access & Sharing'),
+      h('p', {}, isGuest ? 'Manage the collaborators you authorized.' : 'Manage authorized collaborators and their access.')),
+    !isGuest ? previewButton() : null),
+    content);
+
+  const load = guard(async () => {
+    const { authorizations, preview } = await accessApi('authorizations.list');
+    const rows = authorizations.sort((a, b) => a.email.localeCompare(b.email));
+    const list = h('div', { class: 'access-list' }, rows.length ? rows.map((row) =>
+      h('div', { class: 'access-row' },
+        h('div', { class: 'grow' }, h('b', {}, row.email),
+          h('div', { class: 'hint' }, `${row.effective ? 'Active' : row.active ? 'Inactive (authorization chain)' : 'Revoked'} · ${row.scope === 'full' ? 'Full library' : `${row.collections.length} selected Collections`}${row.canDelegate ? ' · Can authorize others' : ''}`),
+          !isGuest ? h('div', { class: 'hint' }, `Authorized by ${row.authorizer}`) : null),
+        row.active ? h('button', { class: 'btn small', onClick: () => editAuthorization(row) }, 'Edit') : null,
+        row.active ? h('button', { class: 'btn small danger', onClick: guard(async () => {
+          const ok = await confirmBox({ title: 'Revoke access', message: `Revoke access for ${row.email} and all collaborators authorized through this person?`, okLabel: 'Revoke' });
+          if (!ok) return;
+          await accessApi('authorizations.revoke', { email: row.email });
+          await load();
+          toast('Access revoked.');
+        }) }, 'Revoke') : null)) :
+      h('p', { class: 'hint' }, 'No authorizations yet.'));
+    content.replaceChildren(...[
+      preview ? h('div', { class: 'panel' }, h('b', {}, 'Preview mode'), h('p', { class: 'hint' }, 'Authorization changes are disabled in this preview.')) : null,
+      h('div', { class: 'actions' }, h('button', { class: 'btn primary', onClick: () => editAuthorization() }, icon('plus'), 'Authorize collaborator')),
+      h('div', { class: 'panel' }, list)].filter(Boolean));
+  });
+
+  const editAuthorization = (row) => {
+    const email = h('input', { type: 'email', value: row?.email || '', disabled: Boolean(row), placeholder: 'name@company.com' });
+    const canDelegate = h('input', { type: 'checkbox', checked: Boolean(row?.canDelegate) });
+    const scope = h('select', {},
+      (!isGuest || guest.session.scope === 'full') ? h('option', { value: 'full' }, 'Full Library Access') : null,
+      h('option', { value: 'selected' }, 'Selected Collections'));
+    scope.value = row?.scope === 'full' && (!isGuest || guest.session.scope === 'full') ? 'full' :
+      row ? 'selected' : (!isGuest || guest.session.scope === 'full' ? 'full' : 'selected');
+    const boxes = collections.map((collection) => ({
+      id: collection.id,
+      input: h('input', { type: 'checkbox', checked: Boolean(row?.collections?.includes(collection.id)) }),
+      name: collection.name
+    }));
+    const choices = h('div', { class: 'access-choices' }, boxes.length
+      ? boxes.map((box) => h('label', {}, box.input, ` ${box.name}`))
+      : h('p', { class: 'hint' }, 'No Collections available.'));
+    const toggle = () => { choices.hidden = scope.value !== 'selected'; };
+    scope.addEventListener('change', toggle);
+    toggle();
+    const save = h('button', { class: 'btn primary' }, 'Save authorization');
+    const dialog = openModal({
+      title: row ? 'Edit authorization' : 'Authorize collaborator',
+      body: h('div', { class: 'modal-b' },
+        h('label', { class: 'field' }, h('span', {}, 'Email'), email),
+        h('label', { class: 'field' }, h('span', {}, 'Access'), scope),
+        choices,
+        h('label', {}, canDelegate, ' Can authorize others')),
+      footer: h('div', { class: 'modal-f' }, h('button', { class: 'btn', onClick: () => dialog.close() }, 'Cancel'), save)
+    });
+    save.addEventListener('click', guard(async () => {
+      save.disabled = true;
+      try {
+        await accessApi('authorizations.save', {
+          email: email.value, canDelegate: canDelegate.checked, scope: scope.value,
+          collections: boxes.filter((box) => box.input.checked).map((box) => box.id)
+        });
+        dialog.close();
+        await load();
+        toast('Authorization saved.');
+      } finally { save.disabled = false; }
+    }));
+  };
+  load();
+}
+
+const previewGuest = () => {
+  const role = h('select', {}, h('option', { value: 'visitor' }, 'Authorized Visitor'), h('option', { value: 'delegator' }, 'Authorized Delegator'));
+  const result = h('div');
+  const button = h('button', { class: 'btn primary' }, 'Generate preview link');
+  const dialog = openModal({
+    title: 'Preview as Guest',
+    body: h('div', { class: 'modal-b' },
+      h('p', { class: 'hint' }, 'Open this single-use link in a private or incognito window. It expires in 15 minutes and cannot change real authorizations.'),
+      h('label', { class: 'field' }, h('span', {}, 'Role'), role), result),
+    footer: h('div', { class: 'modal-f' }, h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'), button)
+  });
+  button.addEventListener('click', guard(async () => {
+    button.disabled = true;
+    try {
+      const { token } = await accessApi('preview.create', { role: role.value });
+      const link = h('input', { type: 'text', value: `${location.origin}/primelinedam/#preview=${token}`, readonly: true });
+      result.replaceChildren(h('label', { class: 'field' }, h('span', {}, 'Preview link'), link),
+        h('button', { class: 'btn small', onClick: guard(async () => { await navigator.clipboard.writeText(link.value); toast('Link copied.'); }) }, 'Copy link'));
+      link.select();
+    } finally { button.disabled = false; }
+  }));
+};
+
+const renderActivity = guard(async () => {
+  mainEl.replaceChildren(h('div', { class: 'head' }, h('div', { class: 'grow' },
+    h('h1', {}, 'Activity Log'), h('p', {}, 'Recent authentication, access and authorization events.')), previewButton()),
+  h('p', { class: 'hint' }, 'Loading…'));
+  const { events } = await accessApi('activity.list');
+  mainEl.replaceChildren(
+    h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, 'Activity Log'),
+      h('p', {}, 'Download events record requests, not completed downloads.')), previewButton()),
+    h('div', { class: 'panel activity-list' }, events.length ? events.map((event) =>
+      h('div', { class: 'access-row' },
+        h('div', { class: 'grow' }, h('b', {}, event.type.replace(/_/g, ' ')),
+          h('div', { class: 'hint' }, [event.email, event.targetEmail, event.collectionName, event.assetName,
+            event.scope ? (event.scope === 'full' ? 'Full Library Access' : `${event.collections?.length || 0} selected Collections`) : null,
+            typeof event.canDelegate === 'boolean' ? (event.canDelegate ? 'Can authorize others' : 'Cannot authorize others') : null].filter(Boolean).join(' · ')),
+          h('div', { class: 'hint' }, [event.ip, event.userAgent].filter(Boolean).join(' · '))),
+        h('span', { class: 'hint' }, new Date(event.time).toLocaleString('en-US')))) :
+      h('p', { class: 'hint' }, 'No activity yet.')));
+});
+
+/* ---------- Visitor ---------- */
+const startVisitor = async (welcome = false) => {
+  const session = await accessApi('session');
+  if (!session.authenticated) { showLogin(); return; }
+  guest.session = session;
+  const data = await visitorApi('collections.list');
+  guest.collections = data.collections;
+  guest.collection = null;
+  guest.items = [];
+  mainEl = h('main', { class: 'main' });
+  const nav = h('nav', { class: 'nav' },
+    h('button', { class: 'on', onClick: () => showGuestCollections() }, icon('grid'), 'Collections'),
+    session.canDelegate ? h('button', { onClick: () => { nav.querySelectorAll('button').forEach((b) => b.classList.remove('on')); renderAccess(true); } }, icon('share'), 'Access & Sharing') : null,
+    h('button', { onClick: guard(async () => {
+      await accessApi('logout'); sessionStorage.removeItem('dam-preview'); showLogin();
+    }) }, icon('logout'), 'Sign out'));
+  app.replaceChildren(h('div', { class: 'shell' },
+    h('aside', { class: 'side' }, h('div', { class: 'brand' },
+      h('div', { class: 'brand-logo' }, h('img', { src: '/images/Logo1500.png', alt: 'Prime Line' }))), nav),
+    mainEl));
+  showGuestCollections();
+  if (welcome) {
+    const dialog = openModal({
+      title: "You're all set!",
+      body: h('div', { class: 'modal-b' },
+        h('p', {}, 'Welcome to Prime Line DAM.'),
+        h('p', {}, "Your browser will remember your session for the next 7 days. You won't need to request another access code during this period."),
+        h('p', {}, 'Your authorization remains active until revoked.')),
+      footer: h('div', { class: 'modal-f' }, h('button', { class: 'btn primary', onClick: () => dialog.close() }, 'Continue to Prime Line DAM'))
+    });
+  }
+};
+
+const guestImage = (src, refresh) => {
+  const image = h('img', { src, alt: '', loading: 'lazy' });
+  let retried = false;
+  image.addEventListener('load', () => { retried = false; });
+  image.addEventListener('error', guard(async () => {
+    if (retried) return;
+    retried = true;
+    const url = await refresh();
+    if (url && url !== image.src) image.src = url;
+  }));
+  return image;
+};
+
+function showGuestCollections() {
+  guest.collection = null;
+  const buttons = document.querySelectorAll('.nav button');
+  buttons.forEach((button, index) => button.classList.toggle('on', index === 0));
+  const grid = h('div', { class: 'cards' });
+  const search = h('input', { type: 'text', placeholder: 'Search collections' });
+  const draw = () => {
+    const query = search.value.trim().toLowerCase();
+    const rows = guest.collections.filter((c) => `${c.name} ${c.category || ''} ${c.description || ''}`.toLowerCase().includes(query));
+    grid.replaceChildren(...(rows.length ? rows.map((collection) => {
+      const cover = h('div', { class: `card-cover${collection.logoUrl && !collection.coverUrl ? ' logo-only' : ''}` });
+      const refresh = async (field) => {
+        const data = await visitorApi('collections.list');
+        guest.collections = data.collections;
+        return data.collections.find((entry) => entry.id === collection.id)?.[field];
+      };
+      if (collection.logoUrl) cover.append(h('div', { class: 'cv-logo' }, guestImage(collection.logoUrl, () => refresh('logoUrl'))));
+      if (collection.coverUrl) cover.append(h('div', { class: 'cv-img' }, guestImage(collection.coverUrl, () => refresh('coverUrl'))));
+      if (!collection.logoUrl && !collection.coverUrl) cover.append(h('div', { class: 'ph' }, icon('image')));
+      return h('article', { class: 'card' }, cover,
+        h('div', { class: 'card-body' }, h('h3', {}, collection.name),
+          h('p', {}, [collection.category, collection.description].filter(Boolean).join(' · ')),
+          h('div', { class: 'card-meta' }, h('span'), h('button', { class: 'btn small open', onClick: () => openGuestCollection(collection) }, icon('folder'), 'Open'))));
+    }) : [h('div', { class: 'empty', style: 'grid-column:1/-1' }, h('h3', {}, 'No Collections available'))]));
+  };
+  search.addEventListener('input', draw);
+  mainEl.replaceChildren(h('div', { class: 'head' },
+    h('div', { class: 'grow title' }, h('h1', {}, 'Prime Line DAM'), h('p', {}, 'Digital Asset Management')),
+    h('div', { class: 'search' }, icon('search'), search)), grid);
+  draw();
+}
+
+const openGuestCollection = guard(async (collection) => {
+  const data = await visitorApi('asset.list', { collectionId: collection.id });
+  guest.collection = data.collection;
+  guest.items = data.items;
+  guest.parentId = null;
+  renderGuestExplorer();
+});
+
+function renderGuestExplorer() {
+  const collection = guest.collection;
+  const folders = [];
+  for (let id = guest.parentId; id;) {
+    const folder = guest.items.find((item) => item.id === id && item.type === 'folder');
+    if (!folder || folders.some((entry) => entry.id === id)) break;
+    folders.unshift(folder);
+    id = folder.parentId;
+  }
+  const navigate = (id) => { guest.parentId = id; renderGuestExplorer(); };
+  const crumbs = h('div', { class: 'crumbs' },
+    h('button', { onClick: showGuestCollections }, 'Collections'), h('span', {}, '/'),
+    h('button', { onClick: () => navigate(null) }, collection.name),
+    folders.map((folder) => [h('span', {}, '/'), h('button', { onClick: () => navigate(folder.id) }, folder.name)]));
+  const rows = guest.items.filter((item) => (item.parentId || null) === guest.parentId)
+    .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'folder' ? -1 : 1));
+  mainEl.replaceChildren(...[
+    h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, collection.name),
+      h('p', {}, collection.description || ''))),
+    collection.sharedNote ? h('div', { class: 'panel guest-note' }, collection.sharedNote) : null,
+    h('div', { class: 'panel' }, h('div', { class: 'toolbar' }, crumbs),
+      h('div', { class: 'drop' }, rows.length ? h('div', { class: 'grid' }, rows.map((item) =>
+        h('button', { class: 'tile guest-tile', onClick: () => item.type === 'folder' ? navigate(item.id) : openGuestViewer(item) },
+          h('div', { class: 'pv' }, item.thumbUrl ? guestImage(item.thumbUrl, async () => {
+            const data = await visitorApi('asset.list', { collectionId: collection.id });
+            if (guest.collection?.id === collection.id) guest.items = data.items;
+            return data.items.find((entry) => entry.id === item.id)?.thumbUrl;
+          }) : fileBadge(item)),
+          h('div', { class: 'nm', title: item.name }, item.name),
+          h('div', { class: 'sz' }, item.type === 'folder' ? 'Folder' : fmtBytes(item.size))))) :
+        h('div', { class: 'empty' }, h('h3', {}, 'This folder is empty'))))].filter(Boolean));
+}
+
+const openGuestViewer = guard(async (item) => {
+  const stage = h('div', { class: 'stage' }, fileBadge(item));
+  const isPdf = item.mime === 'application/pdf' || extOf(item.name) === 'pdf';
+  if (BROWSER_IMAGES.test(item.mime || '') || isPdf) {
+    const { url } = await visitorApi('asset.sign', { collectionId: guest.collection.id, id: item.id, mode: 'view' });
+    stage.replaceChildren(isPdf ? h('iframe', { src: url, title: item.name }) : h('img', { src: url, alt: item.name }));
+  } else if (item.thumbUrl) stage.replaceChildren(h('img', { src: item.thumbUrl, alt: item.name }));
+  const dialog = openModal({
+    title: item.name, wide: true,
+    body: h('div', { class: 'viewer' }, stage, h('div', { class: 'side-info' },
+      h('div', { class: 'kv' }, h('span', {}, 'Size'), h('b', {}, fmtBytes(item.size))),
+      item.sharedNote ? h('div', { class: 'kv' }, h('span', {}, 'Notes'), h('p', {}, item.sharedNote)) : null,
+      h('button', { class: 'btn primary', onClick: guard(async () => {
+        const { url } = await visitorApi('asset.sign', { collectionId: guest.collection.id, id: item.id, mode: 'download' });
+        const link = h('a', { href: url, download: item.name, rel: 'noopener' });
+        document.body.append(link); link.click(); link.remove();
+      }) }, icon('download'), 'Download'))),
+    footer: h('div', { class: 'modal-f' }, h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'))
+  });
+});
+
 /* ---------- Start ---------- */
 async function start() {
   try {
+    const preview = new URLSearchParams(location.hash.slice(1)).get('preview');
+    if (preview) {
+      history.replaceState(null, '', location.pathname + location.search);
+      try { await accessApi('preview.redeem', { token: preview }); }
+      catch (error) {
+        app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'auth-card' },
+          h('h1', {}, 'Prime Line DAM'), h('p', {}, error.message),
+          h('button', { class: 'btn primary', onClick: () => start() }, 'Continue to sign in'))));
+        return;
+      }
+      sessionStorage.setItem('dam-preview', '1');
+      await startVisitor();
+      return;
+    }
+    if (sessionStorage.getItem('dam-preview')) {
+      const previewSession = await accessApi('session');
+      if (previewSession.authenticated && previewSession.preview) { await startVisitor(); return; }
+      sessionStorage.removeItem('dam-preview');
+    }
     const session = await fetch('/api/admin/session', { credentials: 'same-origin' });
+    if (!session.ok) throw new Error('Administrator session could not be checked.');
     const status = await session.json().catch(() => ({}));
-    if (!status.authenticated) { showLogin(); return; }
+    if (!status.authenticated) {
+      const visitor = await accessApi('session');
+      if (visitor.authenticated) await startVisitor();
+      else showLogin();
+      return;
+    }
     renderShell();
     mainEl.replaceChildren(h('p', { class: 'hint' }, 'Loading…'));
     await refreshCollections();

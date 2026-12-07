@@ -193,6 +193,14 @@ table.list .nm span { overflow: hidden; text-overflow: ellipsis; white-space: no
 .settings h3 { margin: 0; }
 .hint { color: var(--muted); font-size: 12.5px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.access-list { display: grid; }
+.access-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 14px; border-bottom: 1px solid var(--line); }
+.access-row:last-child { border-bottom: 0; }
+.access-row .grow { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.access-choices { display: grid; gap: 8px; }
+.activity-list > .hint { padding: 14px; }
+.guest-note { padding: 16px; margin-bottom: 18px; white-space: pre-wrap; }
+.guest-tile { padding: 0; text-align: left; width: 100%; }
 
 #toasts { position: fixed; top: 16px; right: 16px; z-index: 90; display: grid; gap: 8px; }
 .toast { background: var(--navy); color: #fff; padding: 10px 16px; border-radius: 10px; box-shadow: var(--shadow); max-width: 360px; }

@@ -62,3 +62,13 @@
   from = "/api/dam/admin"
   to = "/.netlify/functions/dam-admin"
   status = 200
+
+[[redirects]]
+  from = "/api/dam/access"
+  to = "/.netlify/functions/dam-access"
+  status = 200
+
+[[redirects]]
+  from = "/api/dam/visitor"
+  to = "/.netlify/functions/dam-visitor"
+  status = 200
