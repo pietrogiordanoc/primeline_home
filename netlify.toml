@@ -57,3 +57,8 @@
   from = "/api/admin/contact-routing"
   to = "/.netlify/functions/contact-routing-admin"
   status = 200
+
+[[redirects]]
+  from = "/api/dam/admin"
+  to = "/.netlify/functions/dam-admin"
+  status = 200

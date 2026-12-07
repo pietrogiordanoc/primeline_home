@@ -1,0 +1,1127 @@
+const ICONS = {
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/>',
+  activity: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  upload: '<path d="M12 16V4M7 9l5-5 5 5M4 20h16"/>',
+  more: '<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>',
+  edit: '<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v5M14 11v5"/>',
+  download: '<path d="M12 4v12M7 11l5 5 5-5M4 20h16"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  eyeoff: '<path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.6 6.6A17 17 0 0 0 2 12s3.6 7 10 7a9.700 9.700 0 0 0 4-.9"/>',
+  move: '<path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/>',
+  close: '<path d="M18 6 6 18M6 6l12 12"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.500" cy="8.500" r="1.500"/><path d="m21 15-5-5L5 21"/>',
+  folderplus: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 11v6M9 14h6"/>',
+  swap: '<path d="M17 3l4 4-4 4M3 7h18M7 21l-4-4 4-4M21 17H3"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
+  retry: '<path d="M21 12a9 9 0 1 1-3-6.700L21 8M21 3v5h-5"/>',
+  clip: '<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>'
+};
+
+const icon = (name) => {
+  const span = document.createElement('span');
+  span.style.display = 'contents';
+  span.innerHTML = `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+  return span.firstChild;
+};
+
+const h = (tag, attrs = {}, ...children) => {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === 'class') el.className = value;
+    else if (key.startsWith('on')) el.addEventListener(key.slice(2).toLowerCase(), value);
+    else if (key === 'checked' || key === 'value' || key === 'disabled' || key === 'hidden') el[key] = value;
+    else el.setAttribute(key, value === true ? '' : value);
+  }
+  for (const child of children.flat()) {
+    if (child === null || child === undefined || child === false) continue;
+    el.append(child.nodeType ? child : document.createTextNode(String(child)));
+  }
+  return el;
+};
+
+const fmtBytes = (bytes = 0) => {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
+  return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`;
+};
+const fmtDate = (ms) => ms ? new Date(ms).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }) : '';
+
+const toast = (message, isError = false) => {
+  const el = h('div', { class: `toast${isError ? ' err' : ''}` }, message);
+  document.getElementById('toasts').append(el);
+  setTimeout(() => el.remove(), isError ? 6000 : 3200);
+};
+
+class AuthError extends Error {}
+
+const api = async (action, data = {}) => {
+  const response = await fetch('/api/dam/admin', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, ...data })
+  });
+  const body = await response.json().catch(() => ({}));
+  if (response.status === 401) { showLogin(); throw new AuthError('Session expired.'); }
+  if (!response.ok) throw new Error(body.error || 'Request failed.');
+  return body;
+};
+
+const post = async (url, data) => {
+  const response = await fetch(url, {
+    method: 'POST', credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data || {})
+  });
+  const body = await response.json().catch(() => ({}));
+  return { ok: response.ok, status: response.status, body };
+};
+
+const guard = (fn) => async (...args) => {
+  try { return await fn(...args); } catch (error) {
+    if (!(error instanceof AuthError)) toast(error.message || 'Something went wrong.', true);
+    return undefined;
+  }
+};
+
+/* ---------- File helpers ---------- */
+const extOf = (name) => (name.includes('.') ? name.split('.').pop().toLowerCase() : '');
+const FILE_KINDS = {
+  ai: 'ai', psd: 'psd', psb: 'psd', indd: 'indd', idml: 'indd', eps: 'eps', svg: 'svg', pdf: 'pdf',
+  zip: 'zip', rar: 'zip', '7z': 'zip', gz: 'zip',
+  png: 'img', jpg: 'img', jpeg: 'img', gif: 'img', webp: 'img', tif: 'img', tiff: 'img', bmp: 'img', heic: 'img', avif: 'img',
+  mp4: 'vid', mov: 'vid', avi: 'vid', mkv: 'vid', webm: 'vid',
+  doc: 'doc', docx: 'doc', txt: 'doc', rtf: 'doc', xls: 'xls', xlsx: 'xls', csv: 'xls'
+};
+const fileBadge = (asset, small = false) => {
+  if (asset.type === 'folder') {
+    const wrap = h('span', { class: `ft folder${small ? ' sm' : ''}` });
+    wrap.append(icon('folder'));
+    return wrap;
+  }
+  const ext = extOf(asset.name);
+  return h('span', { class: `ft ${FILE_KINDS[ext] || ''}${small ? ' sm' : ''}` }, (ext || 'file').slice(0, 4).toUpperCase());
+};
+const BROWSER_IMAGES = /^image\/(png|jpe?g|webp|gif|svg\+xml|avif)$/i;
+
+const loadImage = (blob) => new Promise((resolve, reject) => {
+  const url = URL.createObjectURL(blob);
+  const img = new Image();
+  img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+  img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('This image format cannot be read by the browser.')); };
+  img.src = url;
+});
+
+const optimizeImage = async (blob, maxDimension) => {
+  const img = await loadImage(blob);
+  const width = img.naturalWidth || 800;
+  const height = img.naturalHeight || 600;
+  const scale = Math.min(1, maxDimension / Math.max(width, height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+  const result = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', 0.86));
+  if (!result) throw new Error('Image could not be optimized.');
+  return result;
+};
+
+/* ---------- TUS ---------- */
+const runTus = (file, ticket, { onProgress, fingerprint } = {}) => {
+  let upload;
+  let aborted = false;
+  let rejectUpload;
+  const promise = new Promise((resolve, reject) => {
+    rejectUpload = reject;
+    upload = new tus.Upload(file, {
+      endpoint: ticket.endpoint,
+      retryDelays: [0, 2000, 5000, 10000, 20000, 30000],
+      headers: { 'x-signature': ticket.token },
+      chunkSize: 6 * 1024 * 1024,
+      uploadDataDuringCreation: true,
+      removeFingerprintOnSuccess: true,
+      storeFingerprintForResuming: Boolean(fingerprint),
+      fingerprint: fingerprint ? async () => fingerprint : undefined,
+      metadata: {
+        bucketName: ticket.bucket,
+        objectName: ticket.path,
+        contentType: file.type || 'application/octet-stream',
+        cacheControl: '3600'
+      },
+      onError: reject,
+      onProgress: (loaded, total) => onProgress?.(loaded, total),
+      onSuccess: () => resolve()
+    });
+    if (fingerprint) {
+      upload.findPreviousUploads().then((previous) => {
+        if (aborted) return;
+        if (previous.length) upload.resumeFromPreviousUpload(previous[0]);
+        upload.start();
+      }).catch(() => { if (!aborted) upload.start(); });
+    } else {
+      upload.start();
+    }
+  });
+  return {
+    promise,
+    abort: async (terminate) => {
+      aborted = true;
+      try {
+        await upload.abort(terminate);
+      } finally {
+        rejectUpload(new Error('Upload canceled.'));
+      }
+    }
+  };
+};
+
+const uploadPreview = async (blob, collectionId, kind, assetId) => {
+  const ticket = await api('preview.init', { collectionId, kind });
+  await runTus(blob, ticket).promise;
+  return api('preview.commit', { collectionId, kind, assetId, path: ticket.path });
+};
+
+/* ---------- State ---------- */
+const state = {
+  view: 'collections',
+  collections: [],
+  settings: { planCapacityGb: 100, categories: [] },
+  usage: { files: 0, bytes: 0 },
+  query: '',
+  collection: null,
+  items: [],
+  parentId: null,
+  mode: localStorage.getItem('dam-mode') || 'grid',
+  selected: new Set(),
+  search: ''
+};
+
+const app = document.getElementById('app');
+let mainEl;
+let sideUsageEl;
+
+/* ---------- Auth ---------- */
+function showLogin(step = 'email') {
+  document.body.classList.remove('has-shell');
+  let email = localStorage.getItem('dam-email') || '';
+  const error = h('div', { class: 'err' });
+  const input = h('input', { type: 'email', placeholder: 'Email address', autocomplete: 'email', value: email });
+  const code = h('input', { type: 'text', class: 'code-input', inputmode: 'numeric', maxlength: '6', placeholder: '••••••', autocomplete: 'one-time-code' });
+  const button = h('button', { class: 'btn primary', style: 'justify-content:center' }, step === 'email' ? 'Send access code' : 'Verify and continue');
+  const form = h('form', { class: 'auth-card' },
+    h('img', { src: '/images/Logo1500.png', alt: 'Prime Line' }),
+    h('h1', {}, 'Prime Line DAM', h('small', {}, 'Digital Asset Management')),
+    h('p', {}, step === 'email' ? 'Sign in with your authorized email to receive an access code.' : 'Enter the 6-digit code we sent to your email.'),
+    step === 'email' ? input : code,
+    error,
+    button
+  );
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    error.textContent = '';
+    button.disabled = true;
+    try {
+      if (step === 'email') {
+        email = input.value.trim();
+        const result = await post('/api/admin/request-code', { email });
+        if (!result.ok) throw new Error('The code could not be requested. Please try again.');
+        localStorage.setItem('dam-email', email);
+        showLogin('code');
+      } else {
+        const result = await post('/api/admin/verify-code', { code: code.value.trim() });
+        if (!result.ok) throw new Error(result.body.error || 'The code is invalid or expired.');
+        start();
+      }
+    } catch (caught) {
+      error.textContent = caught.message;
+      button.disabled = false;
+    }
+  });
+  app.replaceChildren(h('div', { class: 'auth' }, form));
+  (step === 'email' ? input : code).focus();
+}
+
+/* ---------- Shell ---------- */
+const NAV = [
+  ['collections', 'Collections', 'grid'],
+  ['explorer', 'Files Explorer', 'folder'],
+  ['access', 'Access & Sharing', 'share', true],
+  ['activity', 'Activity Log', 'activity', true],
+  ['settings', 'Settings', 'settings']
+];
+
+function renderShell() {
+  const nav = h('nav', { class: 'nav' }, NAV.map(([id, label, ic, soon]) => {
+    const button = h('button', {
+      class: state.view === id || (id === 'explorer' && state.view === 'explorer') ? 'on' : '',
+      disabled: soon,
+      'data-view': id,
+      onClick: () => go(id)
+    }, icon(ic), label, soon ? h('span', { class: 'soon' }, 'Soon') : null);
+    return button;
+  }));
+  sideUsageEl = h('div', { class: 'usage' });
+  mainEl = h('main', { class: 'main' });
+  app.replaceChildren(h('div', { class: 'shell' },
+    h('aside', { class: 'side' },
+      h('div', { class: 'brand' },
+        h('div', { class: 'brand-logo' }, h('img', { src: '/images/Logo1500.png', alt: 'Prime Line' }))),
+      nav, sideUsageEl),
+    mainEl));
+  renderUsage();
+}
+
+function renderUsage() {
+  if (!sideUsageEl) return;
+  const capacity = state.settings.planCapacityGb * 1024 ** 3;
+  const percent = Math.min(100, (state.usage.bytes / capacity) * 100);
+  sideUsageEl.replaceChildren(
+    h('div', { class: 'usage-row' }, h('b', {}, 'Digital Assets Storage'), h('span', {}, `${percent < 1 && state.usage.bytes ? '<1' : Math.round(percent)}%`)),
+    h('span', {}, `${fmtBytes(state.usage.bytes)} of ${state.settings.planCapacityGb} GB · ${state.usage.files} files`),
+    h('div', { class: 'bar' }, h('i', { style: `width:${percent.toFixed(2)}%` })),
+    h('span', { class: 'usage-note' }, 'This section only. The Supabase plan is shared across projects.')
+  );
+}
+
+function setActiveNav() {
+  document.querySelectorAll('.nav button').forEach((button) => {
+    button.classList.toggle('on', button.dataset.view === state.view);
+  });
+}
+
+function go(view) {
+  state.view = view;
+  setActiveNav();
+  if (view === 'explorer' && !state.collection) {
+    renderCollections('Files Explorer', 'Choose a Collection to browse its files.');
+  } else if (view === 'explorer') renderExplorer();
+  else if (view === 'settings') renderSettings();
+  else renderCollections();
+  window.scrollTo(0, 0);
+}
+
+const refreshCollections = async () => {
+  const data = await api('bootstrap');
+  state.collections = data.collections;
+  state.settings = data.settings;
+  state.usage = data.usage;
+  if (state.collection) {
+    state.collection = data.collections.find((c) => c.id === state.collection.id) || null;
+  }
+  renderUsage();
+};
+
+/* ---------- Modals ---------- */
+function openModal({ title, body, footer, wide = false, onClose }) {
+  const overlay = h('div', { class: 'overlay' });
+  const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey); activeZone = null; onClose?.(); };
+  const onKey = (event) => { if (event.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  overlay.addEventListener('mousedown', (event) => { if (event.target === overlay) close(); });
+  const modal = h('div', { class: `modal${wide ? ' wide' : ''}`, role: 'dialog', 'aria-label': title },
+    h('div', { class: 'modal-h' }, h('h2', {}, title), h('button', { class: 'icon-btn', 'aria-label': 'Close', onClick: close }, icon('close'))),
+    body, footer || null);
+  overlay.append(modal);
+  document.body.append(overlay);
+  return { close, modal };
+}
+
+const confirmBox = ({ title, message, okLabel = 'Delete', danger = true }) => new Promise((resolve) => {
+  let done = false;
+  const finish = (value) => { if (!done) { done = true; resolve(value); } };
+  const dialog = openModal({
+    title,
+    onClose: () => finish(false),
+    body: h('div', { class: 'modal-b' }, h('p', { style: 'margin:0' }, message)),
+    footer: h('div', { class: 'modal-f' },
+      h('button', { class: 'btn', onClick: () => dialog.close() }, 'Cancel'),
+      h('button', { class: `btn primary${danger ? ' danger' : ''}`, style: danger ? 'background:var(--danger);border-color:var(--danger);color:#fff' : '', onClick: () => { finish(true); dialog.close(); } }, okLabel))
+  });
+});
+
+const promptBox = ({ title, label, value = '', okLabel = 'Save' }) => new Promise((resolve) => {
+  let done = false;
+  const finish = (result) => { if (!done) { done = true; resolve(result); } };
+  const input = h('input', { type: 'text', value, maxlength: '200' });
+  const submit = () => { if (input.value.trim()) { finish(input.value.trim()); dialog.close(); } };
+  input.addEventListener('keydown', (event) => { if (event.key === 'Enter') submit(); });
+  const dialog = openModal({
+    title,
+    onClose: () => finish(null),
+    body: h('div', { class: 'modal-b' }, h('label', { class: 'field' }, h('span', {}, label), input)),
+    footer: h('div', { class: 'modal-f' },
+      h('button', { class: 'btn', onClick: () => dialog.close() }, 'Cancel'),
+      h('button', { class: 'btn primary', onClick: submit }, okLabel))
+  });
+  input.focus();
+  input.select();
+});
+
+/* ---------- Paste zone ---------- */
+let activeZone = null;
+
+function createPasteZone({ label, maxDimension, existingUrl }) {
+  let blob = null;
+  let cleared = false;
+  let previewUrl = existingUrl || null;
+  const el = h('div', { class: 'paste', tabindex: '0' });
+  const fileInput = h('input', { type: 'file', accept: 'image/*', hidden: true });
+  const draw = () => {
+    const children = [];
+    if (previewUrl) children.push(h('img', { src: previewUrl, alt: '' }));
+    children.push(h('b', {}, label), h('span', {}, 'Paste your image here — Ctrl + V'));
+    children.push(h('div', { class: 'row' },
+      h('button', { class: 'btn small', type: 'button', onClick: () => fileInput.click() }, 'Browse files'),
+      previewUrl ? h('button', { class: 'btn small', type: 'button', onClick: () => { blob = null; cleared = true; previewUrl = null; draw(); } }, 'Remove') : null));
+    el.replaceChildren(...children, fileInput);
+  };
+  const set = async (file) => {
+    if (!file || !file.type.startsWith('image/')) { toast('Please provide an image.', true); return; }
+    try {
+      blob = await optimizeImage(file, maxDimension);
+      cleared = false;
+      previewUrl = URL.createObjectURL(blob);
+      draw();
+    } catch (error) { toast(error.message, true); }
+  };
+  fileInput.addEventListener('change', () => { set(fileInput.files[0]); fileInput.value = ''; });
+  el.addEventListener('focus', () => { activeZone = zone; });
+  el.addEventListener('mouseenter', () => { activeZone = zone; });
+  el.addEventListener('dragover', (event) => { event.preventDefault(); el.classList.add('over'); });
+  el.addEventListener('dragleave', () => el.classList.remove('over'));
+  el.addEventListener('drop', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    el.classList.remove('over');
+    set([...event.dataTransfer.files].find((file) => file.type.startsWith('image/')));
+  });
+  const zone = { el, set, get blob() { return blob; }, get cleared() { return cleared; } };
+  draw();
+  return zone;
+}
+
+document.addEventListener('paste', (event) => {
+  if (!activeZone) return;
+  const file = [...(event.clipboardData?.files || [])].find((item) => item.type.startsWith('image/'));
+  if (!file) return;
+  event.preventDefault();
+  activeZone.set(file);
+});
+
+/* ---------- Collections ---------- */
+function renderCollections(title = 'Prime Line DAM', subtitle = 'Digital Asset Management') {
+  const search = h('input', { type: 'text', placeholder: 'Search collections', value: state.query });
+  const grid = h('div', { class: 'cards' });
+  const draw = () => {
+    const query = state.query.trim().toLowerCase();
+    const rows = state.collections.filter((c) => !query || `${c.name} ${c.category} ${c.description}`.toLowerCase().includes(query));
+    if (!rows.length) {
+      grid.replaceChildren(h('div', { class: 'empty', style: 'grid-column:1/-1' },
+        h('h3', {}, state.collections.length ? 'No matching collections' : 'No collections yet'),
+        h('p', {}, state.collections.length ? 'Try a different search.' : 'Create your first Collection to start uploading assets.'),
+        state.collections.length ? null : h('button', { class: 'btn primary', onClick: () => openCollectionModal() }, icon('plus'), 'New Collection')));
+      return;
+    }
+    grid.replaceChildren(...rows.map((collection) => collectionCard(collection, !query)));
+  };
+  search.addEventListener('input', () => { state.query = search.value; draw(); });
+  mainEl.replaceChildren(
+    h('div', { class: 'head' },
+      h('div', { class: 'grow title' }, h('h1', {}, title), h('p', {}, subtitle)),
+      h('div', { class: 'search' }, icon('search'), search),
+      h('button', { class: 'admin-chip', onClick: () => go('settings') }, h('span', { class: 'avatar' }, 'PL'), 'Prime Line Admin')),
+    h('div', { class: 'actions bar-actions' },
+      h('button', { class: 'btn primary', onClick: () => withCollection('Upload Assets', (c) => openExplorer(c, 'files')) }, icon('upload'), 'Upload Assets'),
+      h('button', { class: 'btn', onClick: () => withCollection('New Folder', (c) => openExplorer(c, 'folder')) }, icon('folderplus'), 'New Folder'),
+      h('button', { class: 'btn', onClick: () => openCollectionModal() }, icon('plus'), 'New Collection')),
+    grid);
+  draw();
+}
+
+function collectionCard(collection, canReorder) {
+  const cover = h('div', { class: 'card-cover' });
+  if (collection.logoUrl) cover.append(h('div', { class: 'cv-logo' }, h('img', { src: collection.logoUrl, alt: '' })));
+  if (collection.coverUrl) cover.append(h('div', { class: 'cv-img' }, h('img', { src: collection.coverUrl, alt: '', loading: 'lazy' })));
+  if (!collection.logoUrl && !collection.coverUrl) cover.append(h('div', { class: 'ph' }, icon('image')));
+  if (collection.logoUrl && !collection.coverUrl) cover.classList.add('logo-only');
+
+  const menu = h('div', { class: 'card-menu' });
+  const toggle = h('button', { class: 'icon-btn', 'aria-label': 'Collection options', onClick: (event) => {
+    event.stopPropagation();
+    const existing = menu.querySelector('.menu');
+    closeMenus();
+    if (existing) return;
+    const item = (ic, label, fn, danger) => h('button', { class: danger ? 'danger' : '', onClick: (e) => { e.stopPropagation(); closeMenus(); fn(); } }, icon(ic), label);
+    menu.append(h('div', { class: 'menu' },
+      item('edit', 'Edit', () => openCollectionModal(collection)),
+      item(collection.status === 'published' ? 'eyeoff' : 'eye', collection.status === 'published' ? 'Hide (Draft)' : 'Publish', guard(async () => {
+        await api('collection.save', { id: collection.id, status: collection.status === 'published' ? 'draft' : 'published' });
+        await refreshCollections();
+        go(state.view);
+      })),
+      item('trash', 'Delete', () => deleteCollection(collection), true)));
+  } }, icon('more'));
+  menu.append(toggle);
+
+  const card = h('article', { class: 'card', draggable: canReorder ? 'true' : null, 'data-id': collection.id },
+    h('div', { class: 'card-flags' }, collection.status === 'published' ? null : h('span', { class: 'badge draft' }, 'Draft')),
+    menu, cover,
+    h('div', { class: 'card-body' },
+      h('h3', {}, collection.name),
+      h('p', {}, [collection.category, collection.description].filter(Boolean).join(' · ')),
+      h('div', { class: 'card-meta' },
+        h('span', { class: 'fc' }, icon('image'), `${collection.fileCount} Files · ${fmtBytes(collection.totalBytes)}`),
+        h('button', { class: 'btn small open', onClick: () => openExplorer(collection) }, icon('folder'), 'Open'))));
+  if (canReorder) wireReorder(card);
+  return card;
+}
+
+const closeMenus = () => document.querySelectorAll('.menu').forEach((el) => el.remove());
+document.addEventListener('click', closeMenus);
+
+let dragId = null;
+function wireReorder(card) {
+  card.addEventListener('dragstart', (event) => { dragId = card.dataset.id; card.classList.add('dragging'); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', dragId); });
+  card.addEventListener('dragend', () => { dragId = null; card.classList.remove('dragging'); document.querySelectorAll('.card.over').forEach((el) => el.classList.remove('over')); });
+  card.addEventListener('dragover', (event) => { if (dragId && dragId !== card.dataset.id) { event.preventDefault(); card.classList.add('over'); } });
+  card.addEventListener('dragleave', () => card.classList.remove('over'));
+  card.addEventListener('drop', guard(async (event) => {
+    event.preventDefault();
+    card.classList.remove('over');
+    if (!dragId || dragId === card.dataset.id) return;
+    const ids = state.collections.map((c) => c.id).filter((id) => id !== dragId);
+    ids.splice(ids.indexOf(card.dataset.id), 0, dragId);
+    state.collections.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+    renderCollections();
+    await api('collection.reorder', { ids });
+  }));
+}
+
+function withCollection(title, callback) {
+  if (!state.collections.length) { toast('Create a Collection first.', true); return; }
+  const select = h('select', {}, state.collections.map((c) => h('option', { value: c.id }, c.name)));
+  if (state.collection) select.value = state.collection.id;
+  const dialog = openModal({
+    title,
+    body: h('div', { class: 'modal-b' }, h('label', { class: 'field' }, h('span', {}, 'Collection'), select)),
+    footer: h('div', { class: 'modal-f' },
+      h('button', { class: 'btn', onClick: () => dialog.close() }, 'Cancel'),
+      h('button', { class: 'btn primary', onClick: () => { const c = state.collections.find((x) => x.id === select.value); dialog.close(); callback(c); } }, 'Continue'))
+  });
+}
+
+function openCollectionModal(collection = null) {
+  const editing = Boolean(collection);
+  const field = (label, control) => h('label', { class: 'field' }, h('span', {}, label), control);
+  const name = h('input', { type: 'text', maxlength: '120', value: collection?.name || '', placeholder: 'e.g. Delizia Olive Oil — Label 2026' });
+  const category = h('input', { type: 'text', maxlength: '60', list: 'dam-cats', value: collection?.category || '', placeholder: 'Optional' });
+  const datalist = h('datalist', { id: 'dam-cats' }, state.settings.categories.map((c) => h('option', { value: c })));
+  const description = h('textarea', { maxlength: '2000', placeholder: 'Visible to authorized visitors' }, collection?.description || '');
+  const status = h('select', {}, h('option', { value: 'draft' }, 'Draft — only visible to me'), h('option', { value: 'published' }, 'Published'));
+  status.value = collection?.status || 'draft';
+  const internal = h('textarea', { maxlength: '5000', placeholder: 'Private. Never shown to visitors.' }, collection?.internalNote || '');
+  const shared = h('textarea', { maxlength: '5000', placeholder: 'Shown to authorized visitors' }, collection?.sharedNote || '');
+  const cover = createPasteZone({ label: 'Cover Image', maxDimension: 1600, existingUrl: collection?.coverUrl });
+  const logo = createPasteZone({ label: 'Logo', maxDimension: 800, existingUrl: collection?.logoUrl });
+  const save = h('button', { class: 'btn primary' }, editing ? 'Save changes' : 'Create Collection');
+
+  const dialog = openModal({
+    title: editing ? 'Edit Collection' : 'New Collection',
+    body: h('div', { class: 'modal-b' },
+      field('Name', name),
+      h('div', { class: 'hint' }, 'Only the name is required. Everything else can be added later.'),
+      h('div', { class: 'two' }, field('Category', category), field('Status', status)),
+      datalist,
+      field('Description', description),
+      h('div', { class: 'two' }, cover.el, logo.el),
+      h('div', { class: 'two' }, field('Internal notes', internal), field('Shared notes', shared))),
+    footer: h('div', { class: 'modal-f' }, h('button', { class: 'btn', onClick: () => dialog.close() }, 'Cancel'), save)
+  });
+  name.focus();
+  save.addEventListener('click', guard(async () => {
+    if (!name.value.trim()) { toast('Name is required.', true); name.focus(); return; }
+    save.disabled = true;
+    save.textContent = 'Saving…';
+    try {
+      const { collection: saved } = await api('collection.save', {
+        id: collection?.id, name: name.value, category: category.value, description: description.value,
+        status: status.value, internalNote: internal.value, sharedNote: shared.value
+      });
+      for (const [kind, zone] of [['cover', cover], ['logo', logo]]) {
+        if (zone.blob) await uploadPreview(zone.blob, saved.id, kind);
+        else if (zone.cleared) await api('preview.commit', { collectionId: saved.id, kind, clear: true });
+      }
+      dialog.close();
+      await refreshCollections();
+      go(state.view);
+      toast(editing ? 'Collection updated.' : 'Collection created.');
+    } catch (error) {
+      save.disabled = false;
+      save.textContent = editing ? 'Save changes' : 'Create Collection';
+      throw error;
+    }
+  }));
+}
+
+async function deleteCollection(collection) {
+  const ok = await confirmBox({
+    title: 'Delete Collection',
+    message: `Permanently delete "${collection.name}" with ${collection.fileCount} files? The files are also removed from storage. This cannot be undone.`
+  });
+  if (!ok) return;
+  await guard(async () => {
+    await api('collection.delete', { id: collection.id });
+    if (state.collection?.id === collection.id) state.collection = null;
+    await refreshCollections();
+    go(state.view);
+    toast('Collection deleted.');
+  })();
+}
+
+/* ---------- Explorer ---------- */
+async function openExplorer(collection, then) {
+  state.collection = collection;
+  state.parentId = null;
+  state.selected.clear();
+  state.search = '';
+  state.view = 'explorer';
+  setActiveNav();
+  await guard(loadItems)();
+  renderExplorer();
+  window.scrollTo(0, 0);
+  if (then === 'files') document.getElementById('pick-files')?.click();
+  if (then === 'folder') newFolder();
+}
+
+async function loadItems() {
+  const data = await api('asset.list', { collectionId: state.collection.id });
+  state.items = data.items;
+  state.collection = { ...state.collection, ...data.collection };
+}
+
+const itemById = (id) => state.items.find((item) => item.id === id);
+
+function breadcrumbTrail() {
+  const trail = [];
+  for (let id = state.parentId; id; id = itemById(id)?.parentId) {
+    const item = itemById(id);
+    if (!item) break;
+    trail.unshift(item);
+  }
+  return trail;
+}
+
+function visibleItems() {
+  const query = state.search.trim().toLowerCase();
+  const rows = query
+    ? state.items.filter((item) => item.name.toLowerCase().includes(query))
+    : state.items.filter((item) => (item.parentId || null) === state.parentId);
+  return rows.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name, undefined, { numeric: true }) : a.type === 'folder' ? -1 : 1));
+}
+
+function renderExplorer() {
+  const collection = state.collection;
+  if (!collection) { go('collections'); return; }
+  const search = h('input', { type: 'text', placeholder: 'Search files', value: state.search });
+  search.addEventListener('input', () => { state.search = search.value; renderItems(); });
+
+  const modeButton = (mode, ic, label) => h('button', {
+    class: state.mode === mode ? 'on' : '', 'aria-label': label,
+    onClick: () => { state.mode = mode; localStorage.setItem('dam-mode', mode); renderExplorer(); }
+  }, icon(ic));
+
+  const pickFiles = h('input', { type: 'file', multiple: true, hidden: true, id: 'pick-files' });
+  pickFiles.addEventListener('change', () => { enqueueFiles([...pickFiles.files].map((file) => ({ file, dir: '' }))); pickFiles.value = ''; });
+  const pickFolder = h('input', { type: 'file', multiple: true, hidden: true, webkitdirectory: true });
+  pickFolder.addEventListener('change', () => {
+    enqueueFiles([...pickFolder.files].map((file) => {
+      const parts = (file.webkitRelativePath || file.name).split('/');
+      return { file, dir: parts.slice(0, -1).join('/') };
+    }));
+    pickFolder.value = '';
+  });
+
+  const head = h('div', { class: 'panel coll-head' },
+    h('div', { class: 'thumb' }, collection.coverUrl || collection.logoUrl ? h('img', { src: collection.coverUrl || collection.logoUrl, alt: '' }) : icon('image')),
+    h('div', { class: 'info' },
+      h('h2', {}, collection.name, ' ', h('span', { class: `badge${collection.status === 'published' ? '' : ' draft'}` }, collection.status === 'published' ? 'Published' : 'Draft')),
+      h('p', {}, [collection.category, `${collection.fileCount} files`, fmtBytes(collection.totalBytes)].filter(Boolean).join(' · ')),
+      collection.description ? h('p', {}, collection.description) : null),
+    h('button', { class: 'btn', onClick: () => openCollectionModal(collection) }, icon('edit'), 'Edit Collection'));
+
+  const crumbs = h('div', { class: 'crumbs' });
+  const trail = breadcrumbTrail();
+  crumbs.append(h('button', { onClick: () => navigate(null) }, collection.name));
+  for (const folder of trail) crumbs.append(h('span', {}, '/'), h('button', { onClick: () => navigate(folder.id) }, folder.name));
+
+  const toolbar = h('div', { class: 'toolbar' }, crumbs,
+    h('div', { class: 'search' }, icon('search'), search),
+    h('div', { class: 'seg' }, modeButton('grid', 'grid', 'Grid view'), modeButton('list', 'list', 'List view')),
+    h('button', { class: 'btn', onClick: newFolder }, icon('folderplus'), 'New Folder'),
+    h('button', { class: 'btn', onClick: () => pickFolder.click() }, icon('folder'), 'Upload Folder'),
+    h('button', { class: 'btn primary', onClick: () => pickFiles.click() }, icon('upload'), 'Upload Assets'),
+    pickFiles, pickFolder);
+
+  const body = h('div', { class: 'drop', id: 'drop' });
+  const selbar = h('div', { class: 'selbar', id: 'selbar', hidden: true });
+  const panel = h('div', { class: 'panel' }, toolbar, selbar, body);
+
+  let depth = 0;
+  panel.addEventListener('dragenter', (event) => { if (hasFiles(event)) { depth += 1; body.classList.add('over'); } });
+  panel.addEventListener('dragleave', (event) => { if (hasFiles(event)) { depth = Math.max(0, depth - 1); if (!depth) body.classList.remove('over'); } });
+  panel.addEventListener('dragover', (event) => { if (hasFiles(event)) event.preventDefault(); });
+  panel.addEventListener('drop', guard(async (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    depth = 0;
+    body.classList.remove('over');
+    const dropped = await collectDropped(event.dataTransfer);
+    enqueueFiles(dropped.files, dropped.dirs);
+  }));
+
+  mainEl.replaceChildren(
+    h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, 'Files Explorer'), h('p', {}, 'Browse, upload and organize assets.'))),
+    head, panel);
+  renderItems();
+}
+
+const hasFiles = (event) => [...(event.dataTransfer?.types || [])].includes('Files');
+
+function navigate(parentId) {
+  state.parentId = parentId;
+  state.search = '';
+  state.selected.clear();
+  renderExplorer();
+}
+
+function renderItems() {
+  const body = document.getElementById('drop');
+  if (!body) return;
+  const rows = visibleItems();
+  updateSelbar();
+  if (!rows.length) {
+    body.replaceChildren(h('div', { class: 'empty' },
+      h('h3', {}, state.search ? 'No matching files' : 'This folder is empty'),
+      h('p', {}, state.search ? 'Try a different search.' : 'Drag and drop files or folders here, or use the Upload buttons.')));
+    return;
+  }
+  const toggle = (id, on) => { if (on) state.selected.add(id); else state.selected.delete(id); renderItems(); };
+  const open = (item) => (item.type === 'folder' ? navigate(item.id) : openViewer(item));
+
+  if (state.mode === 'list') {
+    const all = h('input', { type: 'checkbox', checked: rows.every((r) => state.selected.has(r.id)), 'aria-label': 'Select all' });
+    all.addEventListener('change', () => { rows.forEach((r) => (all.checked ? state.selected.add(r.id) : state.selected.delete(r.id))); renderItems(); });
+    body.replaceChildren(h('table', { class: 'list' },
+      h('thead', {}, h('tr', {}, h('th', { style: 'width:32px' }, all), h('th', {}, 'Name'), h('th', {}, 'Size'), h('th', {}, 'Modified'), h('th', {}))),
+      h('tbody', {}, rows.map((item) => {
+        const check = h('input', { type: 'checkbox', checked: state.selected.has(item.id) });
+        check.addEventListener('change', () => toggle(item.id, check.checked));
+        return h('tr', {},
+          h('td', {}, check),
+          h('td', {}, h('div', { class: 'nm', onClick: () => open(item) }, fileBadge(item, true), h('span', {}, item.name))),
+          h('td', {}, item.type === 'folder' ? '—' : fmtBytes(item.size)),
+          h('td', {}, fmtDate(item.updatedAt)),
+          h('td', { class: 'rowact' },
+            item.type === 'file' ? h('button', { class: 'icon-btn', 'aria-label': 'Download', onClick: () => downloadItems([item]) }, icon('download')) : null,
+            h('button', { class: 'icon-btn', 'aria-label': 'Rename', onClick: () => renameItem(item) }, icon('edit'))));
+      }))));
+    return;
+  }
+
+  body.replaceChildren(h('div', { class: 'grid' }, rows.map((item) => {
+    const check = h('input', { type: 'checkbox', class: 'chk', checked: state.selected.has(item.id), 'aria-label': `Select ${item.name}` });
+    check.addEventListener('click', (event) => event.stopPropagation());
+    check.addEventListener('change', () => toggle(item.id, check.checked));
+    const preview = h('div', { class: 'pv' }, item.thumbUrl ? h('img', { src: item.thumbUrl, alt: '', loading: 'lazy' }) : fileBadge(item));
+    return h('div', { class: `tile${state.selected.has(item.id) ? ' sel' : ''}`, onClick: () => open(item) },
+      check, preview, h('div', { class: 'nm', title: item.name }, item.name),
+      h('div', { class: 'sz' }, item.type === 'folder' ? 'Folder' : fmtBytes(item.size)));
+  })));
+}
+
+function updateSelbar() {
+  const bar = document.getElementById('selbar');
+  if (!bar) return;
+  const selected = [...state.selected].map(itemById).filter(Boolean);
+  bar.hidden = !selected.length;
+  if (!selected.length) return;
+  const files = selected.filter((item) => item.type === 'file');
+  bar.replaceChildren(
+    h('span', {}, `${selected.length} selected`),
+    h('span', { style: 'flex:1' }),
+    files.length ? h('button', { class: 'btn small', onClick: () => downloadItems(files) }, icon('download'), 'Download') : null,
+    selected.length === 1 ? h('button', { class: 'btn small', onClick: () => renameItem(selected[0]) }, icon('edit'), 'Rename') : null,
+    h('button', { class: 'btn small', onClick: () => moveItems(selected) }, icon('move'), 'Move'),
+    h('button', { class: 'btn small danger', onClick: () => deleteItems(selected) }, icon('trash'), 'Delete'),
+    h('button', { class: 'btn small', onClick: () => { state.selected.clear(); renderItems(); } }, 'Clear'));
+}
+
+const reloadExplorer = async () => {
+  await loadItems();
+  await refreshCollections();
+  if (state.view === 'explorer') renderExplorer();
+};
+
+const newFolder = guard(async () => {
+  const name = await promptBox({ title: 'New Folder', label: 'Folder name', okLabel: 'Create' });
+  if (!name) return;
+  await api('folder.ensure', { collectionId: state.collection.id, parentId: state.parentId, paths: [name.replace(/\//g, '-')] });
+  await reloadExplorer();
+});
+
+const renameItem = guard(async (item) => {
+  const name = await promptBox({ title: `Rename ${item.type}`, label: 'New name', value: item.name });
+  if (!name || name === item.name) return;
+  await api('asset.update', { collectionId: state.collection.id, id: item.id, name });
+  await reloadExplorer();
+});
+
+const deleteItems = guard(async (items) => {
+  const folders = items.filter((item) => item.type === 'folder').length;
+  const ok = await confirmBox({
+    title: 'Delete permanently',
+    message: `Delete ${items.length} item${items.length === 1 ? '' : 's'}${folders ? ' including folder contents' : ''}? Files are also removed from storage. This cannot be undone.`
+  });
+  if (!ok) return;
+  await api('asset.delete', { collectionId: state.collection.id, ids: items.map((item) => item.id) });
+  state.selected.clear();
+  await reloadExplorer();
+  toast('Deleted.');
+});
+
+const moveItems = guard(async (items) => {
+  const blocked = new Set(items.map((item) => item.id));
+  const folders = state.items.filter((item) => item.type === 'folder');
+  const pathOf = (folder) => { const names = []; for (let cur = folder; cur; cur = itemById(cur.parentId)) names.unshift(cur.name); return names.join(' / '); };
+  const isBlocked = (folder) => { for (let cur = folder; cur; cur = itemById(cur.parentId)) if (blocked.has(cur.id)) return true; return false; };
+  const select = h('select', {}, h('option', { value: '' }, `${state.collection.name} (root)`),
+    folders.filter((f) => !isBlocked(f)).sort((a, b) => pathOf(a).localeCompare(pathOf(b))).map((f) => h('option', { value: f.id }, pathOf(f))));
+  await new Promise((resolve) => {
+    const dialog = openModal({
+      title: `Move ${items.length} item${items.length === 1 ? '' : 's'}`,
+      onClose: resolve,
+      body: h('div', { class: 'modal-b' }, h('label', { class: 'field' }, h('span', {}, 'Destination'), select)),
+      footer: h('div', { class: 'modal-f' },
+        h('button', { class: 'btn', onClick: () => dialog.close() }, 'Cancel'),
+        h('button', { class: 'btn primary', onClick: guard(async () => {
+          await api('asset.move', { collectionId: state.collection.id, ids: [...blocked], parentId: select.value || null });
+          dialog.close();
+          state.selected.clear();
+          await reloadExplorer();
+        }) }, 'Move here'))
+    });
+  });
+});
+
+const downloadItems = guard(async (items) => {
+  for (const item of items.filter((entry) => entry.type === 'file')) {
+    const { url } = await api('asset.sign', { collectionId: state.collection.id, id: item.id, mode: 'download' });
+    const link = h('a', { href: url, download: item.name, rel: 'noopener' });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
+});
+
+/* ---------- Viewer ---------- */
+const openViewer = guard(async (item) => {
+  const stage = h('div', { class: 'stage' }, fileBadge(item));
+  const isPdf = item.mime === 'application/pdf' || extOf(item.name) === 'pdf';
+  if (BROWSER_IMAGES.test(item.mime || '') || isPdf) {
+    const { url } = await api('asset.sign', { collectionId: state.collection.id, id: item.id, mode: 'view' });
+    stage.replaceChildren(isPdf ? h('iframe', { src: url, title: item.name }) : h('img', { src: url, alt: item.name }));
+  } else if (item.thumbUrl) stage.replaceChildren(h('img', { src: item.thumbUrl, alt: item.name }));
+
+  const note = h('textarea', { maxlength: '5000' }, item.note || '');
+  const shared = h('textarea', { maxlength: '5000' }, item.sharedNote || '');
+  const thumb = createPasteZone({ label: 'Custom thumbnail', maxDimension: 1200, existingUrl: item.thumbPath ? item.thumbUrl : null });
+  const replaceInput = h('input', { type: 'file', hidden: true });
+  replaceInput.addEventListener('change', () => {
+    const file = replaceInput.files[0];
+    if (file) { dialog.close(); enqueueFiles([{ file, dir: '', replaceId: item.id }]); }
+  });
+  const save = h('button', { class: 'btn primary' }, 'Save');
+  const dialog = openModal({
+    title: item.name,
+    wide: true,
+    body: h('div', { class: 'viewer' }, stage,
+      h('div', { class: 'side-info' },
+        h('div', { class: 'kv' }, h('span', {}, 'Size'), h('b', {}, fmtBytes(item.size))),
+        h('div', { class: 'kv' }, h('span', {}, 'Type'), h('b', {}, item.mime || extOf(item.name).toUpperCase())),
+        h('div', { class: 'kv' }, h('span', {}, 'Updated'), h('b', {}, fmtDate(item.updatedAt))),
+        h('div', { class: 'actions' },
+          h('button', { class: 'btn small', onClick: () => downloadItems([item]) }, icon('download'), 'Download'),
+          h('button', { class: 'btn small', onClick: () => { dialog.close(); renameItem(item); } }, icon('edit'), 'Rename'),
+          h('button', { class: 'btn small', onClick: () => replaceInput.click() }, icon('swap'), 'Replace'),
+          BROWSER_IMAGES.test(item.mime || '') ? h('button', { class: 'btn small', onClick: guard(async () => {
+            const { url } = await api('asset.sign', { collectionId: state.collection.id, id: item.id, mode: 'view' });
+            if (item.size > 40 * 1024 * 1024) throw new Error('This image is too large to use as a cover. Paste a smaller preview instead.');
+            const original = await (await fetch(url)).blob();
+            await uploadPreview(await optimizeImage(original, 1600), state.collection.id, 'cover');
+            await reloadExplorer();
+            toast('Cover updated.');
+          }) }, icon('image'), 'Set as Cover') : null,
+          replaceInput),
+        h('label', { class: 'field' }, h('span', {}, 'Internal note'), note),
+        h('label', { class: 'field' }, h('span', {}, 'Shared note'), shared),
+        thumb.el)),
+    footer: h('div', { class: 'modal-f' },
+      item.thumbPath ? h('button', { class: 'btn danger', onClick: guard(async () => {
+        await api('preview.commit', { collectionId: state.collection.id, kind: 'thumb', assetId: item.id, clear: true });
+        dialog.close();
+        await reloadExplorer();
+      }) }, 'Remove thumbnail') : null,
+      h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'), save)
+  });
+  save.addEventListener('click', guard(async () => {
+    save.disabled = true;
+    try {
+      await api('asset.update', { collectionId: state.collection.id, id: item.id, note: note.value, sharedNote: shared.value });
+      if (thumb.blob) await uploadPreview(thumb.blob, state.collection.id, 'thumb', item.id);
+      else if (thumb.cleared && item.thumbPath) await api('preview.commit', { collectionId: state.collection.id, kind: 'thumb', assetId: item.id, clear: true });
+      dialog.close();
+      await reloadExplorer();
+      toast('Saved.');
+    } finally { save.disabled = false; }
+  }));
+});
+
+/* ---------- Upload queue ---------- */
+const jobs = [];
+const MAX_PARALLEL = 3;
+let running = 0;
+let trayOpen = true;
+let trayEl;
+let refreshTimer;
+
+async function collectDropped(dataTransfer) {
+  const entries = [...dataTransfer.items].filter((entry) => entry.kind === 'file').map((entry) => entry.webkitGetAsEntry?.()).filter(Boolean);
+  const files = [];
+  const dirs = new Set();
+  const readAll = (reader) => new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+  const walk = async (entry, base) => {
+    if (entry.isFile) {
+      files.push({ file: await new Promise((resolve, reject) => entry.file(resolve, reject)), dir: base });
+      return;
+    }
+    const path = base ? `${base}/${entry.name}` : entry.name;
+    dirs.add(path);
+    const reader = entry.createReader();
+    for (let batch = await readAll(reader); batch.length; batch = await readAll(reader)) {
+      for (const child of batch) await walk(child, path);
+    }
+  };
+  for (const entry of entries) await walk(entry, '');
+  return { files, dirs: [...dirs] };
+}
+
+const enqueueFiles = guard(async (entries, extraDirs = []) => {
+  if (!entries.length && !extraDirs.length) return;
+  const collectionId = state.collection.id;
+  const parentId = state.parentId;
+  const dirs = [...new Set([...extraDirs, ...entries.map((entry) => entry.dir).filter(Boolean)])];
+  const folderIds = {};
+  for (let index = 0; index < dirs.length; index += 100) {
+    Object.assign(folderIds, (await api('folder.ensure', { collectionId, parentId, paths: dirs.slice(index, index + 100) })).folders);
+  }
+  for (const entry of entries) {
+    jobs.push({
+      id: crypto.randomUUID(), file: entry.file, collectionId, replaceId: entry.replaceId,
+      parentId: entry.dir ? folderIds[entry.dir] : parentId,
+      key: `${entry.dir}/${entry.file.name}|${entry.file.size}|${entry.file.lastModified}`,
+      status: 'queued', loaded: 0, error: ''
+    });
+  }
+  trayOpen = true;
+  renderTray();
+  pump();
+  if (dirs.length) scheduleRefresh();
+});
+
+function pump() {
+  while (running < MAX_PARALLEL) {
+    const job = jobs.find((entry) => entry.status === 'queued');
+    if (!job) break;
+    running += 1;
+    runJob(job).finally(() => { running -= 1; pump(); });
+  }
+}
+
+async function runJob(job) {
+  job.status = 'uploading';
+  job.loaded = 0;
+  job.error = '';
+  renderTray();
+  let ticket;
+  try {
+    ticket = await api('upload.init', {
+      collectionId: job.collectionId, parentId: job.parentId, name: job.file.name, size: job.file.size,
+      mime: job.file.type, uploadKey: job.key, replaceId: job.replaceId
+    });
+    job.assetId = ticket.assetId;
+    if (job.status === 'canceling') { await cleanupJob(job); return; }
+    job.tus = runTus(job.file, ticket, {
+      fingerprint: `pldam|${job.key}|${ticket.path}`,
+      onProgress: (loaded) => { job.loaded = loaded; renderTray(); }
+    });
+    await job.tus.promise;
+    job.status = 'finishing';
+    renderTray();
+    await api('upload.complete', { collectionId: job.collectionId, assetId: ticket.assetId });
+    job.loaded = job.file.size;
+    job.status = 'done';
+    scheduleRefresh();
+  } catch (error) {
+    if (job.status === 'canceling') { await cleanupJob(job); return; }
+    job.status = 'error';
+    job.error = error instanceof AuthError ? 'Session expired. Sign in and retry.' : friendlyError(error);
+  } finally {
+    job.tus = null;
+    renderTray();
+  }
+}
+
+const friendlyError = (error) => {
+  const message = String(error?.message || error || '');
+  if (/exceeds|5 GB/i.test(message)) return 'File exceeds the 5 GB limit.';
+  if (/network|failed to fetch|timeout/i.test(message)) return 'Connection interrupted. Retry to resume.';
+  if (/413|too large/i.test(message)) return 'File is too large for the storage limit.';
+  return message.length > 140 ? 'Upload failed. Retry to resume.' : message || 'Upload failed.';
+};
+
+async function cleanupJob(job) {
+  try {
+    if (job.assetId) await api('upload.abort', { collectionId: job.collectionId, assetId: job.assetId });
+    job.status = 'canceled';
+  } catch (error) {
+    job.status = 'error';
+    job.error = `Cancellation cleanup failed: ${error.message}`;
+  }
+  renderTray();
+}
+
+function cancelJob(job) {
+  if (job.status === 'queued') { job.status = 'canceled'; renderTray(); return; }
+  if (job.status !== 'uploading') return;
+  job.status = 'canceling';
+  if (job.tus) job.tus.abort(true).catch((error) => toast(`Could not terminate upload: ${error.message}`, true));
+  renderTray();
+}
+
+function retryJob(job) {
+  job.status = 'queued';
+  renderTray();
+  pump();
+}
+
+function scheduleRefresh() {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(guard(async () => {
+    if (!state.collection) return;
+    const stillCurrent = state.collection.id;
+    await refreshCollections();
+    if (state.view === 'explorer' && state.collection?.id === stillCurrent) {
+      await loadItems();
+      renderExplorer();
+    }
+  }), 800);
+}
+
+function renderTray() {
+  if (!jobs.length) { trayEl?.remove(); trayEl = null; return; }
+  if (!trayEl) { trayEl = h('div', { class: 'tray' }); document.body.append(trayEl); }
+  const live = jobs.filter((job) => job.status !== 'canceled');
+  const total = live.reduce((sum, job) => sum + job.file.size, 0);
+  const loaded = live.reduce((sum, job) => sum + (job.status === 'done' ? job.file.size : job.loaded), 0);
+  const active = live.filter((job) => ['queued', 'uploading', 'finishing', 'canceling'].includes(job.status)).length;
+  const failed = live.filter((job) => job.status === 'error').length;
+  const percent = total ? Math.round((loaded / total) * 100) : 100;
+  const finished = !active;
+  const title = active ? `Uploading ${active} file${active === 1 ? '' : 's'} · ${percent}%` : failed ? `${failed} failed` : 'Uploads complete';
+  const statusText = (job) => ({
+    queued: 'Waiting…',
+    uploading: `${fmtBytes(job.loaded)} of ${fmtBytes(job.file.size)}`,
+    finishing: 'Verifying…',
+    canceling: 'Canceling…',
+    done: `Uploaded · ${fmtBytes(job.file.size)}`,
+    error: job.error,
+    canceled: 'Canceled'
+  })[job.status];
+
+  trayEl.replaceChildren(
+    h('div', { class: 'tray-h', onClick: () => { trayOpen = !trayOpen; renderTray(); } },
+      h('b', {}, title),
+      finished ? h('button', { class: 'btn small', onClick: (event) => { event.stopPropagation(); jobs.splice(0, jobs.length, ...jobs.filter((job) => job.status === 'error')); renderTray(); } }, 'Clear') : null,
+      icon('chevron')),
+    h('div', { class: 'overall' }, h('i', { style: `width:${percent}%` })),
+    trayOpen ? h('div', { class: 'jobs' }, jobs.slice().reverse().map((job) => h('div', { class: `job ${job.status}` },
+      h('div', { class: 'jn', title: job.file.name }, job.file.name),
+      h('div', { class: `js${job.status === 'error' ? ' err' : ''}` }, statusText(job)),
+      h('div', { class: 'ja' },
+        ['queued', 'uploading'].includes(job.status) ? h('button', { class: 'icon-btn', 'aria-label': 'Cancel', onClick: () => cancelJob(job) }, icon('close')) : null,
+        ['error', 'canceled'].includes(job.status) ? h('button', { class: 'icon-btn', 'aria-label': 'Retry', onClick: () => retryJob(job) }, icon('retry')) : null),
+      h('div', { class: 'pb' }, h('i', { style: `width:${job.status === 'done' ? 100 : Math.round((job.loaded / (job.file.size || 1)) * 100)}%` })))) ) : null);
+}
+
+window.addEventListener('beforeunload', (event) => {
+  if (jobs.some((job) => ['uploading', 'finishing'].includes(job.status))) { event.preventDefault(); event.returnValue = ''; }
+});
+
+/* ---------- Settings ---------- */
+function renderSettings() {
+  const capacity = h('input', { type: 'number', min: '1', step: '1', value: state.settings.planCapacityGb });
+  const categories = h('textarea', {}, state.settings.categories.join('\n'));
+  const save = h('button', { class: 'btn primary' }, 'Save settings');
+  save.addEventListener('click', guard(async () => {
+    const list = categories.value.split('\n').map((line) => line.trim()).filter(Boolean);
+    const { settings } = await api('settings.save', { planCapacityGb: Number(capacity.value), categories: list });
+    state.settings = settings;
+    renderUsage();
+    toast('Settings saved.');
+  }));
+  mainEl.replaceChildren(
+    h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, 'Settings'), h('p', {}, 'Preferences for Prime Line DAM.'))),
+    h('div', { class: 'settings' },
+      h('div', { class: 'panel' },
+        h('h3', {}, 'Storage'),
+        h('div', { class: 'kv' }, h('span', {}, 'Used by Digital Assets'), h('b', {}, `${fmtBytes(state.usage.bytes)} · ${state.usage.files} files`)),
+        h('label', { class: 'field' }, h('span', {}, 'Supabase plan capacity (GB)'), capacity),
+        h('p', { class: 'hint' }, 'Used only to draw the usage bar. Organization-wide consumption across all projects is shown in the Supabase dashboard.')),
+      h('div', { class: 'panel' },
+        h('h3', {}, 'Collection categories'),
+        h('label', { class: 'field' }, h('span', {}, 'One per line'), categories)),
+      h('div', { class: 'actions' }, save,
+        h('button', { class: 'btn', onClick: async () => { await post('/api/admin/logout'); location.reload(); } }, icon('logout'), 'Sign out'))));
+}
+
+/* ---------- Start ---------- */
+async function start() {
+  try {
+    const session = await fetch('/api/admin/session', { credentials: 'same-origin' });
+    const status = await session.json().catch(() => ({}));
+    if (!status.authenticated) { showLogin(); return; }
+    renderShell();
+    mainEl.replaceChildren(h('p', { class: 'hint' }, 'Loading…'));
+    await refreshCollections();
+    go('collections');
+  } catch (error) {
+    if (!(error instanceof AuthError)) {
+      app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'auth-card' }, h('h1', {}, 'Prime Line DAM'), h('p', {}, 'The service is temporarily unavailable. Please try again.'),
+        h('button', { class: 'btn primary', onClick: () => location.reload() }, 'Reload'))));
+    }
+  }
+}
+
+start();
