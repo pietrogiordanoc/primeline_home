@@ -256,19 +256,16 @@ function showLogin(step = 'email') {
 const NAV = [
   ['collections', 'Collections', 'grid'],
   ['explorer', 'Files Explorer', 'folder'],
-  ['access', 'Access & Sharing', 'share', true],
-  ['activity', 'Activity Log', 'activity', true],
   ['settings', 'Settings', 'settings']
 ];
 
 function renderShell() {
-  const nav = h('nav', { class: 'nav' }, NAV.map(([id, label, ic, soon]) => {
+  const nav = h('nav', { class: 'nav' }, NAV.map(([id, label, ic]) => {
     const button = h('button', {
       class: state.view === id || (id === 'explorer' && state.view === 'explorer') ? 'on' : '',
-      disabled: soon,
       'data-view': id,
       onClick: () => go(id)
-    }, icon(ic), label, soon ? h('span', { class: 'soon' }, 'Soon') : null);
+    }, icon(ic), label);
     return button;
   }));
   sideUsageEl = h('div', { class: 'usage' });
@@ -429,8 +426,7 @@ function renderCollections(title = 'Prime Line DAM', subtitle = 'Digital Asset M
     if (!rows.length) {
       grid.replaceChildren(h('div', { class: 'empty', style: 'grid-column:1/-1' },
         h('h3', {}, state.collections.length ? 'No matching collections' : 'No collections yet'),
-        h('p', {}, state.collections.length ? 'Try a different search.' : 'Create your first Collection to start uploading assets.'),
-        state.collections.length ? null : h('button', { class: 'btn primary', onClick: () => openCollectionModal() }, icon('plus'), 'New Collection')));
+        h('p', {}, state.collections.length ? 'Try a different search.' : 'Create your first Collection to start uploading assets.')));
       return;
     }
     grid.replaceChildren(...rows.map((collection) => collectionCard(collection, !query)));
@@ -442,9 +438,7 @@ function renderCollections(title = 'Prime Line DAM', subtitle = 'Digital Asset M
       h('div', { class: 'search' }, icon('search'), search),
       h('button', { class: 'admin-chip', onClick: () => go('settings') }, h('span', { class: 'avatar' }, 'PL'), 'Prime Line Admin')),
     h('div', { class: 'actions bar-actions' },
-      h('button', { class: 'btn primary', onClick: () => withCollection('Upload Assets', (c) => openExplorer(c, 'files')) }, icon('upload'), 'Upload Assets'),
-      h('button', { class: 'btn', onClick: () => withCollection('New Folder', (c) => openExplorer(c, 'folder')) }, icon('folderplus'), 'New Folder'),
-      h('button', { class: 'btn', onClick: () => openCollectionModal() }, icon('plus'), 'New Collection')),
+      h('button', { class: 'btn primary', onClick: () => openCollectionModal() }, icon('plus'), 'New Collection')),
     grid);
   draw();
 }
@@ -506,19 +500,6 @@ function wireReorder(card) {
     renderCollections();
     await api('collection.reorder', { ids });
   }));
-}
-
-function withCollection(title, callback) {
-  if (!state.collections.length) { toast('Create a Collection first.', true); return; }
-  const select = h('select', {}, state.collections.map((c) => h('option', { value: c.id }, c.name)));
-  if (state.collection) select.value = state.collection.id;
-  const dialog = openModal({
-    title,
-    body: h('div', { class: 'modal-b' }, h('label', { class: 'field' }, h('span', {}, 'Collection'), select)),
-    footer: h('div', { class: 'modal-f' },
-      h('button', { class: 'btn', onClick: () => dialog.close() }, 'Cancel'),
-      h('button', { class: 'btn primary', onClick: () => { const c = state.collections.find((x) => x.id === select.value); dialog.close(); callback(c); } }, 'Continue'))
-  });
 }
 
 function openCollectionModal(collection = null) {
@@ -590,7 +571,7 @@ async function deleteCollection(collection) {
 }
 
 /* ---------- Explorer ---------- */
-async function openExplorer(collection, then) {
+async function openExplorer(collection) {
   state.collection = collection;
   state.parentId = null;
   state.selected.clear();
@@ -600,8 +581,6 @@ async function openExplorer(collection, then) {
   await guard(loadItems)();
   renderExplorer();
   window.scrollTo(0, 0);
-  if (then === 'files') document.getElementById('pick-files')?.click();
-  if (then === 'folder') newFolder();
 }
 
 async function loadItems() {
@@ -641,7 +620,7 @@ function renderExplorer() {
     onClick: () => { state.mode = mode; localStorage.setItem('dam-mode', mode); renderExplorer(); }
   }, icon(ic));
 
-  const pickFiles = h('input', { type: 'file', multiple: true, hidden: true, id: 'pick-files' });
+  const pickFiles = h('input', { type: 'file', multiple: true, hidden: true });
   pickFiles.addEventListener('change', () => { enqueueFiles([...pickFiles.files].map((file) => ({ file, dir: '' }))); pickFiles.value = ''; });
   const pickFolder = h('input', { type: 'file', multiple: true, hidden: true, webkitdirectory: true });
   pickFolder.addEventListener('change', () => {
@@ -658,19 +637,29 @@ function renderExplorer() {
       h('h2', {}, collection.name, ' ', h('span', { class: `badge${collection.status === 'published' ? '' : ' draft'}` }, collection.status === 'published' ? 'Published' : 'Draft')),
       h('p', {}, [collection.category, `${collection.fileCount} files`, fmtBytes(collection.totalBytes)].filter(Boolean).join(' · ')),
       collection.description ? h('p', {}, collection.description) : null),
-    h('button', { class: 'btn', onClick: () => openCollectionModal(collection) }, icon('edit'), 'Edit Collection'));
+    state.parentId === null ? h('button', { class: 'btn', onClick: () => openCollectionModal(collection) }, icon('edit'), 'Edit Collection') : null);
 
   const crumbs = h('div', { class: 'crumbs' });
   const trail = breadcrumbTrail();
   crumbs.append(h('button', { onClick: () => navigate(null) }, collection.name));
   for (const folder of trail) crumbs.append(h('span', {}, '/'), h('button', { onClick: () => navigate(folder.id) }, folder.name));
 
+  const uploadOptions = h('div', { style: 'position:relative' });
+  uploadOptions.append(h('button', { class: 'btn primary', 'aria-haspopup': 'true', onClick: (event) => {
+    event.stopPropagation();
+    const existing = uploadOptions.querySelector('.menu');
+    closeMenus();
+    if (existing) return;
+    uploadOptions.append(h('div', { class: 'menu' },
+      h('button', { onClick: () => pickFiles.click() }, icon('upload'), 'Upload Files'),
+      h('button', { onClick: () => pickFolder.click() }, icon('folder'), 'Upload Folder')));
+  } }, icon('upload'), 'Upload Assets'));
+
   const toolbar = h('div', { class: 'toolbar' }, crumbs,
     h('div', { class: 'search' }, icon('search'), search),
     h('div', { class: 'seg' }, modeButton('grid', 'grid', 'Grid view'), modeButton('list', 'list', 'List view')),
     h('button', { class: 'btn', onClick: newFolder }, icon('folderplus'), 'New Folder'),
-    h('button', { class: 'btn', onClick: () => pickFolder.click() }, icon('folder'), 'Upload Folder'),
-    h('button', { class: 'btn primary', onClick: () => pickFiles.click() }, icon('upload'), 'Upload Assets'),
+    uploadOptions,
     pickFiles, pickFolder);
 
   const body = h('div', { class: 'drop', id: 'drop' });
