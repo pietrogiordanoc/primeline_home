@@ -475,8 +475,41 @@ document.addEventListener('paste', (event) => {
 });
 
 /* ---------- Collections ---------- */
+function navigationBar(steps) {
+  const previous = steps[steps.length - 2];
+  return h('div', { class: 'navigation' },
+    previous ? h('button', { class: 'btn small', onClick: previous.open }, '← Back') : null,
+    h('nav', { class: 'crumbs', 'aria-label': 'Breadcrumb' }, ...steps.flatMap((step, index) => [
+      index ? h('span', { 'aria-hidden': 'true' }, '/') : null,
+      h('button', { onClick: step.open, 'aria-current': index === steps.length - 1 ? 'page' : null }, step.name)
+    ])));
+}
+
+function collectionImages(collection, refresh, className) {
+  const images = [['coverUrl', 'Cover Image'], ['logoUrl', 'Logo / Artwork Preview']]
+    .filter(([field]) => collection[field]);
+  return h('div', { class: className }, images.length ? images.map(([field, label]) => {
+    const image = guestImage(collection[field], () => refresh(field));
+    image.alt = label;
+    return h('button', { type: 'button', class: 'collection-image', 'aria-label': `Enlarge ${label}`,
+      onClick: () => {
+        const enlarged = guestImage(image.src, () => refresh(field));
+        enlarged.alt = `${collection.name} — ${label}`;
+        const dialog = openModal({ title: label, wide: true,
+          body: h('div', { class: 'lightbox' }, enlarged),
+          footer: h('div', { class: 'modal-f' }, h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close')) });
+      } }, image);
+  }) : h('div', { class: 'ph' }, icon('image')));
+}
+
+const refreshAdminImage = async (id, field) => {
+  await refreshCollections();
+  return state.collections.find((collection) => collection.id === id)?.[field];
+};
+
 function renderCollections(title = 'Prime Line DAM', subtitle = 'Digital Asset Management') {
   const group = state.groups.find((entry) => entry.id === state.groupId);
+  const root = () => { state.groupId = null; state.query = ''; renderCollections(); };
   const search = h('input', { type: 'text', placeholder: 'Search collections and groups', value: state.query });
   const grid = h('div', { class: 'cards' });
   const draw = () => {
@@ -501,9 +534,9 @@ function renderCollections(title = 'Prime Line DAM', subtitle = 'Digital Asset M
       h('div', { class: 'search' }, icon('search'), search),
       previewButton(),
       h('button', { class: 'admin-chip', onClick: () => go('settings') }, h('span', { class: 'avatar' }, 'PL'), 'Prime Line Admin')),
+    group ? navigationBar([{ name: 'Collections', open: root }, { name: group.name, open: () => renderCollections() }]) : null,
     h('div', { class: 'actions bar-actions' },
-      group ? h('button', { class: 'btn', onClick: () => { state.groupId = null; state.query = ''; renderCollections(); } }, 'All Collections') :
-        h('button', { class: 'btn', onClick: () => openGroupModal() }, icon('plus'), 'New Group'),
+      !group ? h('button', { class: 'btn', onClick: () => openGroupModal() }, icon('plus'), 'New Group') : null,
       h('button', { class: 'btn primary', onClick: () => openCollectionModal() }, icon('plus'), 'New Collection')),
     grid);
   draw();
@@ -587,11 +620,7 @@ async function deleteGroup(group) {
 }
 
 function collectionCard(collection, canReorder) {
-  const cover = h('div', { class: 'card-cover' });
-  if (collection.logoUrl) cover.append(h('div', { class: 'cv-logo' }, h('img', { src: collection.logoUrl, alt: '' })));
-  if (collection.coverUrl) cover.append(h('div', { class: 'cv-img' }, h('img', { src: collection.coverUrl, alt: '', loading: 'lazy' })));
-  if (!collection.logoUrl && !collection.coverUrl) cover.append(h('div', { class: 'ph' }, icon('image')));
-  if (collection.logoUrl && !collection.coverUrl) cover.classList.add('logo-only');
+  const cover = collectionImages(collection, (field) => refreshAdminImage(collection.id, field), 'card-cover collection-images');
 
   const menu = h('div', { class: 'card-menu' });
   const toggle = h('button', { class: 'icon-btn', 'aria-label': 'Collection options', onClick: (event) => {
@@ -664,7 +693,7 @@ function openCollectionModal(collection = null) {
   const internal = h('textarea', { maxlength: '5000', placeholder: 'Private. Never shown to visitors.' }, collection?.internalNote || '');
   const shared = h('textarea', { maxlength: '5000', placeholder: 'Shown to authorized visitors' }, collection?.sharedNote || '');
   const cover = createPasteZone({ label: 'Cover Image', maxDimension: 1600, existingUrl: collection?.coverUrl });
-  const logo = createPasteZone({ label: 'Logo', maxDimension: 800, existingUrl: collection?.logoUrl });
+  const logo = createPasteZone({ label: 'Logo / Artwork Preview', maxDimension: 800, existingUrl: collection?.logoUrl });
   const save = h('button', { class: 'btn primary' }, editing ? 'Save changes' : 'Create Collection');
 
   const dialog = openModal({
@@ -737,6 +766,7 @@ async function deleteCollection(collection) {
 /* ---------- Explorer ---------- */
 async function openExplorer(collection) {
   state.collection = collection;
+  state.groupId = state.groups.some((group) => group.id === collection.groupId) ? collection.groupId : null;
   state.parentId = null;
   state.selected.clear();
   state.search = '';
@@ -807,17 +837,20 @@ function renderExplorer() {
   });
 
   const head = h('div', { class: 'panel coll-head' },
-    h('div', { class: 'thumb' }, collection.coverUrl || collection.logoUrl ? h('img', { src: collection.coverUrl || collection.logoUrl, alt: '' }) : icon('image')),
+    collectionImages(collection, (field) => refreshAdminImage(collection.id, field), 'collection-thumbs'),
     h('div', { class: 'info' },
       h('h2', {}, collection.name, ' ', h('span', { class: `badge${collection.status === 'published' ? '' : ' draft'}` }, collection.status === 'published' ? 'Published' : 'Draft')),
       h('p', {}, [collection.category, `${collection.fileCount} files`, fmtBytes(collection.totalBytes)].filter(Boolean).join(' · ')),
       collection.description ? h('p', {}, collection.description) : null),
     state.parentId === null ? h('button', { class: 'btn', onClick: () => openCollectionModal(collection) }, icon('edit'), 'Edit Collection') : null);
 
-  const crumbs = h('div', { class: 'crumbs' });
   const trail = breadcrumbTrail();
-  crumbs.append(h('button', { onClick: () => navigate(null) }, collection.name));
-  for (const folder of trail) crumbs.append(h('span', {}, '/'), h('button', { onClick: () => navigate(folder.id) }, folder.name));
+  const group = state.groups.find((entry) => entry.id === collection.groupId);
+  const showLevel = (groupId) => { state.groupId = groupId; state.query = ''; go('collections'); };
+  const steps = [{ name: 'Collections', open: () => showLevel(null) }];
+  if (group) steps.push({ name: group.name, open: () => showLevel(group.id) });
+  steps.push({ name: collection.name, open: () => navigate(null) },
+    ...trail.map((folder) => ({ name: folder.name, open: () => navigate(folder.id) })));
 
   const uploadOptions = h('div', { style: 'position:relative' });
   uploadOptions.append(h('button', { class: 'btn primary', 'aria-haspopup': 'true', onClick: (event) => {
@@ -830,7 +863,7 @@ function renderExplorer() {
       h('button', { onClick: () => pickFolder.click() }, icon('folder'), 'Upload Folder')));
   } }, icon('upload'), 'Upload Assets'));
 
-  const toolbar = h('div', { class: 'toolbar' }, crumbs,
+  const toolbar = h('div', { class: 'toolbar' }, navigationBar(steps),
     h('div', { class: 'search' }, icon('search'), search),
     h('div', { class: 'seg' }, modeButton('grid', 'grid', 'Grid view'), modeButton('list', 'list', 'List view')),
     h('button', { class: 'btn', onClick: newFolder }, icon('folderplus'), 'New Folder'),
@@ -1447,9 +1480,19 @@ const guestImage = (src, refresh) => {
   return image;
 };
 
+const refreshGuestImage = async (id, field) => {
+  const data = await visitorApi('collections.list');
+  guest.collections = data.collections;
+  guest.groups = data.groups;
+  const collection = data.collections.find((entry) => entry.id === id);
+  if (guest.collection?.id === id && collection) guest.collection = { ...guest.collection, ...collection };
+  return collection?.[field];
+};
+
 function showGuestCollections() {
   guest.collection = null;
   const group = guest.groups.find((entry) => entry.id === guest.groupId);
+  const root = () => { guest.groupId = null; showGuestCollections(); };
   const buttons = document.querySelectorAll('.nav button');
   buttons.forEach((button, index) => button.classList.toggle('on', index === 0));
   const grid = h('div', { class: 'cards' });
@@ -1468,16 +1511,7 @@ function showGuestCollections() {
             h('button', { class: 'btn small open', onClick: () => { guest.groupId = entry.id; showGuestCollections(); } }, icon('folder'), 'Open Group'))));
     });
     const collectionCards = rows.map((collection) => {
-      const cover = h('div', { class: `card-cover${collection.logoUrl && !collection.coverUrl ? ' logo-only' : ''}` });
-      const refresh = async (field) => {
-        const data = await visitorApi('collections.list');
-        guest.collections = data.collections;
-        guest.groups = data.groups;
-        return data.collections.find((entry) => entry.id === collection.id)?.[field];
-      };
-      if (collection.logoUrl) cover.append(h('div', { class: 'cv-logo' }, guestImage(collection.logoUrl, () => refresh('logoUrl'))));
-      if (collection.coverUrl) cover.append(h('div', { class: 'cv-img' }, guestImage(collection.coverUrl, () => refresh('coverUrl'))));
-      if (!collection.logoUrl && !collection.coverUrl) cover.append(h('div', { class: 'ph' }, icon('image')));
+      const cover = collectionImages(collection, (field) => refreshGuestImage(collection.id, field), 'card-cover collection-images');
       return h('article', { class: 'card' }, cover,
         h('div', { class: 'card-body' }, h('h3', {}, collection.name),
           h('p', {}, [collection.category, collection.description].filter(Boolean).join(' · ')),
@@ -1490,8 +1524,7 @@ function showGuestCollections() {
   mainEl.replaceChildren(h('div', { class: 'head' },
     h('div', { class: 'grow title' }, h('h1', {}, group ? group.name : 'Prime Line DAM'), h('p', {}, group ? group.description || 'Collection Group' : 'Digital Asset Management')),
     h('div', { class: 'search' }, icon('search'), search)),
-    group ? h('div', { class: 'actions bar-actions' },
-      h('button', { class: 'btn', onClick: () => { guest.groupId = null; showGuestCollections(); } }, 'All Collections')) : null,
+    group ? navigationBar([{ name: 'Collections', open: root }, { name: group.name, open: showGuestCollections }]) : null,
     grid);
   draw();
 }
@@ -1499,6 +1532,7 @@ function showGuestCollections() {
 const openGuestCollection = guard(async (collection) => {
   const data = await visitorApi('asset.list', { collectionId: collection.id });
   guest.collection = data.collection;
+  guest.groupId = guest.groups.some((group) => group.id === collection.groupId) ? collection.groupId : null;
   guest.items = data.items;
   guest.parentId = null;
   renderGuestExplorer();
@@ -1514,20 +1548,23 @@ function renderGuestExplorer() {
     id = folder.parentId;
   }
   const navigate = (id) => { guest.parentId = id; renderGuestExplorer(); };
-  const crumbs = h('div', { class: 'crumbs' },
-    h('button', { onClick: () => { guest.groupId = null; showGuestCollections(); } }, 'Collections'), h('span', {}, '/'),
-    guest.groupId && guest.groups.some((group) => group.id === guest.groupId) ?
-      [h('button', { onClick: showGuestCollections }, guest.groups.find((group) => group.id === guest.groupId).name), h('span', {}, '/')] : null,
-    h('button', { onClick: () => navigate(null) }, collection.name),
-    folders.map((folder) => [h('span', {}, '/'), h('button', { onClick: () => navigate(folder.id) }, folder.name)]));
+  const group = guest.groups.find((entry) => entry.id === collection.groupId);
+  const showLevel = (groupId) => { guest.groupId = groupId; showGuestCollections(); };
+  const steps = [{ name: 'Collections', open: () => showLevel(null) }];
+  if (group) steps.push({ name: group.name, open: () => showLevel(group.id) });
+  steps.push({ name: collection.name, open: () => navigate(null) },
+    ...folders.map((folder) => ({ name: folder.name, open: () => navigate(folder.id) })));
   const rows = guest.items.filter((item) => (item.parentId || null) === guest.parentId)
     .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'folder' ? -1 : 1));
   mainEl.replaceChildren(...[
     h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, collection.name),
       h('p', {}, collection.description || ''))),
+    h('div', { class: 'panel coll-head' },
+      collectionImages(collection, (field) => refreshGuestImage(collection.id, field), 'collection-thumbs'),
+      h('div', { class: 'info' }, h('h2', {}, collection.name), collection.category ? h('p', {}, collection.category) : null)),
     collection.sharedNote ? h('div', { class: 'panel guest-note' }, collection.sharedNote) : null,
     guest.parentId === null ? artworkPackages(guest.items, downloadGuestItem) : null,
-    h('div', { class: 'panel' }, h('div', { class: 'toolbar' }, crumbs),
+    h('div', { class: 'panel' }, h('div', { class: 'toolbar' }, navigationBar(steps)),
       h('div', { class: 'drop' }, rows.length ? h('div', { class: 'grid' }, rows.map((item) =>
         h('button', { class: 'tile guest-tile', onClick: () => item.type === 'folder' ? navigate(item.id) : openGuestViewer(item) },
           h('div', { class: 'pv' }, item.thumbUrl ? guestImage(item.thumbUrl, async () => {
