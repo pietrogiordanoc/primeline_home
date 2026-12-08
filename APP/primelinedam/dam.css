@@ -80,6 +80,7 @@ input:focus, select:focus, textarea:focus, .paste:focus, button:focus-visible { 
 .card-cover .logo-only { width: 62%; height: 62%; object-fit: contain; }
 .card-cover .ph { color: #9aa7bf; }
 .card-cover .ph svg { width: 44px; height: 44px; }
+.group-cover > img { width: 75%; height: 75%; object-fit: contain; }
 .card-body { padding: 16px 18px 18px; display: grid; gap: 8px; flex: 1; }
 .card-body h3 { margin: 0; font-size: 17px; }
 .card-body p { margin: 0; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 2.9em; }

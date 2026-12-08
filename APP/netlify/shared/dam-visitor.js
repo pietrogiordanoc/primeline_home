@@ -31,7 +31,7 @@ export const createVisitorHandler = ({ access, stores, storage }) => async (even
       return data.signedUrl;
     };
     const collectionView = async (collection) => ({
-      id: collection.id, name: collection.name, category: collection.category,
+      id: collection.id, groupId: collection.groupId || null, name: collection.name, category: collection.category,
       description: collection.description, sharedNote: collection.sharedNote,
       logoUrl: collection.logoPath && safePath(collection, collection.logoPath) ? await sign(collection, collection.logoPath) : null,
       coverUrl: collection.coverPath && safePath(collection, collection.coverPath) ? await sign(collection, collection.coverPath) : null
@@ -41,7 +41,11 @@ export const createVisitorHandler = ({ access, stores, storage }) => async (even
       const { blobs } = await stores.collections.list();
       const rows = await Promise.all(blobs.map(({ key }) => stores.collections.get(key, { type: 'json' })));
       const visible = rows.filter(canSee).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-      return jsonResponse({ collections: await Promise.all(visible.map(collectionView)) });
+      const groupIds = new Set(visible.map((collection) => collection.groupId).filter(Boolean));
+      const groupRows = await Promise.all([...groupIds].map((id) => stores.groups.get(id, { type: 'json' })));
+      const groups = groupRows.filter(Boolean).sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+        .map(({ id, name, description, image }) => ({ id, name, description, image }));
+      return jsonResponse({ collections: await Promise.all(visible.map(collectionView)), groups });
     }
 
     if (payload.action === 'asset.list') {

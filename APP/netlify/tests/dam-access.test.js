@@ -179,13 +179,19 @@ test('administrator collection visits and download requests are logged; preview 
 
 test('visitor API filters unpublished and unauthorized collections and never exposes private fields', async () => {
   const s = setup();
-  const stores = { collections: new Store(), assets: new Store() };
+  const stores = { collections: new Store(), groups: new Store(), assets: new Store() };
   const signed = [];
   const storage = { createSignedUrl: async (path) => { signed.push(path); return { data: { signedUrl: `https://storage.test/${path}` } }; } };
-  await stores.collections.setJSON(A, { id: A, name: 'Allowed', status: 'published', internalNote: 'secret', sharedNote: 'shared', logoPath: `dam/${A}/previews/logo.webp` });
-  await stores.collections.setJSON(B, { id: B, name: 'Denied', status: 'published' });
+  const visibleGroup = '66666666-6666-4666-8666-666666666666';
+  const hiddenGroup = '77777777-7777-4777-8777-777777777777';
+  const emptyGroup = '88888888-8888-4888-8888-888888888888';
+  await stores.groups.setJSON(visibleGroup, { id: visibleGroup, name: 'Visible', description: '', image: null, privateField: 'secret' });
+  await stores.groups.setJSON(hiddenGroup, { id: hiddenGroup, name: 'Hidden', description: '', image: null });
+  await stores.groups.setJSON(emptyGroup, { id: emptyGroup, name: 'Empty', description: '', image: null });
+  await stores.collections.setJSON(A, { id: A, groupId: visibleGroup, name: 'Allowed', status: 'published', internalNote: 'secret', sharedNote: 'shared', logoPath: `dam/${A}/previews/logo.webp` });
+  await stores.collections.setJSON(B, { id: B, groupId: hiddenGroup, name: 'Denied', status: 'published' });
   const draft = '44444444-4444-4444-8444-444444444444';
-  await stores.collections.setJSON(draft, { id: draft, name: 'Draft', status: 'draft' });
+  await stores.collections.setJSON(draft, { id: draft, groupId: hiddenGroup, name: 'Draft', status: 'draft' });
   await stores.assets.setJSON(`${A}/${F}`, { id: F, collectionId: A, type: 'file', status: 'ready', name: 'test.pdf',
     path: `dam/${A}/${F}/test.pdf`, note: 'secret', pendingPath: 'secret', size: 23, mime: 'application/pdf' });
   const zip = '55555555-5555-4555-8555-555555555555';
@@ -197,6 +203,9 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   const call = (action, input = {}) => handle(request(action, input, session));
   const list = body(await call('collections.list'));
   assert.deepEqual(list.collections.map((c) => c.id), [A]);
+  assert.equal(list.collections[0].groupId, visibleGroup);
+  assert.deepEqual(list.groups.map((group) => group.id), [visibleGroup]);
+  assert.equal(list.groups[0].privateField, undefined);
   assert.equal(list.collections[0].internalNote, undefined);
   assert.equal((await call('asset.list', { collectionId: B })).statusCode, 404);
   assert.equal((await call('asset.list', { collectionId: draft })).statusCode, 404);

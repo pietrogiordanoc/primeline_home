@@ -224,6 +224,8 @@ const uploadPreview = async (blob, collectionId, kind, assetId, uploadId = crypt
 const state = {
   view: 'collections',
   collections: [],
+  groups: [],
+  groupId: null,
   settings: { planCapacityGb: 100, categories: [] },
   usage: { files: 0, bytes: 0 },
   query: '',
@@ -309,7 +311,7 @@ function renderShell() {
     const button = h('button', {
       class: state.view === id || (id === 'explorer' && state.view === 'explorer') ? 'on' : '',
       'data-view': id,
-      onClick: () => go(id)
+      onClick: () => { if (id === 'collections') { state.groupId = null; state.query = ''; } go(id); }
     }, icon(ic), label);
     return button;
   }));
@@ -358,6 +360,8 @@ function go(view) {
 const refreshCollections = async () => {
   const data = await api('bootstrap');
   state.collections = data.collections;
+  state.groups = data.groups;
+  if (state.groupId && !state.groups.some((group) => group.id === state.groupId)) state.groupId = null;
   state.settings = data.settings;
   state.usage = data.usage;
   if (state.collection) {
@@ -424,7 +428,7 @@ function createPasteZone({ label, maxDimension, existingUrl }) {
   const draw = () => {
     const children = [];
     if (previewUrl) children.push(h('img', { src: previewUrl, alt: '' }));
-    children.push(h('b', {}, label), h('span', {}, 'Paste your image here — Ctrl + V'));
+    children.push(h('b', {}, label), h('span', {}, 'Paste with Ctrl + V or drag and drop an image'));
     children.push(h('div', { class: 'row' },
       h('button', { class: 'btn small', type: 'button', onClick: () => fileInput.click() }, 'Browse files'),
       previewUrl ? h('button', { class: 'btn small', type: 'button', onClick: () => { blob = null; cleared = true; previewUrl = null; draw(); } }, 'Remove') : null));
@@ -472,30 +476,114 @@ document.addEventListener('paste', (event) => {
 
 /* ---------- Collections ---------- */
 function renderCollections(title = 'Prime Line DAM', subtitle = 'Digital Asset Management') {
-  const search = h('input', { type: 'text', placeholder: 'Search collections', value: state.query });
+  const group = state.groups.find((entry) => entry.id === state.groupId);
+  const search = h('input', { type: 'text', placeholder: 'Search collections and groups', value: state.query });
   const grid = h('div', { class: 'cards' });
   const draw = () => {
     const query = state.query.trim().toLowerCase();
-    const rows = state.collections.filter((c) => !query || `${c.name} ${c.category} ${c.description}`.toLowerCase().includes(query));
-    if (!rows.length) {
+    const rows = state.collections.filter((c) =>
+      (group ? c.groupId === group.id : !c.groupId || !state.groups.some((g) => g.id === c.groupId)) &&
+      (!query || `${c.name} ${c.category || ''} ${c.description || ''}`.toLowerCase().includes(query)));
+    const groups = group ? [] : state.groups.filter((g) => !query || `${g.name} ${g.description}`.toLowerCase().includes(query));
+    if (!rows.length && !groups.length) {
       grid.replaceChildren(h('div', { class: 'empty', style: 'grid-column:1/-1' },
-        h('h3', {}, state.collections.length ? 'No matching collections' : 'No collections yet'),
-        h('p', {}, state.collections.length ? 'Try a different search.' : 'Create your first Collection to start uploading assets.')));
+        h('h3', {}, query ? 'No matching results' : 'No Collections yet'),
+        h('p', {}, query ? 'Try a different search.' : 'Create a Collection to start uploading assets.')));
       return;
     }
-    grid.replaceChildren(...rows.map((collection) => collectionCard(collection, !query)));
+    grid.replaceChildren(...groups.map((entry) => groupCard(entry, !query)),
+      ...rows.map((collection) => collectionCard(collection, !query)));
   };
   search.addEventListener('input', () => { state.query = search.value; draw(); });
   mainEl.replaceChildren(
     h('div', { class: 'head' },
-      h('div', { class: 'grow title' }, h('h1', {}, title), h('p', {}, subtitle)),
+      h('div', { class: 'grow title' }, h('h1', {}, group ? group.name : title), h('p', {}, group ? group.description || 'Collection Group' : subtitle)),
       h('div', { class: 'search' }, icon('search'), search),
       previewButton(),
       h('button', { class: 'admin-chip', onClick: () => go('settings') }, h('span', { class: 'avatar' }, 'PL'), 'Prime Line Admin')),
     h('div', { class: 'actions bar-actions' },
+      group ? h('button', { class: 'btn', onClick: () => { state.groupId = null; state.query = ''; renderCollections(); } }, 'All Collections') :
+        h('button', { class: 'btn', onClick: () => openGroupModal() }, icon('plus'), 'New Group'),
       h('button', { class: 'btn primary', onClick: () => openCollectionModal() }, icon('plus'), 'New Collection')),
     grid);
   draw();
+}
+
+function groupCard(group, canReorder) {
+  const menu = h('div', { class: 'card-menu' });
+  menu.append(h('button', { class: 'icon-btn', 'aria-label': 'Group options', onClick: (event) => {
+    event.stopPropagation();
+    const existing = menu.querySelector('.menu');
+    closeMenus();
+    if (existing) return;
+    menu.append(h('div', { class: 'menu' },
+      h('button', { onClick: () => openGroupModal(group) }, icon('edit'), 'Edit'),
+      h('button', { class: 'danger', onClick: () => deleteGroup(group) }, icon('trash'), 'Delete')));
+  } }, icon('more')));
+  const count = state.collections.filter((collection) => collection.groupId === group.id).length;
+  const card = h('article', { class: 'card', draggable: canReorder ? 'true' : null, 'data-id': group.id },
+    menu, groupCover(group),
+    h('div', { class: 'card-body' }, h('h3', {}, group.name), h('p', {}, group.description || ''),
+      h('div', { class: 'card-meta' }, h('span', {}, `${count} Collections`),
+        h('button', { class: 'btn small open', onClick: () => { state.groupId = group.id; state.query = ''; renderCollections(); } }, icon('folder'), 'Open Group'))));
+  if (canReorder) wireReorder(card, 'group');
+  return card;
+}
+
+function groupCover(group) {
+  return h('div', { class: 'card-cover group-cover' },
+    group.image ? h('img', { src: group.image, alt: '', loading: 'lazy' }) : h('div', { class: 'ph' }, icon('image')));
+}
+
+function openGroupModal(group = null) {
+  const createId = group ? undefined : crypto.randomUUID();
+  const name = h('input', { type: 'text', maxlength: '120', value: group?.name || '', placeholder: 'e.g. Poma Rosa' });
+  const description = h('textarea', { maxlength: '2000', placeholder: 'Optional' }, group?.description || '');
+  const image = createPasteZone({ label: 'Group Image', maxDimension: 800, existingUrl: group?.image });
+  const save = h('button', { class: 'btn primary' }, group ? 'Save changes' : 'Create Group');
+  const dialog = openModal({
+    title: group ? 'Edit Group' : 'New Group',
+    body: h('div', { class: 'modal-b' },
+      h('label', { class: 'field' }, h('span', {}, 'Name'), name),
+      h('label', { class: 'field' }, h('span', {}, 'Description'), description), image.el),
+    footer: h('div', { class: 'modal-f' }, h('button', { class: 'btn', onClick: () => dialog.close() }, 'Cancel'), save)
+  });
+  name.focus();
+  save.addEventListener('click', guard(async () => {
+    if (!name.value.trim()) { toast('Name is required.', true); name.focus(); return; }
+    save.disabled = true;
+    try {
+      let imageData;
+      if (image.blob) {
+        if (image.blob.size > 256 * 1024) throw new Error('Group image is too large. Please use a simpler image.');
+        imageData = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(new Error('Group image could not be read.'));
+          reader.readAsDataURL(image.blob);
+        });
+      } else if (image.cleared) imageData = null;
+      await api('group.save', { id: group?.id, createId, name: name.value, description: description.value, image: imageData });
+      await refreshCollections();
+      dialog.close();
+      go(state.view);
+      toast(group ? 'Group updated.' : 'Group created.');
+    } finally {
+      save.disabled = false;
+    }
+  }));
+}
+
+async function deleteGroup(group) {
+  const ok = await confirmBox({ title: 'Delete Group',
+    message: `Delete "${group.name}"? Its Collections will return to the main level. Their files will not be deleted.` });
+  if (!ok) return;
+  await guard(async () => {
+    await api('group.delete', { id: group.id });
+    await refreshCollections();
+    go(state.view);
+    toast('Group deleted. Collections returned to the main level.');
+  })();
 }
 
 function collectionCard(collection, canReorder) {
@@ -540,20 +628,22 @@ const closeMenus = () => document.querySelectorAll('.menu').forEach((el) => el.r
 document.addEventListener('click', closeMenus);
 
 let dragId = null;
-function wireReorder(card) {
-  card.addEventListener('dragstart', (event) => { dragId = card.dataset.id; card.classList.add('dragging'); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', dragId); });
-  card.addEventListener('dragend', () => { dragId = null; card.classList.remove('dragging'); document.querySelectorAll('.card.over').forEach((el) => el.classList.remove('over')); });
-  card.addEventListener('dragover', (event) => { if (dragId && dragId !== card.dataset.id) { event.preventDefault(); card.classList.add('over'); } });
+let dragType = null;
+function wireReorder(card, type = 'collection') {
+  card.addEventListener('dragstart', (event) => { dragId = card.dataset.id; dragType = type; card.classList.add('dragging'); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', dragId); });
+  card.addEventListener('dragend', () => { dragId = null; dragType = null; card.classList.remove('dragging'); document.querySelectorAll('.card.over').forEach((el) => el.classList.remove('over')); });
+  card.addEventListener('dragover', (event) => { if (dragType === type && dragId && dragId !== card.dataset.id) { event.preventDefault(); card.classList.add('over'); } });
   card.addEventListener('dragleave', () => card.classList.remove('over'));
   card.addEventListener('drop', guard(async (event) => {
     event.preventDefault();
     card.classList.remove('over');
-    if (!dragId || dragId === card.dataset.id) return;
-    const ids = state.collections.map((c) => c.id).filter((id) => id !== dragId);
+    if (!dragId || dragType !== type || dragId === card.dataset.id) return;
+    const entries = type === 'group' ? state.groups : state.collections;
+    const ids = entries.map((entry) => entry.id).filter((id) => id !== dragId);
     ids.splice(ids.indexOf(card.dataset.id), 0, dragId);
-    state.collections.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+    await api(`${type}.reorder`, { ids });
+    entries.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
     renderCollections();
-    await api('collection.reorder', { ids });
   }));
 }
 
@@ -566,6 +656,9 @@ function openCollectionModal(collection = null) {
   const category = h('input', { type: 'text', maxlength: '60', list: 'dam-cats', value: collection?.category || '', placeholder: 'Optional' });
   const datalist = h('datalist', { id: 'dam-cats' }, state.settings.categories.map((c) => h('option', { value: c })));
   const description = h('textarea', { maxlength: '2000', placeholder: 'Visible to authorized visitors' }, collection?.description || '');
+  const groupSelect = h('select', {}, h('option', { value: '' }, 'Main level'),
+    state.groups.map((group) => h('option', { value: group.id }, group.name)));
+  groupSelect.value = collection?.groupId || (!editing ? state.groupId : '') || '';
   const status = h('select', {}, h('option', { value: 'draft' }, 'Draft — only visible to me'), h('option', { value: 'published' }, 'Published'));
   status.value = collection?.status || 'draft';
   const internal = h('textarea', { maxlength: '5000', placeholder: 'Private. Never shown to visitors.' }, collection?.internalNote || '');
@@ -582,6 +675,7 @@ function openCollectionModal(collection = null) {
       h('div', { class: 'two' }, field('Category', category), field('Status', status)),
       datalist,
       field('Description', description),
+      field('Collection Group', groupSelect),
       h('div', { class: 'two' }, cover.el, logo.el),
       h('div', { class: 'two' }, field('Internal notes', internal), field('Shared notes', shared))),
     footer: h('div', { class: 'modal-f' }, h('button', { class: 'btn', onClick: () => dialog.close() }, 'Cancel'), save)
@@ -594,7 +688,7 @@ function openCollectionModal(collection = null) {
     try {
       const { collection: saved } = await api('collection.save', {
         id: collection?.id, createId, name: name.value, category: category.value, description: description.value,
-        status: status.value, internalNote: internal.value, sharedNote: shared.value
+        status: status.value, internalNote: internal.value, sharedNote: shared.value, groupId: groupSelect.value || null
       });
       for (const [kind, zone] of [['cover', cover], ['logo', logo]]) {
         if (zone.blob) {
@@ -1184,7 +1278,7 @@ function renderSettings() {
 }
 
 /* ---------- Access and activity ---------- */
-const guest = { session: null, collections: [], collection: null, items: [], parentId: null };
+const guest = { session: null, collections: [], groups: [], groupId: null, collection: null, items: [], parentId: null };
 
 function renderAccess(isGuest = false) {
   const collections = isGuest ? guest.collections : state.collections;
@@ -1312,11 +1406,13 @@ const startVisitor = async (welcome = false) => {
   guest.session = session;
   const data = await visitorApi('collections.list');
   guest.collections = data.collections;
+  guest.groups = data.groups;
+  guest.groupId = null;
   guest.collection = null;
   guest.items = [];
   mainEl = h('main', { class: 'main' });
   const nav = h('nav', { class: 'nav' },
-    h('button', { class: 'on', onClick: () => showGuestCollections() }, icon('grid'), 'Collections'),
+    h('button', { class: 'on', onClick: () => { guest.groupId = null; showGuestCollections(); } }, icon('grid'), 'Collections'),
     session.canDelegate ? h('button', { onClick: () => { nav.querySelectorAll('button').forEach((b) => b.classList.remove('on')); renderAccess(true); } }, icon('share'), 'Access & Sharing') : null,
     h('button', { onClick: guard(async () => {
       await accessApi('logout'); sessionStorage.removeItem('dam-preview'); showLogin();
@@ -1353,18 +1449,30 @@ const guestImage = (src, refresh) => {
 
 function showGuestCollections() {
   guest.collection = null;
+  const group = guest.groups.find((entry) => entry.id === guest.groupId);
   const buttons = document.querySelectorAll('.nav button');
   buttons.forEach((button, index) => button.classList.toggle('on', index === 0));
   const grid = h('div', { class: 'cards' });
-  const search = h('input', { type: 'text', placeholder: 'Search collections' });
+  const search = h('input', { type: 'text', placeholder: 'Search collections and groups' });
   const draw = () => {
     const query = search.value.trim().toLowerCase();
-    const rows = guest.collections.filter((c) => `${c.name} ${c.category || ''} ${c.description || ''}`.toLowerCase().includes(query));
-    grid.replaceChildren(...(rows.length ? rows.map((collection) => {
+    const rows = guest.collections.filter((c) =>
+      (group ? c.groupId === group.id : !c.groupId || !guest.groups.some((g) => g.id === c.groupId)) &&
+      `${c.name} ${c.category || ''} ${c.description || ''}`.toLowerCase().includes(query));
+    const groups = group ? [] : guest.groups.filter((g) => `${g.name} ${g.description || ''}`.toLowerCase().includes(query));
+    const groupCards = groups.map((entry) => {
+      const count = guest.collections.filter((collection) => collection.groupId === entry.id).length;
+      return h('article', { class: 'card' }, groupCover(entry),
+        h('div', { class: 'card-body' }, h('h3', {}, entry.name), h('p', {}, entry.description || ''),
+          h('div', { class: 'card-meta' }, h('span', {}, `${count} Collections`),
+            h('button', { class: 'btn small open', onClick: () => { guest.groupId = entry.id; showGuestCollections(); } }, icon('folder'), 'Open Group'))));
+    });
+    const collectionCards = rows.map((collection) => {
       const cover = h('div', { class: `card-cover${collection.logoUrl && !collection.coverUrl ? ' logo-only' : ''}` });
       const refresh = async (field) => {
         const data = await visitorApi('collections.list');
         guest.collections = data.collections;
+        guest.groups = data.groups;
         return data.collections.find((entry) => entry.id === collection.id)?.[field];
       };
       if (collection.logoUrl) cover.append(h('div', { class: 'cv-logo' }, guestImage(collection.logoUrl, () => refresh('logoUrl'))));
@@ -1374,12 +1482,17 @@ function showGuestCollections() {
         h('div', { class: 'card-body' }, h('h3', {}, collection.name),
           h('p', {}, [collection.category, collection.description].filter(Boolean).join(' · ')),
           h('div', { class: 'card-meta' }, h('span'), h('button', { class: 'btn small open', onClick: () => openGuestCollection(collection) }, icon('folder'), 'Open'))));
-    }) : [h('div', { class: 'empty', style: 'grid-column:1/-1' }, h('h3', {}, 'No Collections available'))]));
+    });
+    grid.replaceChildren(...(groupCards.length || collectionCards.length ? [...groupCards, ...collectionCards] :
+      [h('div', { class: 'empty', style: 'grid-column:1/-1' }, h('h3', {}, 'No Collections available'))]));
   };
   search.addEventListener('input', draw);
   mainEl.replaceChildren(h('div', { class: 'head' },
-    h('div', { class: 'grow title' }, h('h1', {}, 'Prime Line DAM'), h('p', {}, 'Digital Asset Management')),
-    h('div', { class: 'search' }, icon('search'), search)), grid);
+    h('div', { class: 'grow title' }, h('h1', {}, group ? group.name : 'Prime Line DAM'), h('p', {}, group ? group.description || 'Collection Group' : 'Digital Asset Management')),
+    h('div', { class: 'search' }, icon('search'), search)),
+    group ? h('div', { class: 'actions bar-actions' },
+      h('button', { class: 'btn', onClick: () => { guest.groupId = null; showGuestCollections(); } }, 'All Collections')) : null,
+    grid);
   draw();
 }
 
@@ -1402,7 +1515,9 @@ function renderGuestExplorer() {
   }
   const navigate = (id) => { guest.parentId = id; renderGuestExplorer(); };
   const crumbs = h('div', { class: 'crumbs' },
-    h('button', { onClick: showGuestCollections }, 'Collections'), h('span', {}, '/'),
+    h('button', { onClick: () => { guest.groupId = null; showGuestCollections(); } }, 'Collections'), h('span', {}, '/'),
+    guest.groupId && guest.groups.some((group) => group.id === guest.groupId) ?
+      [h('button', { onClick: showGuestCollections }, guest.groups.find((group) => group.id === guest.groupId).name), h('span', {}, '/')] : null,
     h('button', { onClick: () => navigate(null) }, collection.name),
     folders.map((folder) => [h('span', {}, '/'), h('button', { onClick: () => navigate(folder.id) }, folder.name)]));
   const rows = guest.items.filter((item) => (item.parentId || null) === guest.parentId)

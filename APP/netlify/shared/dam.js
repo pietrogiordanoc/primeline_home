@@ -57,7 +57,7 @@ const mapLimit = async (items, limit, worker) => {
 };
 
 export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now() }) => {
-  const { collections, assets, settings } = stores;
+  const { collections, assets, settings, groups } = stores;
 
   const readAll = async (store, prefix) => {
     const { blobs } = await store.list(prefix ? { prefix } : undefined);
@@ -73,6 +73,11 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
     if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) fail('Collection not found.', 404);
     const collection = await collections.get(id, { type: 'json' });
     return collection || fail('Collection not found.', 404);
+  };
+
+  const getGroup = async (id) => {
+    if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) fail('Group not found.', 404);
+    return await groups.get(id, { type: 'json' }) || fail('Group not found.', 404);
   };
 
   const getAsset = async (collectionId, id) => {
@@ -140,13 +145,15 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
 
   const actions = {
     async bootstrap() {
-      const [rows, saved] = await Promise.all([readAll(collections), loadSettings()]);
+      const [rows, saved, groupRows] = await Promise.all([readAll(collections), loadSettings(), readAll(groups)]);
       rows.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      groupRows.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
       const perCollection = await mapLimit(rows, 4, (collection) => listAssets(collection.id));
       const urls = await signMany(rows.flatMap((c) => [c.coverPath, c.logoPath]), PREVIEW_URL_SECONDS);
       const views = rows.map((collection, index) => collectionView(collection, perCollection[index], urls));
       return {
         collections: views,
+        groups: groupRows,
         settings: saved,
         usage: {
           files: views.reduce((sum, c) => sum + c.fileCount, 0),
@@ -169,6 +176,57 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
       }
       await settings.setJSON('general', next);
       return { settings: next };
+    },
+
+    async 'group.save'(input) {
+      const timestamp = now();
+      let group;
+      let creating = false;
+      if (input.id) {
+        group = await getGroup(input.id);
+      } else {
+        if (input.createId && !/^[0-9a-f-]{36}$/i.test(input.createId)) fail('Invalid group ID.');
+        const id = input.createId || randomUUID();
+        group = await groups.get(id, { type: 'json' });
+        if (!group) {
+          creating = true;
+          group = { id, createdAt: timestamp, order: timestamp };
+        }
+      }
+      const name = text(input.name ?? group.name, 120, { required: true, label: 'Name' });
+      const description = text(input.description ?? group.description, 2000);
+      let image = group.image || null;
+      if (input.image !== undefined) {
+        image = input.image;
+        if (image !== null) {
+          if (typeof image !== 'string' || !/^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/.test(image)) fail('Invalid group image.');
+          const bytes = Buffer.from(image.slice('data:image/webp;base64,'.length), 'base64');
+          if (bytes.length > 256 * 1024 || bytes.length < 12 ||
+              bytes.toString('ascii', 0, 4) !== 'RIFF' || bytes.toString('ascii', 8, 12) !== 'WEBP') fail('Invalid group image.');
+        }
+      }
+      Object.assign(group, { name, description, image, updatedAt: timestamp });
+      const result = await groups.setJSON(group.id, group, creating ? { onlyIfNew: true } : undefined);
+      if (result?.modified === false) fail('Group could not be saved. Please retry.', 409);
+      return { group };
+    },
+
+    async 'group.reorder'({ ids }) {
+      if (!Array.isArray(ids) || ids.length > 1000 || new Set(ids).size !== ids.length) fail('Invalid order.');
+      await mapLimit(ids, READ_CONCURRENCY, async (id, index) => {
+        const group = await getGroup(id);
+        if (group.order !== index) await groups.setJSON(id, { ...group, order: index });
+      });
+      return { ok: true };
+    },
+
+    async 'group.delete'({ id }) {
+      await getGroup(id);
+      const rows = await readAll(collections);
+      await mapLimit(rows.filter((collection) => collection.groupId === id), READ_CONCURRENCY,
+        (collection) => collections.setJSON(collection.id, { ...collection, groupId: null }));
+      await groups.delete(id);
+      return { ok: true };
     },
 
     async 'collection.save'(input) {
@@ -195,6 +253,10 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
         status: input.status ?? collection.status
       };
       if (!['draft', 'published'].includes(next.status)) fail('Invalid status.');
+      if (input.groupId !== undefined) {
+        if (input.groupId !== null) await getGroup(input.groupId);
+        collection.groupId = input.groupId;
+      }
       for (const field of COLLECTION_FIELDS) collection[field] = next[field];
       collection.updatedAt = timestamp;
       const result = await collections.setJSON(collection.id, collection, creating ? { onlyIfNew: true } : undefined);
@@ -509,6 +571,7 @@ export const getDamStores = async () => {
   const open = (name) => getStore({ name, consistency: 'strong' });
   return {
     collections: open('prime-line-dam-collections'),
+    groups: open('prime-line-dam-groups'),
     assets: open('prime-line-dam-assets'),
     settings: open('prime-line-dam-settings')
   };

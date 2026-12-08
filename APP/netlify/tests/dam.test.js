@@ -29,9 +29,40 @@ const setup = () => {
     async createSignedUrl(path) { return { data: { signedUrl: `https://signed/${path}` }, error: null }; },
     async createSignedUploadUrl(path) { return { data: { token: 'tok', path }, error: null }; }
   };
-  const stores = { collections: memoryStore(), assets: memoryStore(), settings: memoryStore() };
-  return { storage, dam: createDam({ stores, storage, supabaseUrl: 'https://x.supabase.co' }) };
+  const stores = { collections: memoryStore(), groups: memoryStore(), assets: memoryStore(), settings: memoryStore() };
+  return { stores, storage, dam: createDam({ stores, storage, supabaseUrl: 'https://x.supabase.co' }) };
 };
+
+test('groups organize collections in Blobs without changing their files or metadata', async () => {
+  const { dam, stores, storage } = setup();
+  const image = `data:image/webp;base64,${Buffer.from('RIFF0000WEBP').toString('base64')}`;
+  const { group } = await dam('group.save', { name: 'Poma Rosa', description: 'Brand', image });
+  const other = (await dam('group.save', { name: 'Other' })).group;
+  const updated = (await dam('group.save', { id: group.id, name: 'Poma Rosa updated' })).group;
+  assert.equal(updated.image, image);
+  const { collection } = await dam('collection.save', { name: 'Artwork', status: 'published', sharedNote: 'shared', groupId: group.id });
+  const ticket = await dam('upload.init', { collectionId: collection.id, name: 'art.ai', size: 5 });
+  storage.objects.set(ticket.path, 5);
+  await dam('upload.complete', { collectionId: collection.id, assetId: ticket.assetId });
+  await dam('group.reorder', { ids: [other.id, group.id] });
+  let data = await dam('bootstrap');
+  assert.deepEqual(data.groups.map((g) => g.id), [other.id, group.id]);
+  assert.equal(data.groups[1].image, image);
+  await dam('collection.save', { id: collection.id, groupId: null });
+  assert.equal((await stores.collections.get(collection.id)).groupId, null);
+  await dam('collection.save', { id: collection.id, groupId: group.id });
+  await dam('group.delete', { id: group.id });
+  data = await dam('bootstrap');
+  assert.equal(data.collections[0].groupId, null);
+  assert.equal(data.collections[0].status, 'published');
+  assert.equal(data.collections[0].sharedNote, 'shared');
+  assert.equal(data.collections[0].fileCount, 1);
+  assert.equal(storage.objects.get(ticket.path), 5);
+  await assert.rejects(dam('collection.save', { id: collection.id, groupId: group.id }), /Group not found/);
+  await assert.rejects(dam('group.save', { name: 'Bad', image: 'data:image/svg+xml;base64,AAAA' }), /Invalid group image/);
+  await assert.rejects(dam('group.save', { name: 'Bad', image: `data:image/webp;base64,${Buffer.alloc(256 * 1024 + 1).toString('base64')}` }), /Invalid group image/);
+  await assert.rejects(dam('group.reorder', { ids: [other.id, other.id] }), /Invalid order/);
+});
 
 test('uploads are only recorded after the object is verified in storage', async () => {
   const { dam, storage } = setup();
