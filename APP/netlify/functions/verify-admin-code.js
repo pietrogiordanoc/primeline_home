@@ -29,7 +29,7 @@ const matchesHash = (submitted, expected) => {
   return submittedBuffer.length === expectedBuffer.length && timingSafeEqual(submittedBuffer, expectedBuffer);
 };
 
-const handler = async (event) => {
+export const verifyAdminCodeHandler = async (event) => {
   if (event.httpMethod !== 'POST') return jsonResponse({ error: 'Method not allowed.' }, 405);
   if (!isSameOrigin(event)) return jsonResponse({ error: 'Request could not be completed.' }, 403);
 
@@ -105,4 +105,4 @@ const handler = async (event) => {
   }
 };
 
-export default adaptNetlifyHandler(handler);
+export default adaptNetlifyHandler(verifyAdminCodeHandler);

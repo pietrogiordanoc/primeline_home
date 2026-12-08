@@ -15,13 +15,14 @@ import verifyAdminCode from '../functions/verify-admin-code.js';
 import adminSession from '../functions/admin-session.js';
 import logoutAdmin from '../functions/logout-admin.js';
 import contactRoutingAdmin from '../functions/contact-routing-admin.js';
+import damAccess from '../functions/dam-access.js';
 
 const STORE_NAME = 'site:prime-line-admin-auth';
 const SITE_ID = 'mock-site';
 const response = (body, status = 200) =>
   new Response(body, { status, headers: { 'content-type': 'application/json' } });
 
-const withMockBlobs = async (run) => {
+const withMockBlobs = async (run, { sendEmail } = {}) => {
   const originalFetch = globalThis.fetch;
   const contextDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'netlifyBlobsContext');
   const blobs = new Map();
@@ -37,6 +38,11 @@ const withMockBlobs = async (run) => {
     const method = (options.method || 'GET').toUpperCase();
     const headers = new Headers(options.headers || {});
     requests.push({ url: url.toString(), method, hasAuthorization: Boolean(headers.get('authorization')) });
+
+    if (url.hostname === 'api.resend.com' && sendEmail) {
+      await sendEmail(JSON.parse(options.body));
+      return response('{}');
+    }
 
     if (url.hostname === 'blobs.test') {
       const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
@@ -196,6 +202,35 @@ test('Admin OTP generation, rate limiting, verification, session and logout use 
     ));
     assert.equal((await revokedStatus.json()).authenticated, false);
   });
+});
+
+test('unified DAM login uses the existing admin OTP and Home session', async () => {
+  let sentCode;
+  const previousKey = process.env.RESEND_API_KEY;
+  process.env.RESEND_API_KEY = 'mock-key';
+  try {
+    await withMockBlobs(async () => {
+      const requested = await damAccess(netlifyRequest('POST', {}, JSON.stringify({
+        action: 'login.request', email: ADMIN_EMAIL.toUpperCase()
+      })));
+      assert.equal(requested.status, 202);
+      const cookies = responseCookies(requested);
+      assert.equal(cookies.length, 2);
+      const challenge = cookieValue(cookies, ADMIN_CHALLENGE_COOKIE);
+      assert.ok(cookies.some((value) => value.startsWith('__Host-pl-dam-code=')));
+      const verified = await damAccess(netlifyRequest('POST', {
+        cookie: `${ADMIN_CHALLENGE_COOKIE}=${challenge}`
+      }, JSON.stringify({ action: 'login.verify', email: ADMIN_EMAIL, code: sentCode })));
+      assert.equal(verified.status, 200);
+      assert.equal((await verified.json()).role, 'admin');
+      const sessionId = cookieValue(responseCookies(verified), ADMIN_SESSION_COOKIE);
+      const status = await adminSession(netlifyRequest('GET', { cookie: `${ADMIN_SESSION_COOKIE}=${sessionId}` }));
+      assert.equal((await status.json()).authenticated, true);
+    }, { sendEmail: async (message) => { sentCode = message.text.match(/\b\d{6}\b/)[0]; } });
+  } finally {
+    if (previousKey === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = previousKey;
+  }
 });
 
 test('Admin session endpoint rejects expired sessions and removes them from Blobs', async () => {

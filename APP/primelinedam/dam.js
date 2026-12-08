@@ -435,9 +435,9 @@ let mainEl;
 let sideUsageEl;
 
 /* ---------- Auth ---------- */
-function showLogin(step = 'email', admin = false) {
+function showLogin(step = 'email', loginEmail = localStorage.getItem('dam-email') || '') {
   document.body.classList.remove('has-shell');
-  let email = localStorage.getItem('dam-email') || '';
+  let email = loginEmail;
   const error = h('div', { class: 'err' });
   const input = h('input', { type: 'email', placeholder: 'Email address', autocomplete: 'email', value: email });
   const code = h('input', { type: 'text', class: 'code-input', inputmode: 'numeric', maxlength: '6', placeholder: '••••••', autocomplete: 'one-time-code' });
@@ -445,12 +445,11 @@ function showLogin(step = 'email', admin = false) {
   const form = h('form', { class: 'auth-card' },
     h('img', { src: '/images/Logo1500.png', alt: 'Prime Line' }),
     h('h1', {}, 'Prime Line DAM', h('small', {}, 'Digital Asset Management')),
-    h('p', {}, step === 'email' ? (admin ? 'Administrator sign in.' : 'Sign in with your authorized email to receive an access code.') : 'If your email is authorized, a code has been sent. Enter it below.'),
+    h('p', {}, step === 'email' ? 'Sign in with your authorized email to receive an access code.' : 'If your email is authorized, a code has been sent. Enter it below.'),
     step === 'email' ? input : code,
     error,
     button,
-    h('button', { type: 'button', class: 'btn', style: 'justify-content:center', onClick: () => showLogin('email', step === 'code' ? admin : !admin) },
-      step === 'code' ? 'Use another email' : (admin ? 'Visitor sign in' : 'Administrator sign in'))
+    step === 'code' ? h('button', { type: 'button', class: 'btn', style: 'justify-content:center', onClick: () => showLogin('email', email) }, 'Use another email') : null
   );
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -459,25 +458,22 @@ function showLogin(step = 'email', admin = false) {
     try {
       if (step === 'email') {
         email = input.value.trim();
-        const result = admin
-          ? await post('/api/admin/request-code', { email })
-          : await post('/api/dam/access', { action: 'auth.request', email });
+        const result = await post('/api/dam/access', { action: 'login.request', email });
         if (!result.ok) throw new Error('The code could not be requested. Please try again.');
         localStorage.setItem('dam-email', email);
-        showLogin('code', admin);
+        showLogin('code', email);
       } else {
-        const result = admin
-          ? await post('/api/admin/verify-code', { code: code.value.trim() })
-          : await post('/api/dam/access', { action: 'auth.verify', code: code.value.trim() });
+        const result = await post('/api/dam/access', { action: 'login.verify', email, code: code.value.trim() });
         if (!result.ok) throw new Error(result.body.error || 'The code is invalid or expired.');
-        if (admin) {
+        if (result.body.role === 'admin') {
           try { await accessApi('activity.admin_auth'); }
           catch (logError) {
             console.error('DAM administrator authentication could not be logged.', logError);
             toast('Activity Log is unavailable; your administrator session is active.', true);
           }
           await start();
-        } else await startVisitor(true);
+        } else if (result.body.role === 'visitor') await startVisitor(true);
+        else throw new Error('Authentication response is invalid. Please try again.');
       }
     } catch (caught) {
       error.textContent = caught.message;
