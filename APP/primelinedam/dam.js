@@ -534,7 +534,7 @@ function renderCollections(title = 'Prime Line DAM', subtitle = 'Digital Asset M
       h('div', { class: 'search' }, icon('search'), search),
       previewButton(),
       h('button', { class: 'admin-chip', onClick: () => go('settings') }, h('span', { class: 'avatar' }, 'PL'), 'Prime Line Admin')),
-    group ? navigationBar([{ name: 'Collections', open: root }, { name: group.name, open: () => renderCollections() }]) : null,
+    ...(group ? [navigationBar([{ name: 'Collections', open: root }, { name: group.name, open: () => renderCollections() }])] : []),
     h('div', { class: 'actions bar-actions' },
       !group ? h('button', { class: 'btn', onClick: () => openGroupModal() }, icon('plus'), 'New Group') : null,
       h('button', { class: 'btn primary', onClick: () => openCollectionModal() }, icon('plus'), 'New Collection')),
@@ -556,7 +556,7 @@ function groupCard(group, canReorder) {
   const count = state.collections.filter((collection) => collection.groupId === group.id).length;
   const card = h('article', { class: 'card', draggable: canReorder ? 'true' : null, 'data-id': group.id },
     menu, groupCover(group),
-    h('div', { class: 'card-body' }, h('h3', {}, group.name), h('p', {}, group.description || ''),
+    h('div', { class: 'card-body' }, h('h3', { title: group.name }, group.name),
       h('div', { class: 'card-meta' }, h('span', {}, `${count} Collections`),
         h('button', { class: 'btn small open', onClick: () => { state.groupId = group.id; state.query = ''; renderCollections(); } }, icon('folder'), 'Open Group'))));
   if (canReorder) wireReorder(card, 'group');
@@ -644,8 +644,7 @@ function collectionCard(collection, canReorder) {
     h('div', { class: 'card-flags' }, collection.status === 'published' ? null : h('span', { class: 'badge draft' }, 'Draft')),
     menu, cover,
     h('div', { class: 'card-body' },
-      h('h3', {}, collection.name),
-      h('p', {}, [collection.category, collection.description].filter(Boolean).join(' · ')),
+      h('h3', { title: collection.name }, collection.name),
       h('div', { class: 'card-meta' },
         h('span', { class: 'fc' }, icon('image'), `${collection.fileCount} Files · ${fmtBytes(collection.totalBytes)}`),
         h('button', { class: 'btn small open', onClick: () => openExplorer(collection) }, icon('folder'), 'Open'))));
@@ -1506,16 +1505,16 @@ function showGuestCollections() {
     const groupCards = groups.map((entry) => {
       const count = guest.collections.filter((collection) => collection.groupId === entry.id).length;
       return h('article', { class: 'card' }, groupCover(entry),
-        h('div', { class: 'card-body' }, h('h3', {}, entry.name), h('p', {}, entry.description || ''),
+        h('div', { class: 'card-body' }, h('h3', { title: entry.name }, entry.name),
           h('div', { class: 'card-meta' }, h('span', {}, `${count} Collections`),
             h('button', { class: 'btn small open', onClick: () => { guest.groupId = entry.id; showGuestCollections(); } }, icon('folder'), 'Open Group'))));
     });
     const collectionCards = rows.map((collection) => {
       const cover = collectionImages(collection, (field) => refreshGuestImage(collection.id, field), 'card-cover collection-images');
       return h('article', { class: 'card' }, cover,
-        h('div', { class: 'card-body' }, h('h3', {}, collection.name),
-          h('p', {}, [collection.category, collection.description].filter(Boolean).join(' · ')),
-          h('div', { class: 'card-meta' }, h('span'), h('button', { class: 'btn small open', onClick: () => openGuestCollection(collection) }, icon('folder'), 'Open'))));
+        h('div', { class: 'card-body' }, h('h3', { title: collection.name }, collection.name),
+          h('div', { class: 'card-meta' }, h('span', { class: 'fc' }, icon('image'), `${collection.fileCount} Files · ${fmtBytes(collection.totalBytes)}`),
+            h('button', { class: 'btn small open', onClick: () => openGuestCollection(collection) }, icon('folder'), 'Open'))));
     });
     grid.replaceChildren(...(groupCards.length || collectionCards.length ? [...groupCards, ...collectionCards] :
       [h('div', { class: 'empty', style: 'grid-column:1/-1' }, h('h3', {}, 'No Collections available'))]));
@@ -1524,7 +1523,7 @@ function showGuestCollections() {
   mainEl.replaceChildren(h('div', { class: 'head' },
     h('div', { class: 'grow title' }, h('h1', {}, group ? group.name : 'Prime Line DAM'), h('p', {}, group ? group.description || 'Collection Group' : 'Digital Asset Management')),
     h('div', { class: 'search' }, icon('search'), search)),
-    group ? navigationBar([{ name: 'Collections', open: root }, { name: group.name, open: showGuestCollections }]) : null,
+    ...(group ? [navigationBar([{ name: 'Collections', open: root }, { name: group.name, open: showGuestCollections }])] : []),
     grid);
   draw();
 }

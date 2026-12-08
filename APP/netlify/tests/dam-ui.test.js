@@ -22,7 +22,7 @@ function setup() {
   const source = readFileSync(new URL('../../primelinedam/dam.js', import.meta.url), 'utf8')
     .replace(/\nstart\(\);\s*$/, '');
   const context = { document, window: { addEventListener() {} }, localStorage: { getItem: () => null }, setTimeout() {} };
-  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, navigationBar };`, context);
+  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, navigationBar, collectionCard, groupCard };`, context);
   return { ...context.ui, body };
 }
 
@@ -38,6 +38,20 @@ test('both collection images open the corresponding lightbox and single-image co
   assert.equal(modal.attributes['aria-label'], 'Logo / Artwork Preview');
   assert.equal(modal.children[1].children[0].attributes.src, 'artwork.webp');
   assert.equal(collectionImages({ name: 'Artwork', logoUrl: 'artwork.webp' }, async () => null, 'collection-thumbs').children.length, 1);
+});
+
+test('collection and group cards omit descriptions while retaining names and counts', () => {
+  const { collectionCard, groupCard } = setup();
+  const collection = collectionCard({ id: 'c', name: 'Collection', description: 'Hidden description',
+    category: 'Category', fileCount: 3, totalBytes: 120, status: 'published' }, false);
+  const group = groupCard({ id: 'g', name: 'Group', description: 'Hidden group description' }, false);
+  const text = (node) => [node.textContent || '', ...(node.children || []).map(text)].join(' ');
+  assert.match(text(collection), /Collection/);
+  assert.match(text(collection), /3 Files · 120 B/);
+  assert.doesNotMatch(text(collection), /Hidden description|Category/);
+  assert.match(text(group), /Group/);
+  assert.match(text(group), /0 Collections/);
+  assert.doesNotMatch(text(group), /Hidden group description/);
 });
 
 test('breadcrumbs navigate to each level and Back opens the immediate parent', () => {

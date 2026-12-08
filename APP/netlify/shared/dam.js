@@ -43,7 +43,7 @@ const safeObjectName = (name) => {
   return clean || 'file';
 };
 
-const mapLimit = async (items, limit, worker) => {
+export const mapLimit = async (items, limit, worker) => {
   const results = new Array(items.length);
   let index = 0;
   const run = async () => {

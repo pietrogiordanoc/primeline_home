@@ -1,5 +1,6 @@
 import { AccessError } from './dam-access.js';
 import { jsonResponse, isSameOrigin, parseJsonBody } from './admin-auth.js';
+import { mapLimit } from './dam.js';
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const IMAGE = /^image\/(png|jpe?g|webp|gif|svg\+xml)$/i;
@@ -45,7 +46,15 @@ export const createVisitorHandler = ({ access, stores, storage }) => async (even
       const groupRows = await Promise.all([...groupIds].map((id) => stores.groups.get(id, { type: 'json' })));
       const groups = groupRows.filter(Boolean).sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
         .map(({ id, name, description, image }) => ({ id, name, description, image }));
-      return jsonResponse({ collections: await Promise.all(visible.map(collectionView)), groups });
+      const collections = await mapLimit(visible, 4, async (collection) => {
+        const { blobs: assetBlobs } = await stores.assets.list({ prefix: `${collection.id}/` });
+        const assets = await mapLimit(assetBlobs, 25, ({ key }) => stores.assets.get(key, { type: 'json' }));
+        const files = assets.filter((asset) => asset?.collectionId === collection.id &&
+          asset.type === 'file' && asset.status === 'ready');
+        return { ...await collectionView(collection), fileCount: files.length,
+          totalBytes: files.reduce((total, asset) => total + (asset.size || 0), 0) };
+      });
+      return jsonResponse({ collections, groups });
     }
 
     if (payload.action === 'asset.list') {

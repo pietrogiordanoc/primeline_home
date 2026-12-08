@@ -188,7 +188,7 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   await stores.groups.setJSON(visibleGroup, { id: visibleGroup, name: 'Visible', description: '', image: null, privateField: 'secret' });
   await stores.groups.setJSON(hiddenGroup, { id: hiddenGroup, name: 'Hidden', description: '', image: null });
   await stores.groups.setJSON(emptyGroup, { id: emptyGroup, name: 'Empty', description: '', image: null });
-  await stores.collections.setJSON(A, { id: A, groupId: visibleGroup, name: 'Allowed', status: 'published', internalNote: 'secret', sharedNote: 'shared', logoPath: `dam/${A}/previews/logo.webp` });
+  await stores.collections.setJSON(A, { id: A, groupId: visibleGroup, name: 'Allowed', description: 'Full description', status: 'published', internalNote: 'secret', sharedNote: 'shared', logoPath: `dam/${A}/previews/logo.webp` });
   await stores.collections.setJSON(B, { id: B, groupId: hiddenGroup, name: 'Denied', status: 'published' });
   const draft = '44444444-4444-4444-8444-444444444444';
   await stores.collections.setJSON(draft, { id: draft, groupId: hiddenGroup, name: 'Draft', status: 'draft' });
@@ -197,6 +197,12 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   const zip = '55555555-5555-4555-8555-555555555555';
   await stores.assets.setJSON(`${A}/${zip}`, { id: zip, collectionId: A, type: 'file', status: 'ready', name: 'artwork.zip',
     path: `dam/${A}/${zip}/artwork.zip`, completeArtworkPackage: true, size: 10 });
+  await stores.assets.setJSON(`${A}/folder`, { collectionId: A, type: 'folder', status: 'ready', size: 100 });
+  await stores.assets.setJSON(`${A}/pending`, { collectionId: A, type: 'file', status: 'pending', size: 200 });
+  await stores.assets.setJSON(`${A}/foreign`, { collectionId: B, type: 'file', status: 'ready', size: 300 });
+  const assetLists = [];
+  const listAssets = stores.assets.list.bind(stores.assets);
+  stores.assets.list = async (options) => { assetLists.push(options.prefix); return listAssets(options); };
   await s.grant('reader@example.com', { scope: 'selected', collections: [A, draft] });
   const session = await s.login('reader@example.com');
   const handle = createVisitorHandler({ access: s.access, stores, storage });
@@ -204,6 +210,10 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   const list = body(await call('collections.list'));
   assert.deepEqual(list.collections.map((c) => c.id), [A]);
   assert.equal(list.collections[0].groupId, visibleGroup);
+  assert.equal(list.collections[0].description, 'Full description');
+  assert.equal(list.collections[0].fileCount, 2);
+  assert.equal(list.collections[0].totalBytes, 33);
+  assert.deepEqual(assetLists, [`${A}/`]);
   assert.deepEqual(list.groups.map((group) => group.id), [visibleGroup]);
   assert.equal(list.groups[0].privateField, undefined);
   assert.equal(list.collections[0].internalNote, undefined);
