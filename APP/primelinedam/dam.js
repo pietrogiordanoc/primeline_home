@@ -1416,6 +1416,277 @@ const downloadFolder = guard(async (folder, collectionId, request) => {
   }
 });
 
+/* ---------- ZIP Explorer ---------- */
+const ZIP_ENTRY_LIMIT = 5000;
+const ZIP_DIRECTORY_LIMIT = 8 * 1024 * 1024;
+const ZIP_EXTRACT_LIMIT = 256 * 1024 * 1024;
+
+async function boundedBlob(response, limit, signal) {
+  if (!response.ok || !response.body) throw new Error('The ZIP file could not be read.');
+  const chunks = [];
+  let size = 0;
+  const reader = response.body.getReader();
+  try {
+    while (true) {
+      if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) throw new Error('The ZIP file is too large to open in this browser.');
+      chunks.push(value);
+    }
+  } catch (error) {
+    await reader.cancel(error);
+    throw error;
+  } finally { reader.releaseLock(); }
+  return new Blob(chunks, { type: 'application/zip' });
+}
+
+async function loadZipArchive(item, collectionId, request, signal, mode = 'view') {
+  const { url } = await request('asset.sign', { collectionId, id: item.id, mode }, signal);
+  let source = new zip.HttpRangeReader(url, {
+    fetch: async (input, options) => {
+      const response = await fetch(input, { ...options, signal, credentials: 'omit' });
+      const range = response.headers.get('content-range');
+      const match = range?.match(/^bytes (\d+)-(\d+)\/(\d+)$/i);
+      if (response.status !== 206 || !match || Number(match[3]) !== item.size) {
+        await response.body?.cancel();
+        throw new Error('Partial ZIP reading is unavailable.');
+      }
+      return response;
+    }
+  });
+  try {
+    await source.init();
+  } catch (error) {
+    if (signal.aborted) throw error;
+    if (!Number.isSafeInteger(item.size) || item.size > MEMORY_ZIP_LIMIT) {
+      throw new Error('This ZIP is too large to open without partial download support. Download the original instead.');
+    }
+    const blob = await boundedBlob(await fetch(url, { signal, credentials: 'omit' }), MEMORY_ZIP_LIMIT, signal);
+    if (blob.size !== item.size) throw new Error('The ZIP file changed. Please reopen it.');
+    source = new zip.BlobReader(blob);
+  }
+  const read = source.readUint8Array.bind(source);
+  source.readUint8Array = (offset, length) => {
+    if (length > ZIP_DIRECTORY_LIMIT) throw new Error('The ZIP directory is too large to explore.');
+    return read(offset, length);
+  };
+  const reader = new zip.ZipReader(source, { useWebWorkers: false, signal });
+  const entries = [];
+  try {
+    for await (const entry of reader.getEntriesGenerator()) {
+      if (entries.length >= ZIP_ENTRY_LIMIT) throw new Error('This ZIP contains too many entries to explore.');
+      entries.push(entry);
+    }
+  } finally { await reader.close(); }
+  return entries;
+}
+
+function zipTree(entries) {
+  const nodes = new Map();
+  for (const entry of entries) {
+    const raw = entry.filename;
+    if (typeof raw !== 'string' || raw.length > 2048 || raw.includes('\\') || raw.startsWith('/')) {
+      throw new Error('The ZIP contains an unsupported file path.');
+    }
+    const parts = raw.replace(/^(?:\.\/)+/, '').replace(/\/$/, '').split('/');
+    if (parts.length > 64 || parts.some((part) => !part || part === '.' || part === '..')) {
+      throw new Error('The ZIP contains an unsupported file path.');
+    }
+    if (parts.some((part) => part.toLowerCase() === '__macosx' || part.toLowerCase() === '.ds_store' || part.startsWith('._'))) continue;
+    for (let index = 0; index < parts.length; index += 1) {
+      const path = parts.slice(0, index + 1).join('/');
+      const directory = index < parts.length - 1 || entry.directory;
+      const existing = nodes.get(path);
+      if (existing && (existing.directory !== directory || (!directory && existing.entry))) {
+        throw new Error('The ZIP contains conflicting file paths.');
+      }
+      if (!existing) nodes.set(path, {
+        path, name: parts[index], parent: parts.slice(0, index).join('/'), directory,
+        entry: directory ? null : entry
+      });
+      if (nodes.size > ZIP_ENTRY_LIMIT) throw new Error('This ZIP contains too many entries to explore.');
+    }
+  }
+  return nodes;
+}
+
+async function extractZipEntry(entry, output, limit, signal) {
+  if (entry.encrypted) throw new Error('Password-protected files cannot be opened here.');
+  if (!Number.isSafeInteger(entry.uncompressedSize) || entry.uncompressedSize < 0 || entry.uncompressedSize > limit ||
+      !Number.isSafeInteger(entry.compressedSize) || entry.compressedSize < 0 || entry.compressedSize > ZIP_EXTRACT_LIMIT) {
+    throw new Error('This file is too large to extract here. Download the original ZIP instead.');
+  }
+  let size = 0;
+  const destination = output.getWriter();
+  const limited = new WritableStream({
+    async write(chunk) {
+      size += chunk.byteLength;
+      if (size > limit || size > entry.uncompressedSize) throw new Error('The extracted file exceeds its expected size.');
+      await destination.write(chunk);
+    },
+    async close() {
+      if (size !== entry.uncompressedSize) throw new Error('The extracted file size is incorrect.');
+      await destination.close();
+    },
+    async abort(error) { await destination.abort(error); }
+  });
+  try {
+    await entry.getData(limited, { signal, checkCrc32: true, useWebWorkers: false });
+  } finally { destination.releaseLock(); }
+}
+
+const openZipExplorer = guard(async (item, isGuest) => {
+  const collectionId = isGuest ? guest.collection.id : state.collection.id;
+  const request = isGuest ? visitorApi : api;
+  const controller = new AbortController();
+  const content = h('div', { class: 'modal-b zip-explorer' }, h('p', {}, 'Opening ZIP...'));
+  const operation = h('p', { class: 'hint', 'aria-live': 'polite' });
+  let previewUrl = null;
+  let nodes = new Map();
+  let folder = '';
+  let selected = null;
+  let busy = false;
+  const clearPreview = () => { if (previewUrl) URL.revokeObjectURL(previewUrl); previewUrl = null; };
+  const dialog = openModal({
+    title: item.name, wide: true,
+    onClose: () => { controller.abort(); clearPreview(); },
+    body: content,
+    footer: h('div', { class: 'modal-f' },
+      !isGuest ? h('button', { class: 'btn', onClick: () => { dialog.close(); openViewer(item, true); } }, 'File details') : null,
+      h('button', { class: 'btn', onClick: () => isGuest ? downloadGuestItem(item) : downloadItems([item]) }, icon('download'), 'Download ZIP'),
+      h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'))
+  });
+
+  const currentEntry = async (node, mode) => {
+    const entries = await loadZipArchive(item, collectionId, request, controller.signal, mode);
+    const entry = entries.find((candidate) => candidate.filename === node.entry.filename && !candidate.directory);
+    if (!entry || entry.uncompressedSize !== node.entry.uncompressedSize ||
+        entry.compressedSize !== node.entry.compressedSize || entry.signature !== node.entry.signature) {
+      throw new Error('The ZIP file changed. Please reopen it.');
+    }
+    return entry;
+  };
+  const preview = guard(async (node, stage) => {
+    if (busy) return;
+    if (!canGeneratePreview(node.name, node.entry.uncompressedSize)) {
+      stage.replaceChildren(fileBadge({ type: 'file', name: node.name }), h('p', {}, 'Preview not available for this file.'));
+      return;
+    }
+    busy = true;
+    stage.replaceChildren(h('p', {}, 'Generating preview...'));
+    try {
+      const entry = await currentEntry(node, 'view');
+      const chunks = [];
+      const output = new WritableStream({ write(chunk) { chunks.push(chunk); } });
+      await extractZipEntry(entry, output, PREVIEW_MAX_BYTES, controller.signal);
+      const types = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', svg: 'image/svg+xml', pdf: 'application/pdf' };
+      const file = new File(chunks, node.name, { type: types[extOf(node.name)] || 'application/octet-stream' });
+      const result = await generatePreview(file);
+      if (controller.signal.aborted || selected !== node) return;
+      if (!result) {
+        stage.replaceChildren(fileBadge({ type: 'file', name: node.name }), h('p', {}, 'Preview not available for this file.'));
+      } else {
+        clearPreview();
+        previewUrl = URL.createObjectURL(result);
+        stage.replaceChildren(h('img', { src: previewUrl, alt: node.name }));
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        if (selected === node) stage.replaceChildren(fileBadge({ type: 'file', name: node.name }), h('p', {}, 'Preview not available for this file.'));
+        throw error;
+      }
+    } finally { busy = false; }
+  });
+  const download = guard(async (node) => {
+    if (busy) return;
+    if (node.entry.uncompressedSize > ZIP_EXTRACT_LIMIT) {
+      throw new Error('This file is too large to extract here. Download the original ZIP instead.');
+    }
+    let handle;
+    if (typeof window.showSaveFilePicker === 'function') {
+      try { handle = await window.showSaveFilePicker({ suggestedName: node.name }); }
+      catch (error) { if (error.name === 'AbortError') return; throw error; }
+    }
+    const limit = handle ? ZIP_EXTRACT_LIMIT : MEMORY_ZIP_LIMIT;
+    if (node.entry.uncompressedSize > limit) {
+      throw new Error('This file is too large for this browser. Use Chrome or Edge to save it directly, or download the original ZIP.');
+    }
+    busy = true;
+    operation.textContent = `Extracting ${node.name}...`;
+    let output;
+    let complete = false;
+    try {
+      const entry = await currentEntry(node, 'download');
+      const chunks = [];
+      output = handle ? await handle.createWritable() : new WritableStream({ write(chunk) { chunks.push(chunk); } });
+      await extractZipEntry(entry, output, limit, controller.signal);
+      complete = true;
+      if (!handle) {
+        const url = URL.createObjectURL(new Blob(chunks));
+        const link = h('a', { href: url, download: node.name });
+        document.body.append(link); link.click(); link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      }
+      toast('File download ready.');
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      busy = false;
+      operation.textContent = '';
+      if (output && !complete && !output.locked) {
+        try { await output.abort(); }
+        catch (error) { console.error('Incomplete file download could not be discarded.', error); toast('Check the destination for an incomplete file.', true); }
+      }
+    }
+  });
+  const draw = () => {
+    clearPreview();
+    const showFolder = (path) => { if (!busy) { folder = path; selected = null; draw(); } };
+    const steps = [{ name: item.name, open: () => showFolder('') }];
+    let path = '';
+    for (const part of folder ? folder.split('/') : []) {
+      path = path ? `${path}/${part}` : part;
+      const destination = path;
+      steps.push({ name: part, open: () => showFolder(destination) });
+    }
+    if (selected) steps.push({ name: selected.name, open: () => {} });
+    const body = h('div', {});
+    if (selected) {
+      const stage = h('div', { class: 'stage zip-preview' }, fileBadge({ type: 'file', name: selected.name }));
+      const button = h('button', { class: 'btn small', disabled: true, onClick: () => download(selected) }, icon('download'), 'Download file');
+      body.append(stage, h('p', { class: 'hint' }, fmtBytes(selected.entry.uncompressedSize)),
+        button);
+      preview(selected, stage).finally(() => { button.disabled = false; });
+    } else {
+      const rows = [...nodes.values()].filter((node) => node.parent === folder)
+        .sort((a, b) => a.directory === b.directory ? a.name.localeCompare(b.name, undefined, { numeric: true }) : a.directory ? -1 : 1);
+      body.append(rows.length ? h('table', { class: 'list' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Size'), h('th', {}))),
+        h('tbody', {}, rows.map((node) => h('tr', {},
+          h('td', {}, h('div', { class: 'nm' }, fileBadge({ type: node.directory ? 'folder' : 'file', name: node.name }, true),
+            h('button', { class: 'item-name', onClick: () => {
+              if (busy) return;
+              if (node.directory) showFolder(node.path);
+              else { selected = node; draw(); }
+            } }, node.name))),
+          h('td', {}, node.directory ? '—' : fmtBytes(node.entry.uncompressedSize)),
+          h('td', { class: 'rowact' }, !node.directory ? h('button', {
+            class: 'icon-btn', 'aria-label': `Download ${node.name}`, onClick: () => download(node)
+          }, icon('download')) : null))))) :
+        h('div', { class: 'empty' }, h('h3', {}, 'This folder is empty')));
+    }
+    content.replaceChildren(navigationBar(steps), body, operation);
+  };
+  try {
+    nodes = zipTree(await loadZipArchive(item, collectionId, request, controller.signal));
+    if (!controller.signal.aborted) draw();
+  } catch (error) {
+    if (!controller.signal.aborted) { dialog.close(); throw error; }
+  }
+});
+
 /* ---------- Viewer ---------- */
 async function refreshAssetThumbnail(item, isGuest) {
   const collectionId = isGuest ? guest.collection.id : item.collectionId;
@@ -1439,7 +1710,8 @@ function assetThumbnail(item, isGuest = false, small = false) {
   return h('button', { type: 'button', class: `asset-thumb${small ? ' small' : ''}`,
     'aria-label': `Preview ${item.name}`, onClick: (event) => {
       event.stopPropagation();
-      openAssetLightbox(item, isGuest);
+      if (extOf(item.name) === 'zip') openZipExplorer(item, isGuest);
+      else openAssetLightbox(item, isGuest);
     } }, image);
 }
 
@@ -1500,7 +1772,8 @@ function showAdobeStage(stage, item, url, isGuest = false) {
   stage.replaceChildren(image);
 }
 
-const openViewer = guard(async (item) => {
+const openViewer = guard(async (item, showDetails = false) => {
+  if (extOf(item.name) === 'zip' && !showDetails) return openZipExplorer(item, false);
   const stage = h('div', { class: 'stage' }, fileBadge(item));
   const isPsd = extOf(item.name) === 'psd';
   const isAdobe = isPsd || extOf(item.name) === 'ai';
@@ -2150,6 +2423,7 @@ const downloadGuestItem = guard(async (item) => {
 });
 
 const openGuestViewer = guard(async (item) => {
+  if (extOf(item.name) === 'zip') return openZipExplorer(item, true);
   const stage = h('div', { class: 'stage' }, fileBadge(item));
   const isAdobe = ['psd', 'ai'].includes(extOf(item.name));
   const isPdf = !isAdobe && (item.mime === 'application/pdf' || extOf(item.name) === 'pdf');

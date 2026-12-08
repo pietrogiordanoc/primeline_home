@@ -22,7 +22,7 @@ function setup(extra = {}) {
   const source = readFileSync(new URL('../../primelinedam/dam.js', import.meta.url), 'utf8')
     .replace(/\nstart\(\);\s*$/, '');
   const context = { document, window: { addEventListener() {} }, localStorage: { getItem: () => null, setItem() {} }, setTimeout() {}, ...extra };
-  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, downloadFolder, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; } };`, context);
+  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, downloadFolder, zipTree, extractZipEntry, loadZipArchive, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; } };`, context);
   return { ...context.ui, body };
 }
 
@@ -117,6 +117,85 @@ test('folder download streams signed files into ZIP64 and preserves paths', asyn
   assert.deepEqual(entries, ['Artwork/', 'Artwork/Sub/', 'Artwork/Sub/ñ.txt']);
   assert.deepEqual(requests, [{ action: 'folder.download', id: 'folder' }, { action: 'asset.sign', id: 'file' }]);
   assert.equal(closed, true);
+});
+
+test('ZIP explorer builds virtual folders, filters macOS artifacts and rejects unsafe paths', () => {
+  const { zipTree } = setup();
+  const nodes = zipTree([
+    { filename: 'Labels/Sub/ñ.png', directory: false },
+    { filename: 'Labels/Empty/', directory: true },
+    { filename: '__MACOSX/._label', directory: false },
+    { filename: 'Labels/.DS_Store', directory: false },
+    { filename: 'Labels/._photo.png', directory: false }
+  ]);
+  assert.deepEqual([...nodes.keys()], ['Labels', 'Labels/Sub', 'Labels/Sub/ñ.png', 'Labels/Empty']);
+  assert.equal(nodes.get('Labels/Sub/ñ.png').parent, 'Labels/Sub');
+  assert.throws(() => zipTree([{ filename: '../bad.txt' }]), /unsupported file path/);
+  assert.throws(() => zipTree([{ filename: 'x' }, { filename: 'x/file.txt' }]), /conflicting file paths/);
+});
+
+test('ZIP extraction checks actual size, CRC and output limits', async () => {
+  const { extractZipEntry } = setup({ WritableStream });
+  const bytes = [];
+  const output = () => new WritableStream({ write(chunk) { bytes.push(...chunk); } });
+  const entry = {
+    compressedSize: 2, uncompressedSize: 3,
+    async getData(stream, options) {
+      assert.equal(options.checkCrc32, true);
+      const writer = stream.getWriter();
+      try { await writer.write(new Uint8Array([1, 2, 3])); await writer.close(); }
+      finally { writer.releaseLock(); }
+    }
+  };
+  await extractZipEntry(entry, output(), 3, new AbortController().signal);
+  assert.deepEqual(bytes, [1, 2, 3]);
+  await assert.rejects(extractZipEntry({ ...entry, uncompressedSize: 2 }, output(), 3, new AbortController().signal), /exceeds its expected size/);
+  await assert.rejects(extractZipEntry(entry, output(), 2, new AbortController().signal), /too large/);
+  await assert.rejects(extractZipEntry({ ...entry, encrypted: true }, output(), 3, new AbortController().signal), /Password-protected/);
+});
+
+test('ZIP reader falls back to bounded full download only for small archives', async () => {
+  let downloads = 0;
+  const { loadZipArchive } = setup({
+    Blob, DOMException,
+    fetch: async () => { downloads += 1; return new Response('1234'); },
+    zip: {
+      HttpRangeReader: class { async init() { throw new Error('Range unavailable'); } },
+      BlobReader: class { constructor(blob) { this.blob = blob; } readUint8Array() {} },
+      ZipReader: class {
+        async *getEntriesGenerator() { yield { filename: 'file.txt' }; }
+        async close() {}
+      }
+    }
+  });
+  const request = async () => ({ url: 'https://storage.test/signed' });
+  const signal = new AbortController().signal;
+  const entries = await loadZipArchive({ id: 'zip', size: 4 }, 'collection', request, signal);
+  assert.equal(entries[0].filename, 'file.txt');
+  await assert.rejects(loadZipArchive({ id: 'zip', size: 64 * 1024 * 1024 + 1 }, 'collection', request, signal), /too large/);
+  assert.equal(downloads, 1);
+});
+
+test('ZIP reader rejects oversized directories and more than 5000 entries', async () => {
+  let oversized = false;
+  const { loadZipArchive } = setup({
+    zip: {
+      HttpRangeReader: class { async init() {} readUint8Array() {} },
+      ZipReader: class {
+        constructor(source) { this.source = source; }
+        async *getEntriesGenerator() {
+          if (oversized) this.source.readUint8Array(0, 8 * 1024 * 1024 + 1);
+          for (let i = 0; i < 5001; i += 1) yield { filename: `${i}.txt` };
+        }
+        async close() {}
+      }
+    }
+  });
+  const request = async () => ({ url: 'https://storage.test/signed' });
+  const signal = new AbortController().signal;
+  await assert.rejects(loadZipArchive({ id: 'zip', size: 10 }, 'collection', request, signal), /too many entries/);
+  oversized = true;
+  await assert.rejects(loadZipArchive({ id: 'zip', size: 10 }, 'collection', request, signal), /directory is too large/);
 });
 
 test('automatic preview eligibility respects supported formats and size limits', () => {
