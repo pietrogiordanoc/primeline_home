@@ -291,7 +291,8 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
       const collection = await getCollection(collectionId);
       const rows = (await listAssets(collection.id)).filter((asset) => asset.status === 'ready');
       const previewPath = (asset) => asset.thumbPath ||
-        (asset.type === 'file' && /^image\/(png|jpe?g|webp|gif|svg\+xml)$/i.test(asset.mime || '') && asset.size <= INLINE_IMAGE_BYTES
+        (asset.type === 'file' && !/\.psd$/i.test(asset.name || '') &&
+          /^image\/(png|jpe?g|webp|gif|svg\+xml)$/i.test(asset.mime || '') && asset.size <= INLINE_IMAGE_BYTES
           ? asset.path
           : null);
       const urls = await signMany(rows.map(previewPath), PREVIEW_URL_SECONDS);
@@ -442,21 +443,24 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
       return { ok: true };
     },
 
-    async 'preview.commit'({ collectionId, kind, path, assetId, clear = false, automatic = false, sourcePath }) {
+    async 'preview.commit'({ collectionId, kind, path, assetId, clear = false, automatic = false, regenerate = false, sourcePath, expectedThumbPath }) {
       const collection = await getCollection(collectionId);
       if (!['cover', 'logo', 'thumb'].includes(kind)) fail('Invalid preview type.');
-      if (typeof automatic !== 'boolean' || (automatic && (kind !== 'thumb' || clear))) fail('Invalid preview type.');
+      if (typeof automatic !== 'boolean' || typeof regenerate !== 'boolean' ||
+          ((automatic || regenerate) && kind !== 'thumb') || (automatic && (clear || regenerate)) ||
+          (regenerate && expectedThumbPath !== null && typeof expectedThumbPath !== 'string')) fail('Invalid preview type.');
       let record;
-      if (automatic) {
+      if (automatic || regenerate) {
         await getAsset(collection.id, assetId);
         record = await assets.getWithMetadata(assetKey(collection.id, assetId), { type: 'json' });
         if (!record?.data || record.data.type !== 'file' || record.data.status !== 'ready' ||
-            record.data.path !== sourcePath || record.data.thumbPath) {
+            record.data.path !== sourcePath ||
+            (automatic ? Boolean(record.data.thumbPath) : (record.data.thumbPath || null) !== expectedThumbPath)) {
           return { skipped: true };
         }
-        if (!record.etag) fail('Automatic preview could not be safely saved.', 503);
+        if (!record.etag) fail('Preview could not be safely saved.', 503);
       }
-      const target = automatic ? record.data : kind === 'thumb' ? await getAsset(collection.id, assetId) : collection;
+      const target = automatic || regenerate ? record.data : kind === 'thumb' ? await getAsset(collection.id, assetId) : collection;
       const field = kind === 'cover' ? 'coverPath' : kind === 'logo' ? 'logoPath' : 'thumbPath';
       const previous = target[field];
       if (clear) {
@@ -474,7 +478,7 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
         target[field] = path;
       }
       target.updatedAt = now();
-      if (automatic) {
+      if (automatic || regenerate) {
         const result = await assets.setJSON(assetKey(collection.id, assetId), target, { onlyIfMatch: record.etag });
         if (result?.modified !== true) return { skipped: true };
       } else if (kind === 'thumb') await saveAsset(target);

@@ -574,7 +574,7 @@ function collectionImages(collection, refresh, className) {
   return h('div', { class: className }, images.length ? images.map(([field, label]) => {
     const image = guestImage(collection[field], () => refresh(field));
     image.alt = label;
-    return h('button', { type: 'button', class: 'collection-image', 'aria-label': `Enlarge ${label}`,
+    return h('button', { type: 'button', class: `collection-image ${field === 'coverUrl' ? 'cover-image' : 'artwork-image'}`, 'aria-label': `Enlarge ${label}`,
       onClick: () => {
         const enlarged = guestImage(image.src, () => refresh(field));
         enlarged.alt = `${collection.name} — ${label}`;
@@ -583,6 +583,19 @@ function collectionImages(collection, refresh, className) {
           footer: h('div', { class: 'modal-f' }, h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close')) });
       } }, image);
   }) : h('div', { class: 'ph' }, icon('image')));
+}
+
+function collectionSidebar(collection, refresh, edit) {
+  return h('aside', { class: 'panel collection-sidebar', 'aria-label': 'Collection details' },
+    collectionImages(collection, refresh, 'explorer-images'),
+    h('div', { class: 'collection-details' },
+      h('h2', {}, collection.name, edit ? h('span', { class: `badge${collection.status === 'published' ? '' : ' draft'}` },
+        collection.status === 'published' ? 'Published' : 'Draft') : null),
+      h('p', { class: 'collection-meta' }, `${collection.fileCount || 0} files · ${fmtBytes(collection.totalBytes || 0)}`),
+      collection.category ? h('p', { class: 'collection-meta' }, collection.category) : null,
+      collection.description ? h('p', { class: 'collection-description' }, collection.description) : null,
+      collection.sharedNote && !edit ? h('p', { class: 'collection-shared-note' }, collection.sharedNote) : null,
+      edit ? h('button', { class: 'btn', onClick: edit }, icon('edit'), 'Edit Collection') : null));
 }
 
 const refreshAdminImage = async (id, field) => {
@@ -919,14 +932,6 @@ function renderExplorer() {
     pickFolder.value = '';
   });
 
-  const head = h('div', { class: 'panel coll-head' },
-    collectionImages(collection, (field) => refreshAdminImage(collection.id, field), 'collection-thumbs'),
-    h('div', { class: 'info' },
-      h('h2', {}, collection.name, ' ', h('span', { class: `badge${collection.status === 'published' ? '' : ' draft'}` }, collection.status === 'published' ? 'Published' : 'Draft')),
-      h('p', {}, [collection.category, `${collection.fileCount} files`, fmtBytes(collection.totalBytes)].filter(Boolean).join(' · ')),
-      collection.description ? h('p', {}, collection.description) : null),
-    state.parentId === null ? h('button', { class: 'btn', onClick: () => openCollectionModal(collection) }, icon('edit'), 'Edit Collection') : null);
-
   const trail = breadcrumbTrail();
   const group = state.groups.find((entry) => entry.id === collection.groupId);
   const showLevel = (groupId) => { state.groupId = groupId; state.query = ''; go('collections'); };
@@ -946,16 +951,17 @@ function renderExplorer() {
       h('button', { onClick: () => pickFolder.click() }, icon('folder'), 'Upload Folder')));
   } }, icon('upload'), 'Upload Assets'));
 
-  const toolbar = h('div', { class: 'toolbar' }, navigationBar(steps),
+  const toolbar = h('div', { class: 'toolbar' },
     h('div', { class: 'search' }, icon('search'), search),
     h('div', { class: 'seg' }, modeButton('grid', 'grid', 'Grid view'), modeButton('list', 'list', 'List view')),
     h('button', { class: 'btn', onClick: newFolder }, icon('folderplus'), 'New Folder'),
     uploadOptions,
+    previewButton(),
     pickFiles, pickFolder);
 
   const body = h('div', { class: 'drop', id: 'drop' });
   const selbar = h('div', { class: 'selbar', id: 'selbar', hidden: true });
-  const panel = h('div', { class: 'panel' }, toolbar, selbar, body);
+  const panel = h('div', { class: 'panel explorer-files' }, toolbar, selbar, body);
 
   let depth = 0;
   panel.addEventListener('dragenter', (event) => { if (hasFiles(event)) { depth += 1; body.classList.add('over'); } });
@@ -971,8 +977,12 @@ function renderExplorer() {
   }));
 
   mainEl.replaceChildren(
-    h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, 'Files Explorer'), h('p', {}, 'Browse, upload and organize assets.')), previewButton()),
-    head, ...(state.parentId === null ? [artworkPackages(state.items, (item) => downloadItems([item]))].filter(Boolean) : []), panel);
+    navigationBar(steps),
+    h('div', { class: 'explorer-layout' },
+      collectionSidebar(collection, (field) => refreshAdminImage(collection.id, field), () => openCollectionModal(collection)),
+      h('div', { class: 'explorer-workspace' },
+        state.parentId === null ? artworkPackages(state.items, (item) => downloadItems([item])) : null,
+        panel)));
   renderItems();
 }
 
@@ -1002,7 +1012,7 @@ function renderItems() {
   if (state.mode === 'list') {
     const all = h('input', { type: 'checkbox', checked: rows.every((r) => state.selected.has(r.id)), 'aria-label': 'Select all' });
     all.addEventListener('change', () => { rows.forEach((r) => (all.checked ? state.selected.add(r.id) : state.selected.delete(r.id))); renderItems(); });
-    body.replaceChildren(h('table', { class: 'list' },
+    body.replaceChildren(h('table', { class: 'list admin-list' },
       h('thead', {}, h('tr', {}, h('th', { style: 'width:32px' }, all), h('th', {}, 'Name'), h('th', {}, 'Size'), h('th', {}, 'Modified'), h('th', {}))),
       h('tbody', {}, rows.map((item) => {
         const check = h('input', { type: 'checkbox', checked: state.selected.has(item.id) });
@@ -1160,10 +1170,30 @@ function openAssetLightbox(item, isGuest) {
       h('label', {}, 'Zoom ', zoom), h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close')) });
 }
 
+async function regeneratePsdThumbnail(item) {
+  const collectionId = state.collection.id;
+  const options = { regenerate: true, sourcePath: item.path, expectedThumbPath: item.thumbPath || null };
+  let preview = null;
+  if (canGeneratePreview(item.name, item.size)) {
+    const { url } = await api('asset.sign', { collectionId, id: item.id, mode: 'view' });
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('The original file could not be read.');
+    const file = new File([await response.blob()], item.name, { type: item.mime });
+    preview = await generatePreview(file);
+  }
+  const result = preview
+    ? await uploadPreview(preview, collectionId, 'thumb', item.id, crypto.randomUUID(), options)
+    : await api('preview.commit', { collectionId, kind: 'thumb', assetId: item.id, clear: true, ...options });
+  if (!result.skipped) previewAttempts.add(`${collectionId}/${item.id}/${item.path}`);
+  return { skipped: Boolean(result.skipped), generated: Boolean(preview) };
+}
+
 const openViewer = guard(async (item) => {
   const stage = h('div', { class: 'stage' }, fileBadge(item));
-  const isPdf = item.mime === 'application/pdf' || extOf(item.name) === 'pdf';
-  if (BROWSER_IMAGES.test(item.mime || '') || isPdf) {
+  const isPsd = extOf(item.name) === 'psd';
+  const isPdf = !isPsd && (item.mime === 'application/pdf' || extOf(item.name) === 'pdf');
+  const isImage = !isPsd && BROWSER_IMAGES.test(item.mime || '');
+  if (isImage || isPdf) {
     const { url } = await api('asset.sign', { collectionId: state.collection.id, id: item.id, mode: 'view' });
     stage.replaceChildren(isPdf ? h('iframe', { src: url, title: item.name }) : h('img', { src: url, alt: item.name }));
   } else if (item.thumbUrl) stage.replaceChildren(h('img', { src: item.thumbUrl, alt: item.name }));
@@ -1192,7 +1222,22 @@ const openViewer = guard(async (item) => {
           h('button', { class: 'btn small', onClick: () => downloadItems([item]) }, icon('download'), 'Download'),
           h('button', { class: 'btn small', onClick: () => { dialog.close(); renameItem(item); } }, icon('edit'), 'Rename'),
           h('button', { class: 'btn small', onClick: () => replaceInput.click() }, icon('swap'), 'Replace'),
-          BROWSER_IMAGES.test(item.mime || '') ? h('button', { class: 'btn small', onClick: guard(async () => {
+          isPsd ? h('button', {
+            class: 'btn small', title: 'Replace the current thumbnail with a new PSD preview',
+            onClick: guard(async (event) => {
+              const button = event.currentTarget;
+              button.disabled = true;
+              try {
+                const result = await regeneratePsdThumbnail(item);
+                dialog.close();
+                await reloadExplorer();
+                toast(result.skipped ? 'Thumbnail changed. Please try again.' : result.generated ? 'Thumbnail regenerated.' : 'No preview available.');
+              } finally {
+                button.disabled = false;
+              }
+            })
+          }, icon('retry'), 'Regenerate thumbnail') : null,
+          isImage ? h('button', { class: 'btn small', onClick: guard(async () => {
             const { url } = await api('asset.sign', { collectionId: state.collection.id, id: item.id, mode: 'view' });
             if (item.size > 40 * 1024 * 1024) throw new Error('This image is too large to use as a cover. Paste a smaller preview instead.');
             const original = await (await fetch(url)).blob();
@@ -1481,7 +1526,8 @@ function renderSettings() {
 }
 
 /* ---------- Access and activity ---------- */
-const guest = { session: null, collections: [], groups: [], groupId: null, collection: null, items: [], parentId: null };
+const guest = { session: null, collections: [], groups: [], groupId: null, collection: null, items: [], parentId: null,
+  search: '', mode: localStorage.getItem('dam-mode') || 'grid' };
 
 function renderAccess(isGuest = false) {
   const collections = isGuest ? guest.collections : state.collections;
@@ -1705,6 +1751,7 @@ const openGuestCollection = guard(async (collection) => {
   guest.groupId = guest.groups.some((group) => group.id === collection.groupId) ? collection.groupId : null;
   guest.items = data.items;
   guest.parentId = null;
+  guest.search = '';
   renderGuestExplorer();
 });
 
@@ -1717,33 +1764,60 @@ function renderGuestExplorer() {
     folders.unshift(folder);
     id = folder.parentId;
   }
-  const navigate = (id) => { guest.parentId = id; renderGuestExplorer(); };
+  const navigate = (id) => { guest.parentId = id; guest.search = ''; renderGuestExplorer(); };
   const group = guest.groups.find((entry) => entry.id === collection.groupId);
   const showLevel = (groupId) => { guest.groupId = groupId; showGuestCollections(); };
   const steps = [{ name: 'Collections', open: () => showLevel(null) }];
   if (group) steps.push({ name: group.name, open: () => showLevel(group.id) });
   steps.push({ name: collection.name, open: () => navigate(null) },
     ...folders.map((folder) => ({ name: folder.name, open: () => navigate(folder.id) })));
-  const rows = guest.items.filter((item) => (item.parentId || null) === guest.parentId)
-    .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'folder' ? -1 : 1));
-  mainEl.replaceChildren(...[
-    h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, collection.name),
-      h('p', {}, collection.description || ''))),
-    h('div', { class: 'panel coll-head' },
-      collectionImages(collection, (field) => refreshGuestImage(collection.id, field), 'collection-thumbs'),
-      h('div', { class: 'info' }, h('h2', {}, collection.name), collection.category ? h('p', {}, collection.category) : null)),
-    collection.sharedNote ? h('div', { class: 'panel guest-note' }, collection.sharedNote) : null,
-    guest.parentId === null ? artworkPackages(guest.items, downloadGuestItem) : null,
-    h('div', { class: 'panel' }, h('div', { class: 'toolbar' }, navigationBar(steps)),
-      h('div', { class: 'drop' }, rows.length ? h('div', { class: 'grid' }, rows.map((item) =>
+  const files = guest.items.filter((item) => item.type === 'file');
+  const details = { ...collection, fileCount: files.length, totalBytes: files.reduce((total, item) => total + (item.size || 0), 0) };
+  const search = h('input', { type: 'text', placeholder: 'Search files', value: guest.search });
+  const body = h('div', { class: 'drop' });
+  const modeButton = (mode, ic, label) => h('button', {
+    class: guest.mode === mode ? 'on' : '', 'aria-label': label,
+    onClick: () => { guest.mode = mode; localStorage.setItem('dam-mode', mode); renderGuestExplorer(); }
+  }, icon(ic));
+  const draw = () => {
+    const query = guest.search.trim().toLowerCase();
+    const rows = guest.items.filter((item) => query
+      ? item.name.toLowerCase().includes(query)
+      : (item.parentId || null) === guest.parentId)
+      .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name, undefined, { numeric: true }) : a.type === 'folder' ? -1 : 1));
+    const open = (item) => item.type === 'folder' ? navigate(item.id) : openGuestViewer(item);
+    if (!rows.length) {
+      body.replaceChildren(h('div', { class: 'empty' }, h('h3', {}, query ? 'No matching files' : 'This folder is empty')));
+    } else if (guest.mode === 'list') {
+      body.replaceChildren(h('table', { class: 'list guest-list' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Size'), h('th', {}, 'Modified'), h('th', {}))),
+        h('tbody', {}, rows.map((item) => h('tr', {},
+          h('td', {}, h('div', { class: 'nm' }, item.thumbUrl ? assetThumbnail(item, true, true) : fileBadge(item, true),
+            h('button', { class: 'item-name', onClick: () => open(item) }, item.name))),
+          h('td', {}, item.type === 'folder' ? '—' : fmtBytes(item.size)),
+          h('td', {}, fmtDate(item.updatedAt)),
+          h('td', { class: 'rowact' }, item.type === 'file'
+            ? h('button', { class: 'icon-btn', 'aria-label': `Download ${item.name}`, onClick: () => downloadGuestItem(item) }, icon('download')) : null))))));
+    } else {
+      body.replaceChildren(h('div', { class: 'grid' }, rows.map((item) =>
         h('div', { class: 'tile guest-tile' },
           h('div', { class: 'pv' }, item.thumbUrl ? assetThumbnail(item, true) :
-            h('button', { class: 'asset-thumb', 'aria-label': `Open ${item.name}`,
-              onClick: () => item.type === 'folder' ? navigate(item.id) : openGuestViewer(item) }, fileBadge(item))),
-          h('button', { class: 'nm item-name', title: item.name,
-            onClick: () => item.type === 'folder' ? navigate(item.id) : openGuestViewer(item) }, item.name),
-          h('div', { class: 'sz' }, item.type === 'folder' ? 'Folder' : fmtBytes(item.size))))) :
-        h('div', { class: 'empty' }, h('h3', {}, 'This folder is empty'))))].filter(Boolean));
+            h('button', { class: 'asset-thumb', 'aria-label': `Open ${item.name}`, onClick: () => open(item) }, fileBadge(item))),
+          h('button', { class: 'nm item-name', title: item.name, onClick: () => open(item) }, item.name),
+          h('div', { class: 'sz' }, item.type === 'folder' ? 'Folder' : fmtBytes(item.size))))));
+    }
+  };
+  search.addEventListener('input', () => { guest.search = search.value; draw(); });
+  mainEl.replaceChildren(navigationBar(steps),
+    h('div', { class: 'explorer-layout' },
+      collectionSidebar(details, (field) => refreshGuestImage(collection.id, field)),
+      h('div', { class: 'explorer-workspace' },
+        guest.parentId === null ? artworkPackages(guest.items, downloadGuestItem) : null,
+        h('div', { class: 'panel explorer-files' },
+          h('div', { class: 'toolbar' }, h('div', { class: 'search' }, icon('search'), search),
+            h('div', { class: 'seg' }, modeButton('grid', 'grid', 'Grid view'), modeButton('list', 'list', 'List view'))),
+          body))));
+  draw();
 }
 
 const downloadGuestItem = guard(async (item) => {
@@ -1754,8 +1828,9 @@ const downloadGuestItem = guard(async (item) => {
 
 const openGuestViewer = guard(async (item) => {
   const stage = h('div', { class: 'stage' }, fileBadge(item));
-  const isPdf = item.mime === 'application/pdf' || extOf(item.name) === 'pdf';
-  if (BROWSER_IMAGES.test(item.mime || '') || isPdf) {
+  const isPsd = extOf(item.name) === 'psd';
+  const isPdf = !isPsd && (item.mime === 'application/pdf' || extOf(item.name) === 'pdf');
+  if ((!isPsd && BROWSER_IMAGES.test(item.mime || '')) || isPdf) {
     const { url } = await visitorApi('asset.sign', { collectionId: guest.collection.id, id: item.id, mode: 'view' });
     stage.replaceChildren(isPdf ? h('iframe', { src: url, title: item.name }) : h('img', { src: url, alt: item.name }));
   } else if (item.thumbUrl) stage.replaceChildren(h('img', { src: item.thumbUrl, alt: item.name }));

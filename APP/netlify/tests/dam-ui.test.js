@@ -21,8 +21,8 @@ function setup() {
   };
   const source = readFileSync(new URL('../../primelinedam/dam.js', import.meta.url), 'utf8')
     .replace(/\nstart\(\);\s*$/, '');
-  const context = { document, window: { addEventListener() {} }, localStorage: { getItem: () => null }, setTimeout() {} };
-  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, navigationBar, collectionCard, groupCard, canGeneratePreview, isIllustratorWarning, scheduleAutomaticPreview, previewJobs, setBusy: () => { running = 1; } };`, context);
+  const context = { document, window: { addEventListener() {} }, localStorage: { getItem: () => null, setItem() {} }, setTimeout() {} };
+  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, canGeneratePreview, isIllustratorWarning, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; } };`, context);
   return { ...context.ui, body };
 }
 
@@ -38,6 +38,42 @@ test('both collection images open the corresponding lightbox and single-image co
   assert.equal(modal.attributes['aria-label'], 'Logo / Artwork Preview');
   assert.equal(modal.children[1].children[0].attributes.src, 'artwork.webp');
   assert.equal(collectionImages({ name: 'Artwork', logoUrl: 'artwork.webp' }, async () => null, 'collection-thumbs').children.length, 1);
+});
+
+test('collection sidebar preserves full details and limits editing to administrators', () => {
+  const { collectionSidebar } = setup();
+  const collection = { name: 'Artwork', description: 'First line\nSecond line', fileCount: 2, totalBytes: 120, status: 'published' };
+  const text = (node) => [node.textContent || '', ...(node.children || []).map(text)].join(' ');
+  const admin = collectionSidebar(collection, () => {}, () => {});
+  const visitor = collectionSidebar(collection, () => {});
+  assert.match(text(admin), /First line\nSecond line/);
+  assert.match(text(visitor), /2 files · 120 B/);
+  assert.match(text(admin), /Edit Collection/);
+  assert.doesNotMatch(text(visitor), /Edit Collection/);
+});
+
+test('visitor explorer keeps collection details in folders and supports searching and list view', () => {
+  const { guest, renderGuestExplorer, setMain } = setup();
+  const main = { children: [], replaceChildren(...children) { this.children = children; } };
+  setMain(main);
+  guest.collection = { id: 'c', name: 'Artwork', description: 'Full description' };
+  guest.items = [
+    { id: 'folder', type: 'folder', name: 'Folder', parentId: null },
+    { id: 'file', type: 'file', name: 'Artwork.psd', parentId: 'folder', size: 120 }
+  ];
+  const nodes = (node) => node ? [node, ...(node.children || []).flatMap(nodes)] : [];
+  const text = (node) => nodes(node).map((child) => child.textContent || '').join(' ');
+  renderGuestExplorer();
+  nodes(main).find((node) => node.tag === 'button' && text(node).includes('Folder') && node.className?.includes('item-name')).listeners.click();
+  assert.match(text(main), /Full description/);
+  assert.match(text(main), /1 files · 120 B/);
+  nodes(main).find((node) => node.attributes?.['aria-label'] === 'List view').listeners.click();
+  assert.ok(nodes(main).some((node) => node.tag === 'table'));
+  const search = nodes(main).find((node) => node.attributes?.placeholder === 'Search files');
+  search.value = 'missing';
+  search.listeners.input();
+  assert.match(text(main), /No matching files/);
+  assert.doesNotMatch(text(main), /Artwork\.psd/);
 });
 
 test('automatic preview eligibility respects supported formats and size limits', () => {
@@ -69,7 +105,7 @@ test('existing compatible assets are queued once and custom thumbnails are prese
   assert.equal(previewJobs[1].asset.path, 'new-path');
 });
 
-test('PSD worker skips layer images and falls back to the embedded thumbnail', async () => {
+async function runPsdWorker(readPsd) {
   const options = [];
   let result;
   const context = {
@@ -78,13 +114,17 @@ test('PSD worker skips layer images and falls back to the embedded thumbnail', a
       initializeCanvas() {},
       readPsd(_data, settings) {
         options.push(settings);
-        if (!settings.skipCompositeImageData) throw new Error('No composite');
-        return { imageResources: { thumbnail: { width: 400, height: 200 } } };
+        return readPsd(settings);
       }
     },
     OffscreenCanvas: class {
       constructor(width, height) { this.width = width; this.height = height; }
-      getContext() { return { drawImage() {} }; }
+      getContext() {
+        return {
+          drawImage: (source) => { this.pixels = source.pixels; },
+          getImageData: () => ({ data: this.pixels })
+        };
+      }
       async convertToBlob() { return { type: 'image/webp' }; }
     },
     self: { postMessage(message) { result = message; } }
@@ -92,10 +132,28 @@ test('PSD worker skips layer images and falls back to the embedded thumbnail', a
   const source = readFileSync(new URL('../../primelinedam/psd-preview-worker.js', import.meta.url), 'utf8');
   runInNewContext(source, context);
   await context.self.onmessage({ data: new ArrayBuffer(26) });
+  return { options, result };
+}
+
+test('PSD worker skips layers and falls back to the embedded thumbnail after a composite error', async () => {
+  const { options, result } = await runPsdWorker((settings) => {
+    if (!settings.skipCompositeImageData) throw new Error('No composite');
+    return { imageResources: { thumbnail: { width: 1, height: 1, pixels: [20, 40, 60, 255] } } };
+  });
   assert.equal(options.length, 2);
   assert.ok(options.every((entry) => entry.skipLayerImageData && entry.skipLinkedFilesData && entry.totalMemoryLimit === 128 * 1024 * 1024));
   assert.equal(options[1].skipCompositeImageData, true);
   assert.equal(result.preview.type, 'image/webp');
+});
+
+test('PSD worker rejects white and transparent previews, falling back without discarding white artwork on transparency', async () => {
+  const image = (pixels) => ({ width: pixels.length / 4, height: 1, pixels });
+  const white = image([255, 255, 255, 255]);
+  const transparent = image([0, 0, 0, 0]);
+  const artwork = image([255, 255, 255, 255, 0, 0, 0, 0]);
+  assert.equal((await runPsdWorker(() => ({ canvas: white, imageResources: { thumbnail: artwork } }))).result.preview.type, 'image/webp');
+  assert.equal((await runPsdWorker(() => ({ canvas: transparent, imageResources: { thumbnail: white } }))).result.preview, null);
+  assert.equal((await runPsdWorker(() => ({ canvas: artwork }))).result.preview.type, 'image/webp');
 });
 
 test('collection and group cards omit descriptions while retaining names and counts', () => {

@@ -248,6 +248,46 @@ test('automatic preview is committed for the unchanged file without an existing 
   assert.equal(storage.objects.has(ticket.path), true);
 });
 
+test('PSD thumbnail regeneration replaces or clears only the expected thumbnail on the unchanged original', async () => {
+  const { dam, storage, stores } = setup();
+  const { collection } = await dam('collection.save', { name: 'Artwork' });
+  const ticket = await dam('upload.init', { collectionId: collection.id, name: 'art.psd', size: 5, mime: 'image/png' });
+  storage.objects.set(ticket.path, 5);
+  const { asset } = await dam('upload.complete', { collectionId: collection.id, assetId: ticket.assetId });
+  const old = await dam('preview.init', { collectionId: collection.id, kind: 'thumb' });
+  storage.objects.set(old.path, 10);
+  await dam('preview.commit', { collectionId: collection.id, kind: 'thumb', assetId: asset.id, path: old.path });
+  const next = await dam('preview.init', { collectionId: collection.id, kind: 'thumb' });
+  storage.objects.set(next.path, 10);
+  const base = { collectionId: collection.id, kind: 'thumb', assetId: asset.id, regenerate: true };
+  assert.equal((await dam('preview.commit', { ...base, path: next.path, sourcePath: 'old-file', expectedThumbPath: old.path })).skipped, true);
+  await dam('preview.commit', { ...base, path: next.path, sourcePath: asset.path, expectedThumbPath: old.path });
+  assert.equal((await stores.assets.get(`${collection.id}/${asset.id}`)).thumbPath, next.path);
+  assert.equal(storage.objects.has(old.path), false);
+  assert.equal((await dam('preview.commit', { ...base, clear: true, sourcePath: asset.path, expectedThumbPath: old.path })).skipped, true);
+  await dam('preview.commit', { ...base, clear: true, sourcePath: asset.path, expectedThumbPath: next.path });
+  assert.equal((await stores.assets.get(`${collection.id}/${asset.id}`)).thumbPath, undefined);
+  assert.equal((await dam('asset.list', { collectionId: collection.id })).items[0].thumbUrl, null);
+  assert.equal(storage.objects.has(ticket.path), true);
+});
+
+test('PSD thumbnail regeneration does not overwrite a concurrent manual thumbnail', async () => {
+  const { dam, storage, stores } = setup();
+  const { collection } = await dam('collection.save', { name: 'Artwork' });
+  const ticket = await dam('upload.init', { collectionId: collection.id, name: 'art.psd', size: 5 });
+  storage.objects.set(ticket.path, 5);
+  const { asset } = await dam('upload.complete', { collectionId: collection.id, assetId: ticket.assetId });
+  const setJSON = stores.assets.setJSON;
+  stores.assets.setJSON = async (id, value, options = {}) => {
+    if (options.onlyIfMatch) await setJSON(id, { ...await stores.assets.get(id), thumbPath: 'manual-preview' });
+    return setJSON(id, value, options);
+  };
+  const result = await dam('preview.commit', { collectionId: collection.id, kind: 'thumb', assetId: asset.id,
+    regenerate: true, sourcePath: asset.path, expectedThumbPath: null, clear: true });
+  assert.equal(result.skipped, true);
+  assert.equal((await stores.assets.get(`${collection.id}/${asset.id}`)).thumbPath, 'manual-preview');
+});
+
 test('a preview remains tracked if cleanup fails', async () => {
   const { dam, storage } = setup();
   const { collection } = await dam('collection.save', { name: 'Artwork' });
