@@ -175,17 +175,18 @@ test('administrator collection visits and download requests are logged; preview 
   const redeemed = await s.call('preview.redeem', { token: body(created).token });
   const preview = cookie(redeemed, '__Host-pl-dam-visitor');
   assert.equal((await admin(request('asset.list', { collectionId: A }, preview))).statusCode, 403);
+  assert.equal((await admin(request('layout.reorder', { entries: [] }, preview))).statusCode, 403);
 });
 
 test('visitor API filters unpublished and unauthorized collections and never exposes private fields', async () => {
   const s = setup();
-  const stores = { collections: new Store(), groups: new Store(), assets: new Store() };
+  const stores = { collections: new Store(), groups: new Store(), assets: new Store(), settings: new Store() };
   const signed = [];
   const storage = { createSignedUrl: async (path) => { signed.push(path); return { data: { signedUrl: `https://storage.test/${path}` } }; } };
   const visibleGroup = '66666666-6666-4666-8666-666666666666';
   const hiddenGroup = '77777777-7777-4777-8777-777777777777';
   const emptyGroup = '88888888-8888-4888-8888-888888888888';
-  await stores.groups.setJSON(visibleGroup, { id: visibleGroup, name: 'Visible', description: '', image: null, privateField: 'secret' });
+  await stores.groups.setJSON(visibleGroup, { id: visibleGroup, name: 'Visible', description: '', image: null, backgroundColor: '#a1b2c3', privateField: 'secret' });
   await stores.groups.setJSON(hiddenGroup, { id: hiddenGroup, name: 'Hidden', description: '', image: null });
   await stores.groups.setJSON(emptyGroup, { id: emptyGroup, name: 'Empty', description: '', image: null });
   await stores.collections.setJSON(A, { id: A, groupId: visibleGroup, name: 'Allowed', description: 'Full description', status: 'published', internalNote: 'secret', sharedNote: 'shared', logoPath: `dam/${A}/previews/logo.webp` });
@@ -200,6 +201,8 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   await stores.assets.setJSON(`${A}/folder`, { collectionId: A, type: 'folder', status: 'ready', size: 100 });
   await stores.assets.setJSON(`${A}/pending`, { collectionId: A, type: 'file', status: 'pending', size: 200 });
   await stores.assets.setJSON(`${A}/foreign`, { collectionId: B, type: 'file', status: 'ready', size: 300 });
+  await stores.settings.setJSON('root-order', [{ type: 'group', id: hiddenGroup }, { type: 'group', id: visibleGroup },
+    { type: 'collection', id: B }]);
   const assetLists = [];
   const listAssets = stores.assets.list.bind(stores.assets);
   stores.assets.list = async (options) => { assetLists.push(options.prefix); return listAssets(options); };
@@ -207,6 +210,7 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   const session = await s.login('reader@example.com');
   const handle = createVisitorHandler({ access: s.access, stores, storage });
   const call = (action, input = {}) => handle(request(action, input, session));
+  assert.equal((await call('layout.reorder', { entries: [] })).statusCode, 404);
   const list = body(await call('collections.list'));
   assert.deepEqual(list.collections.map((c) => c.id), [A]);
   assert.equal(list.collections[0].groupId, visibleGroup);
@@ -215,7 +219,9 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   assert.equal(list.collections[0].totalBytes, 33);
   assert.deepEqual(assetLists, [`${A}/`]);
   assert.deepEqual(list.groups.map((group) => group.id), [visibleGroup]);
+  assert.deepEqual(list.rootOrder, [{ type: 'group', id: visibleGroup }]);
   assert.equal(list.groups[0].privateField, undefined);
+  assert.equal(list.groups[0].backgroundColor, '#a1b2c3');
   assert.equal(list.collections[0].internalNote, undefined);
   assert.equal((await call('asset.list', { collectionId: B })).statusCode, 404);
   assert.equal((await call('asset.list', { collectionId: draft })).statusCode, 404);

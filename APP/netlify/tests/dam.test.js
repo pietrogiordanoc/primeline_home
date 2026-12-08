@@ -40,9 +40,13 @@ test('groups organize collections in Blobs without changing their files or metad
   const { dam, stores, storage } = setup();
   const image = `data:image/webp;base64,${Buffer.from('RIFF0000WEBP').toString('base64')}`;
   const { group } = await dam('group.save', { name: 'Poma Rosa', description: 'Brand', image });
+  assert.equal(group.backgroundColor, '#ffffff');
+  await dam('group.save', { id: group.id, backgroundColor: '#A1B2C3' });
   const other = (await dam('group.save', { name: 'Other' })).group;
   const updated = (await dam('group.save', { id: group.id, name: 'Poma Rosa updated' })).group;
   assert.equal(updated.image, image);
+  assert.equal(updated.backgroundColor, '#a1b2c3');
+  await assert.rejects(dam('group.save', { id: group.id, backgroundColor: 'red' }), /Invalid background color/);
   const { collection } = await dam('collection.save', { name: 'Artwork', status: 'published', sharedNote: 'shared', groupId: group.id });
   const ticket = await dam('upload.init', { collectionId: collection.id, name: 'art.ai', size: 5 });
   storage.objects.set(ticket.path, 5);
@@ -53,7 +57,7 @@ test('groups organize collections in Blobs without changing their files or metad
   assert.equal(data.groups[1].image, image);
   await dam('collection.save', { id: collection.id, groupId: null });
   assert.equal((await stores.collections.get(collection.id)).groupId, null);
-  await dam('collection.save', { id: collection.id, groupId: group.id });
+  await dam('collection.move', { id: collection.id, groupId: group.id });
   await dam('group.delete', { id: group.id });
   data = await dam('bootstrap');
   assert.equal(data.collections[0].groupId, null);
@@ -65,6 +69,46 @@ test('groups organize collections in Blobs without changing their files or metad
   await assert.rejects(dam('group.save', { name: 'Bad', image: 'data:image/svg+xml;base64,AAAA' }), /Invalid group image/);
   await assert.rejects(dam('group.save', { name: 'Bad', image: `data:image/webp;base64,${Buffer.alloc(256 * 1024 + 1).toString('base64')}` }), /Invalid group image/);
   await assert.rejects(dam('group.reorder', { ids: [other.id, other.id] }), /Invalid order/);
+});
+
+test('mixed root order is stored in Blobs and moves preserve collection metadata and assets', async () => {
+  const { dam, stores, storage } = setup();
+  const { group } = await dam('group.save', { name: 'Group' });
+  const { collection } = await dam('collection.save', { name: 'Artwork', status: 'published', sharedNote: 'Keep me' });
+  const ticket = await dam('upload.init', { collectionId: collection.id, name: 'art.psd', size: 5 });
+  storage.objects.set(ticket.path, 5);
+  await dam('upload.complete', { collectionId: collection.id, assetId: ticket.assetId });
+  const entries = [{ type: 'collection', id: collection.id }, { type: 'group', id: group.id }];
+  await dam('layout.reorder', { entries });
+  assert.deepEqual((await dam('bootstrap')).rootOrder, entries);
+  await assert.rejects(dam('layout.reorder', { entries: [entries[0], entries[0]] }), /Invalid order/);
+  await assert.rejects(dam('layout.reorder', { entries: [entries[0]] }), /layout changed/i);
+  const original = await stores.collections.get(collection.id);
+  await stores.collections.setJSON(collection.id, { ...original, sharedNote: '  Keep me  ' });
+  await dam('collection.move', { id: collection.id, groupId: group.id });
+  await assert.rejects(dam('layout.reorder', { entries }), /layout changed/i);
+  await dam('collection.move', { id: collection.id, groupId: null });
+  const saved = await stores.collections.get(collection.id);
+  assert.equal(saved.sharedNote, '  Keep me  ');
+  assert.equal(saved.status, 'published');
+  assert.equal(storage.objects.get(ticket.path), 5);
+  assert.equal((await dam('asset.list', { collectionId: collection.id })).items[0].path, ticket.path);
+  await assert.rejects(dam('collection.reorder', { ids: [collection.id, collection.id] }), /Invalid order/);
+});
+
+test('moving a Collection rejects concurrent edits rather than overwriting them', async () => {
+  const { dam, stores } = setup();
+  const { group } = await dam('group.save', { name: 'Group' });
+  const { collection } = await dam('collection.save', { name: 'Artwork' });
+  const setJSON = stores.collections.setJSON;
+  stores.collections.setJSON = async (id, value, options = {}) => {
+    if (options.onlyIfMatch) await setJSON(id, { ...await stores.collections.get(id), sharedNote: 'Concurrent edit' });
+    return setJSON(id, value, options);
+  };
+  await assert.rejects(dam('collection.move', { id: collection.id, groupId: group.id }), /changed/i);
+  const saved = await stores.collections.get(collection.id);
+  assert.equal(saved.sharedNote, 'Concurrent edit');
+  assert.equal(saved.groupId, undefined);
 });
 
 test('uploads are only recorded after the object is verified in storage', async () => {

@@ -45,7 +45,7 @@ export const createVisitorHandler = ({ access, stores, storage }) => async (even
       const groupIds = new Set(visible.map((collection) => collection.groupId).filter(Boolean));
       const groupRows = await Promise.all([...groupIds].map((id) => stores.groups.get(id, { type: 'json' })));
       const groups = groupRows.filter(Boolean).sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-        .map(({ id, name, description, image }) => ({ id, name, description, image }));
+        .map(({ id, name, description, image, backgroundColor }) => ({ id, name, description, image, backgroundColor }));
       const collections = await mapLimit(visible, 4, async (collection) => {
         const { blobs: assetBlobs } = await stores.assets.list({ prefix: `${collection.id}/` });
         const assets = await mapLimit(assetBlobs, 25, ({ key }) => stores.assets.get(key, { type: 'json' }));
@@ -54,7 +54,16 @@ export const createVisitorHandler = ({ access, stores, storage }) => async (even
         return { ...await collectionView(collection), fileCount: files.length,
           totalBytes: files.reduce((total, asset) => total + (asset.size || 0), 0) };
       });
-      return jsonResponse({ collections, groups });
+      const savedOrder = await stores.settings.get('root-order', { type: 'json' });
+      const visibleGroupIds = new Set(groups.map((group) => group.id));
+      const allowed = new Set([
+        ...groups.map((group) => `group:${group.id}`),
+        ...visible.filter((collection) => !visibleGroupIds.has(collection.groupId)).map((collection) => `collection:${collection.id}`)
+      ]);
+      const rootOrder = Array.isArray(savedOrder)
+        ? savedOrder.filter((entry) => entry && allowed.has(`${entry.type}:${entry.id}`))
+          .map(({ type, id }) => ({ type, id })) : [];
+      return jsonResponse({ collections, groups, rootOrder });
     }
 
     if (payload.action === 'asset.list') {

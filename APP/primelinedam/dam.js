@@ -258,8 +258,9 @@ async function generatePsdPreview(file) {
   const view = new DataView(header);
   const width = view.getUint32(18);
   const height = view.getUint32(14);
-  if (String.fromCharCode(...bytes.slice(0, 4)) !== '8BPS' || view.getUint16(4) !== 1 || view.getUint16(24) === 4 ||
-      !width || !height || width > 8192 || height > 8192 || width * height > 16 * 1000 * 1000) return null;
+  if (String.fromCharCode(...bytes.slice(0, 4)) !== '8BPS' || view.getUint16(4) !== 1 ||
+      !width || !height || width > 30000 || height > 30000) return null;
+  const skipComposite = width > 8192 || height > 8192 || width * height > 16 * 1000 * 1000;
   const data = await file.arrayBuffer();
   return new Promise((resolve, reject) => {
     const worker = new Worker('/primelinedam/psd-preview-worker.js');
@@ -275,7 +276,7 @@ async function generatePsdPreview(file) {
       worker.terminate();
       reject(new Error(error.message || 'PSD preview is unavailable.'));
     };
-    worker.postMessage(data, [data]);
+    worker.postMessage({ data, skipComposite }, [data]);
   });
 }
 
@@ -325,6 +326,7 @@ const state = {
   view: 'collections',
   collections: [],
   groups: [],
+  rootOrder: [],
   groupId: null,
   settings: { planCapacityGb: 100, categories: [] },
   usage: { files: 0, bytes: 0 },
@@ -461,6 +463,7 @@ const refreshCollections = async () => {
   const data = await api('bootstrap');
   state.collections = data.collections;
   state.groups = data.groups;
+  state.rootOrder = data.rootOrder || [];
   if (state.groupId && !state.groups.some((group) => group.id === state.groupId)) state.groupId = null;
   state.settings = data.settings;
   state.usage = data.usage;
@@ -630,6 +633,15 @@ const refreshAdminImage = async (id, field) => {
   return state.collections.find((collection) => collection.id === id)?.[field];
 };
 
+function orderedRootEntries(groups, collections, order) {
+  const entries = [
+    ...groups.map((item) => ({ type: 'group', id: item.id, item })),
+    ...collections.map((item) => ({ type: 'collection', id: item.id, item }))
+  ];
+  const positions = new Map(order.map((entry, index) => [`${entry.type}:${entry.id}`, index]));
+  return entries.sort((a, b) => (positions.get(`${a.type}:${a.id}`) ?? Infinity) - (positions.get(`${b.type}:${b.id}`) ?? Infinity));
+}
+
 function renderCollections(title = 'Prime Line DAM', subtitle = 'Digital Asset Management') {
   const group = state.groups.find((entry) => entry.id === state.groupId);
   const root = () => { state.groupId = null; state.query = ''; renderCollections(); };
@@ -647,8 +659,9 @@ function renderCollections(title = 'Prime Line DAM', subtitle = 'Digital Asset M
         h('p', {}, query ? 'Try a different search.' : 'Create a Collection to start uploading assets.')));
       return;
     }
-    grid.replaceChildren(...groups.map((entry) => groupCard(entry, !query)),
-      ...rows.map((collection) => collectionCard(collection, !query)));
+    if (group) grid.replaceChildren(...rows.map((collection) => collectionCard(collection, !query)));
+    else grid.replaceChildren(...orderedRootEntries(groups, rows, state.rootOrder).map((entry) =>
+      entry.type === 'group' ? groupCard(entry.item, !query) : collectionCard(entry.item, !query)));
   };
   search.addEventListener('input', () => { state.query = search.value; draw(); });
   mainEl.replaceChildren(
@@ -661,6 +674,8 @@ function renderCollections(title = 'Prime Line DAM', subtitle = 'Digital Asset M
     h('div', { class: 'actions bar-actions' },
       !group ? h('button', { class: 'btn', onClick: () => openGroupModal() }, icon('plus'), 'New Group') : null,
       h('button', { class: 'btn primary', onClick: () => openCollectionModal() }, icon('plus'), 'New Collection')),
+    ...(!group ? [h('p', { class: 'drag-hint', hidden: true }, 'Drop on a Group to move a Collection; use card edges to reorder.')] : []),
+    ...(group ? [collectionDropTargets(group.id)] : []),
     grid);
   draw();
 }
@@ -686,8 +701,15 @@ function groupCard(group, canReorder) {
   return card;
 }
 
+function parseHexColor(value) {
+  const hex = value.trim().replace(/^#/, '');
+  if (/^[0-9a-f]{3}$/i.test(hex)) return `#${[...hex].map((digit) => digit + digit).join('').toLowerCase()}`;
+  return /^[0-9a-f]{6}$/i.test(hex) ? `#${hex.toLowerCase()}` : null;
+}
+
 function groupCover(group) {
-  return h('div', { class: 'card-cover group-cover' },
+  const color = parseHexColor(group.backgroundColor || '') || '#ffffff';
+  return h('div', { class: 'card-cover group-cover', style: `background:${color}` },
     group.image ? h('img', { src: group.image, alt: '', loading: 'lazy' }) : h('div', { class: 'ph' }, icon('image')));
 }
 
@@ -695,18 +717,59 @@ function openGroupModal(group = null) {
   const createId = group ? undefined : crypto.randomUUID();
   const name = h('input', { type: 'text', maxlength: '120', value: group?.name || '', placeholder: 'e.g. Poma Rosa' });
   const description = h('textarea', { maxlength: '2000', placeholder: 'Optional' }, group?.description || '');
-  const image = createPasteZone({ label: 'Group Image', maxDimension: 800, existingUrl: group?.image });
+  const originalColor = parseHexColor(group?.backgroundColor || '') || '#ffffff';
+  let backgroundColor = originalColor;
+  let imageUrl = group?.image || null;
+  const preview = h('div', { class: 'group-preview', 'aria-label': 'Group card preview' });
+  const drawPreview = () => preview.replaceChildren(groupCover({ image: imageUrl, backgroundColor }));
+  const image = createPasteZone({ label: 'Group Image', maxDimension: 800, existingUrl: imageUrl,
+    onChange: (url) => { imageUrl = url; drawPreview(); } });
+  const picker = h('input', { type: 'color', value: backgroundColor, 'aria-label': 'Background color picker' });
+  const hex = h('input', { type: 'text', value: backgroundColor, maxlength: '7', 'aria-label': 'Background color HEX', spellcheck: 'false' });
+  const error = h('span', { class: 'color-error', hidden: true }, 'Enter a valid HEX color.');
+  const applyColor = (value) => {
+    const color = parseHexColor(value);
+    error.hidden = Boolean(color);
+    hex.setAttribute('aria-invalid', color ? 'false' : 'true');
+    if (!color) return false;
+    backgroundColor = color;
+    picker.value = color;
+    drawPreview();
+    return true;
+  };
+  picker.addEventListener('input', () => { hex.value = picker.value; applyColor(hex.value); });
+  hex.addEventListener('input', () => applyColor(hex.value));
+  const reset = h('button', { class: 'btn small', type: 'button', onClick: () => { hex.value = originalColor; applyColor(hex.value); } }, 'Reset color');
+  const eyedropper = typeof window.EyeDropper === 'function' ? h('button', {
+    class: 'btn small', type: 'button', onClick: guard(async () => {
+      try {
+        const result = await new window.EyeDropper().open();
+        hex.value = result.sRGBHex;
+        applyColor(hex.value);
+      } catch (error) {
+        if (error.name !== 'AbortError') throw error;
+      }
+    })
+  }, 'Eyedropper') : null;
+  drawPreview();
   const save = h('button', { class: 'btn primary' }, group ? 'Save changes' : 'Create Group');
   const dialog = openModal({
     title: group ? 'Edit Group' : 'New Group',
+    onClose: () => image.dispose(),
     body: h('div', { class: 'modal-b' },
       h('label', { class: 'field' }, h('span', {}, 'Name'), name),
-      h('label', { class: 'field' }, h('span', {}, 'Description'), description), image.el),
+      h('label', { class: 'field' }, h('span', {}, 'Description'), description), image.el,
+      h('div', { class: 'field' }, h('span', {}, 'Background Color'),
+        h('div', { class: 'color-controls' }, picker, hex, eyedropper, reset), error,
+        eyedropper ? h('span', { class: 'hint' }, 'Use the eyedropper to select a color from the image preview.') : null),
+      preview),
     footer: h('div', { class: 'modal-f' }, h('button', { class: 'btn', onClick: () => dialog.close() }, 'Cancel'), save)
   });
+  activeZone = image;
   name.focus();
   save.addEventListener('click', guard(async () => {
     if (!name.value.trim()) { toast('Name is required.', true); name.focus(); return; }
+    if (!applyColor(hex.value)) { hex.focus(); return; }
     save.disabled = true;
     try {
       let imageData;
@@ -719,7 +782,7 @@ function openGroupModal(group = null) {
           reader.readAsDataURL(image.blob);
         });
       } else if (image.cleared) imageData = null;
-      await api('group.save', { id: group?.id, createId, name: name.value, description: description.value, image: imageData });
+      await api('group.save', { id: group?.id, createId, name: name.value, description: description.value, image: imageData, backgroundColor });
       await refreshCollections();
       dialog.close();
       go(state.view);
@@ -754,6 +817,7 @@ function collectionCard(collection, canReorder) {
     const item = (ic, label, fn, danger) => h('button', { class: danger ? 'danger' : '', onClick: (e) => { e.stopPropagation(); closeMenus(); fn(); } }, icon(ic), label);
     menu.append(h('div', { class: 'menu' },
       item('edit', 'Edit', () => openCollectionModal(collection)),
+      item('move', 'Move to Group', () => openMoveToGroup(collection)),
       item(collection.status === 'published' ? 'eyeoff' : 'eye', collection.status === 'published' ? 'Hide (Draft)' : 'Publish', guard(async () => {
         await api('collection.save', { id: collection.id, status: collection.status === 'published' ? 'draft' : 'published' });
         await refreshCollections();
@@ -780,20 +844,112 @@ document.addEventListener('click', closeMenus);
 
 let dragId = null;
 let dragType = null;
+function clearDragHighlights() {
+  document.querySelectorAll('.drop-group, .reorder-before, .reorder-after').forEach((el) =>
+    el.classList.remove('drop-group', 'reorder-before', 'reorder-after'));
+}
+
+async function moveCollection(collectionId, groupId) {
+  const collection = state.collections.find((entry) => entry.id === collectionId);
+  if (!collection || (collection.groupId || null) === groupId) return;
+  await api('collection.move', { id: collectionId, groupId });
+  await refreshCollections();
+  renderCollections();
+  toast('Collection moved.');
+}
+
+function openMoveToGroup(collection) {
+  const select = h('select', {}, h('option', { value: '' }, 'Main level'),
+    state.groups.map((group) => h('option', { value: group.id }, group.name)));
+  select.value = collection.groupId || '';
+  const move = h('button', { class: 'btn primary' }, 'Move');
+  const dialog = openModal({ title: 'Move to Group',
+    body: h('div', { class: 'modal-b' }, h('label', { class: 'field' }, h('span', {}, 'Destination'), select)),
+    footer: h('div', { class: 'modal-f' }, h('button', { class: 'btn', onClick: () => dialog.close() }, 'Cancel'), move) });
+  move.addEventListener('click', guard(async () => {
+    move.disabled = true;
+    try { await moveCollection(collection.id, select.value || null); dialog.close(); }
+    finally { move.disabled = false; }
+  }));
+}
+
+function collectionDropTargets(currentGroupId) {
+  const targets = [{ id: null, name: 'Main level' }, ...state.groups.filter((group) => group.id !== currentGroupId)];
+  return h('div', { class: 'collection-drop-targets', hidden: true },
+    h('span', {}, 'Move Collection to:'),
+    targets.map((target) => h('div', {
+      class: 'collection-drop-target',
+      onDragover: (event) => {
+        if (dragType !== 'collection' || !dragId) return;
+        event.preventDefault();
+        event.currentTarget.classList.add('drop-group');
+      },
+      onDragleave: (event) => event.currentTarget.classList.remove('drop-group'),
+      onDrop: guard(async (event) => {
+        event.preventDefault();
+        event.currentTarget.classList.remove('drop-group');
+        if (dragType === 'collection' && dragId) await moveCollection(dragId, target.id);
+      })
+    }, target.name)));
+}
+
 function wireReorder(card, type = 'collection') {
-  card.addEventListener('dragstart', (event) => { dragId = card.dataset.id; dragType = type; card.classList.add('dragging'); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', dragId); });
-  card.addEventListener('dragend', () => { dragId = null; dragType = null; card.classList.remove('dragging'); document.querySelectorAll('.card.over').forEach((el) => el.classList.remove('over')); });
-  card.addEventListener('dragover', (event) => { if (dragType === type && dragId && dragId !== card.dataset.id) { event.preventDefault(); card.classList.add('over'); } });
-  card.addEventListener('dragleave', () => card.classList.remove('over'));
+  card.addEventListener('dragstart', (event) => {
+    dragId = card.dataset.id; dragType = type; card.classList.add('dragging');
+    const targets = document.querySelector('.collection-drop-targets');
+    if (targets && type === 'collection') targets.hidden = false;
+    const hint = document.querySelector('.drag-hint');
+    if (hint) hint.hidden = false;
+    event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', dragId);
+  });
+  card.addEventListener('dragend', () => {
+    dragId = null; dragType = null; card.classList.remove('dragging'); clearDragHighlights();
+    const targets = document.querySelector('.collection-drop-targets');
+    if (targets) targets.hidden = true;
+    const hint = document.querySelector('.drag-hint');
+    if (hint) hint.hidden = true;
+  });
+  const dropKind = (event) => {
+    const rect = card.getBoundingClientRect();
+    const position = (event.clientX - rect.left) / rect.width;
+    if (type === 'group' && dragType === 'collection' && position >= 0.25 && position <= 0.75) return 'group';
+    return position < 0.5 ? 'before' : 'after';
+  };
+  card.addEventListener('dragover', (event) => {
+    if (!dragId || (dragId === card.dataset.id && dragType === type)) return;
+    event.preventDefault();
+    clearDragHighlights();
+    card.classList.add(dropKind(event) === 'group' ? 'drop-group' : `reorder-${dropKind(event)}`);
+  });
+  card.addEventListener('dragleave', () => card.classList.remove('drop-group', 'reorder-before', 'reorder-after'));
   card.addEventListener('drop', guard(async (event) => {
     event.preventDefault();
-    card.classList.remove('over');
-    if (!dragId || dragType !== type || dragId === card.dataset.id) return;
-    const entries = type === 'group' ? state.groups : state.collections;
-    const ids = entries.map((entry) => entry.id).filter((id) => id !== dragId);
-    ids.splice(ids.indexOf(card.dataset.id), 0, dragId);
-    await api(`${type}.reorder`, { ids });
-    entries.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+    clearDragHighlights();
+    if (!dragId || (dragId === card.dataset.id && dragType === type)) return;
+    const kind = dropKind(event);
+    if (kind === 'group') { await moveCollection(dragId, card.dataset.id); return; }
+    if (state.groupId) {
+      if (dragType !== 'collection' || type !== 'collection') return;
+      const ids = state.collections.filter((entry) => entry.groupId === state.groupId).map((entry) => entry.id);
+      const source = ids.indexOf(dragId);
+      if (source < 0 || !ids.includes(card.dataset.id)) return;
+      ids.splice(source, 1);
+      ids.splice(ids.indexOf(card.dataset.id) + (kind === 'after' ? 1 : 0), 0, dragId);
+      await api('collection.reorder', { ids });
+    } else {
+      const groups = state.groups;
+      const groupIds = new Set(groups.map((group) => group.id));
+      const collections = state.collections.filter((entry) => !groupIds.has(entry.groupId));
+      const entries = orderedRootEntries(groups, collections, state.rootOrder).map(({ type: entryType, id }) => ({ type: entryType, id }));
+      const index = entries.findIndex((entry) => entry.type === dragType && entry.id === dragId);
+      if (index < 0) return;
+      const [moved] = entries.splice(index, 1);
+      const target = entries.findIndex((entry) => entry.type === type && entry.id === card.dataset.id);
+      if (target < 0) return;
+      entries.splice(target + (kind === 'after' ? 1 : 0), 0, moved);
+      await api('layout.reorder', { entries });
+    }
+    await refreshCollections();
     renderCollections();
   }));
 }
@@ -1581,7 +1737,7 @@ function renderSettings() {
 }
 
 /* ---------- Access and activity ---------- */
-const guest = { session: null, collections: [], groups: [], groupId: null, collection: null, items: [], parentId: null,
+const guest = { session: null, collections: [], groups: [], rootOrder: [], groupId: null, collection: null, items: [], parentId: null,
   search: '', mode: localStorage.getItem('dam-mode') || 'grid' };
 
 function renderAccess(isGuest = false) {
@@ -1711,6 +1867,7 @@ const startVisitor = async (welcome = false) => {
   const data = await visitorApi('collections.list');
   guest.collections = data.collections;
   guest.groups = data.groups;
+  guest.rootOrder = data.rootOrder || [];
   guest.groupId = null;
   guest.collection = null;
   guest.items = [];
@@ -1755,6 +1912,7 @@ const refreshGuestImage = async (id, field) => {
   const data = await visitorApi('collections.list');
   guest.collections = data.collections;
   guest.groups = data.groups;
+  guest.rootOrder = data.rootOrder || [];
   const collection = data.collections.find((entry) => entry.id === id);
   if (guest.collection?.id === id && collection) guest.collection = { ...guest.collection, ...collection };
   return collection?.[field];
@@ -1774,21 +1932,23 @@ function showGuestCollections() {
       (group ? c.groupId === group.id : !c.groupId || !guest.groups.some((g) => g.id === c.groupId)) &&
       `${c.name} ${c.category || ''} ${c.description || ''}`.toLowerCase().includes(query));
     const groups = group ? [] : guest.groups.filter((g) => `${g.name} ${g.description || ''}`.toLowerCase().includes(query));
-    const groupCards = groups.map((entry) => {
+    const groupCard = (entry) => {
       const count = guest.collections.filter((collection) => collection.groupId === entry.id).length;
       return h('article', { class: 'card' }, groupCover(entry),
         h('div', { class: 'card-body' }, h('h3', { title: entry.name }, entry.name),
           h('div', { class: 'card-meta' }, h('span', {}, `${count} Collections`),
             h('button', { class: 'btn small open', onClick: () => { guest.groupId = entry.id; showGuestCollections(); } }, icon('folder'), 'Open Group'))));
-    });
-    const collectionCards = rows.map((collection) => {
+    };
+    const collectionCard = (collection) => {
       const cover = collectionImages(collection, (field) => refreshGuestImage(collection.id, field), 'card-cover collection-images');
       return h('article', { class: 'card' }, cover,
         h('div', { class: 'card-body' }, h('h3', { title: collection.name }, collection.name),
           h('div', { class: 'card-meta' }, h('span', { class: 'fc' }, icon('image'), `${collection.fileCount} Files · ${fmtBytes(collection.totalBytes)}`),
             h('button', { class: 'btn small open', onClick: () => openGuestCollection(collection) }, icon('folder'), 'Open'))));
-    });
-    grid.replaceChildren(...(groupCards.length || collectionCards.length ? [...groupCards, ...collectionCards] :
+    };
+    const cards = group ? rows.map(collectionCard) : orderedRootEntries(groups, rows, guest.rootOrder).map((entry) =>
+      entry.type === 'group' ? groupCard(entry.item) : collectionCard(entry.item));
+    grid.replaceChildren(...(cards.length ? cards :
       [h('div', { class: 'empty', style: 'grid-column:1/-1' }, h('h3', {}, 'No Collections available'))]));
   };
   search.addEventListener('input', draw);

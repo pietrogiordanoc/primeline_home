@@ -145,7 +145,9 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
 
   const actions = {
     async bootstrap() {
-      const [rows, saved, groupRows] = await Promise.all([readAll(collections), loadSettings(), readAll(groups)]);
+      const [rows, saved, groupRows, rootOrder] = await Promise.all([
+        readAll(collections), loadSettings(), readAll(groups), settings.get('root-order', { type: 'json' })
+      ]);
       rows.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
       groupRows.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
       const perCollection = await mapLimit(rows, 4, (collection) => listAssets(collection.id));
@@ -154,6 +156,7 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
       return {
         collections: views,
         groups: groupRows,
+        rootOrder: Array.isArray(rootOrder) ? rootOrder : [],
         settings: saved,
         usage: {
           files: views.reduce((sum, c) => sum + c.fileCount, 0),
@@ -195,6 +198,9 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
       }
       const name = text(input.name ?? group.name, 120, { required: true, label: 'Name' });
       const description = text(input.description ?? group.description, 2000);
+      let backgroundColor = input.backgroundColor ?? group.backgroundColor ?? '#ffffff';
+      if (typeof backgroundColor !== 'string' || !/^#[0-9a-f]{6}$/i.test(backgroundColor)) fail('Invalid background color.');
+      backgroundColor = backgroundColor.toLowerCase();
       let image = group.image || null;
       if (input.image !== undefined) {
         image = input.image;
@@ -205,7 +211,7 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
               bytes.toString('ascii', 0, 4) !== 'RIFF' || bytes.toString('ascii', 8, 12) !== 'WEBP') fail('Invalid group image.');
         }
       }
-      Object.assign(group, { name, description, image, updatedAt: timestamp });
+      Object.assign(group, { name, description, image, backgroundColor, updatedAt: timestamp });
       const result = await groups.setJSON(group.id, group, creating ? { onlyIfNew: true } : undefined);
       if (result?.modified === false) fail('Group could not be saved. Please retry.', 409);
       return { group };
@@ -217,6 +223,22 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
         const group = await getGroup(id);
         if (group.order !== index) await groups.setJSON(id, { ...group, order: index });
       });
+      return { ok: true };
+    },
+
+    async 'layout.reorder'({ entries }) {
+      if (!Array.isArray(entries) || entries.length > 2000 ||
+          entries.some((entry) => !entry || !['group', 'collection'].includes(entry.type) || typeof entry.id !== 'string')) fail('Invalid order.');
+      const keys = entries.map((entry) => `${entry.type}:${entry.id}`);
+      if (new Set(keys).size !== keys.length) fail('Invalid order.');
+      const [groupRows, collectionRows] = await Promise.all([readAll(groups), readAll(collections)]);
+      const groupIds = new Set(groupRows.map((group) => group.id));
+      const current = new Set([
+        ...groupRows.map((group) => `group:${group.id}`),
+        ...collectionRows.filter((collection) => !groupIds.has(collection.groupId)).map((collection) => `collection:${collection.id}`)
+      ]);
+      if (keys.length !== current.size || keys.some((key) => !current.has(key))) fail('The layout changed. Please refresh and try again.', 409);
+      await settings.setJSON('root-order', entries.map(({ type, id }) => ({ type, id })));
       return { ok: true };
     },
 
@@ -264,8 +286,22 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
       return { collection };
     },
 
+    async 'collection.move'({ id, groupId }) {
+      await getCollection(id);
+      if (groupId !== null) await getGroup(groupId);
+      const record = await collections.getWithMetadata(id, { type: 'json' });
+      if (!record?.data) fail('Collection not found.', 404);
+      if ((record.data.groupId || null) === groupId) return { collection: record.data };
+      if (!record.etag) fail('Collection could not be safely moved.', 503);
+      const collection = { ...record.data, groupId, updatedAt: now() };
+      const result = await collections.setJSON(id, collection, { onlyIfMatch: record.etag });
+      if (result?.modified !== true) fail('Collection changed. Please refresh and try again.', 409);
+      return { collection };
+    },
+
     async 'collection.reorder'({ ids }) {
-      if (!Array.isArray(ids) || ids.length > 1000) fail('Invalid order.');
+      if (!Array.isArray(ids) || ids.length > 1000 || new Set(ids).size !== ids.length) fail('Invalid order.');
+      await Promise.all(ids.map((id) => getCollection(id)));
       await mapLimit(ids, READ_CONCURRENCY, async (id, index) => {
         const collection = await getCollection(id);
         if (collection.order !== index) await collections.setJSON(id, { ...collection, order: index });

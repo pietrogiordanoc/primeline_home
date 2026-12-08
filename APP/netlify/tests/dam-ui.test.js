@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
-function setup() {
+function setup(extra = {}) {
   const element = (tag) => ({
     tag, nodeType: 1, children: [], attributes: {}, listeners: {}, style: {},
     append(...children) { this.children.push(...children); },
@@ -21,8 +21,8 @@ function setup() {
   };
   const source = readFileSync(new URL('../../primelinedam/dam.js', import.meta.url), 'utf8')
     .replace(/\nstart\(\);\s*$/, '');
-  const context = { document, window: { addEventListener() {} }, localStorage: { getItem: () => null, setItem() {} }, setTimeout() {} };
-  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, canGeneratePreview, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; } };`, context);
+  const context = { document, window: { addEventListener() {} }, localStorage: { getItem: () => null, setItem() {} }, setTimeout() {}, ...extra };
+  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; } };`, context);
   return { ...context.ui, body };
 }
 
@@ -103,8 +103,15 @@ test('Adobe preview validation rejects blank, transparent and invalid output', (
   assert.equal(hasPreviewContent({ width: 0, height: 1 }), false);
 });
 
-test('CMYK PSD files fall back without reading or processing the full file', async () => {
-  const { generatePsdPreview } = setup();
+test('CMYK PSD files reach the worker and oversized composites retain thumbnail extraction', async () => {
+  let posted;
+  const { generatePsdPreview } = setup({
+    clearTimeout() {},
+    Worker: class {
+      postMessage(message) { posted = message; this.onmessage({ data: { preview: null } }); }
+      terminate() {}
+    }
+  });
   const header = new ArrayBuffer(26);
   const view = new DataView(header);
   new Uint8Array(header).set([56, 66, 80, 83]);
@@ -112,8 +119,12 @@ test('CMYK PSD files fall back without reading or processing the full file', asy
   view.setUint32(14, 100);
   view.setUint32(18, 100);
   view.setUint16(24, 4);
-  const file = { slice: () => ({ arrayBuffer: async () => header }), arrayBuffer: () => { throw new Error('Unexpected read'); } };
+  const file = { slice: () => ({ arrayBuffer: async () => header }), arrayBuffer: async () => new ArrayBuffer(1) };
   assert.equal(await generatePsdPreview(file), null);
+  assert.equal(posted.skipComposite, false);
+  view.setUint32(18, 10000);
+  assert.equal(await generatePsdPreview(file), null);
+  assert.equal(posted.skipComposite, true);
 });
 
 test('Adobe placeholder offers the appropriate fallback and displays assigned thumbnails', () => {
@@ -143,11 +154,16 @@ test('existing compatible assets are queued once and custom thumbnails are prese
   assert.equal(previewJobs[1].asset.path, 'new-path');
 });
 
-async function runPsdWorker(readPsd) {
+async function runPsdWorker(readPsd, bitmap = null, skipComposite = false) {
   const options = [];
   let result;
+  let decoded = 0;
+  let closed = 0;
   const context = {
     importScripts() {},
+    Blob,
+    console: { debug() {} },
+    async createImageBitmap() { decoded += 1; if (!bitmap) throw new Error('Invalid JPEG'); return { ...bitmap, close() { closed += 1; } }; },
     agPsd: {
       initializeCanvas() {},
       readPsd(_data, settings) {
@@ -169,29 +185,47 @@ async function runPsdWorker(readPsd) {
   };
   const source = readFileSync(new URL('../../primelinedam/psd-preview-worker.js', import.meta.url), 'utf8');
   runInNewContext(source, context);
-  await context.self.onmessage({ data: new ArrayBuffer(26) });
-  return { options, result };
+  await context.self.onmessage({ data: { data: new ArrayBuffer(26), skipComposite } });
+  return { options, result, decoded, closed };
 }
 
-test('PSD worker skips layers and falls back to the embedded thumbnail after a composite error', async () => {
-  const { options, result } = await runPsdWorker((settings) => {
-    if (!settings.skipCompositeImageData) throw new Error('No composite');
-    return { imageResources: { thumbnail: { width: 1, height: 1, pixels: [20, 40, 60, 255] } } };
-  });
-  assert.equal(options.length, 2);
-  assert.ok(options.every((entry) => entry.skipLayerImageData && entry.skipLinkedFilesData && entry.totalMemoryLimit === 128 * 1024 * 1024));
-  assert.equal(options[1].skipCompositeImageData, true);
+const jpegHeader = (width = 1, height = 1) => new Uint8Array([
+  0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, height >> 8, height & 255, width >> 8, width & 255, 1, 1, 0x11, 0
+]);
+const workerImage = (pixels) => ({ width: pixels.length / 4, height: 1, pixels });
+
+test('PSD worker prefers the embedded JPEG thumbnail and skips composite and layer images', async () => {
+  const raw = { data: jpegHeader() };
+  const { options, result, decoded, closed } = await runPsdWorker(
+    () => ({ imageResources: { thumbnailRaw: raw } }), workerImage([20, 40, 60, 255]));
+  assert.equal(options.length, 1);
+  assert.ok(options[0].skipCompositeImageData && options[0].skipLayerImageData && options[0].skipLinkedFilesData && options[0].useRawThumbnail);
+  assert.equal(options[0].totalMemoryLimit, 128 * 1024 * 1024);
+  assert.equal(decoded, 1);
+  assert.equal(closed, 1);
   assert.equal(result.preview.type, 'image/webp');
 });
 
-test('PSD worker rejects white and transparent previews, falling back without discarding white artwork on transparency', async () => {
-  const image = (pixels) => ({ width: pixels.length / 4, height: 1, pixels });
-  const white = image([255, 255, 255, 255]);
-  const transparent = image([0, 0, 0, 0]);
-  const artwork = image([255, 255, 255, 255, 0, 0, 0, 0]);
-  assert.equal((await runPsdWorker(() => ({ canvas: white, imageResources: { thumbnail: artwork } }))).result.preview.type, 'image/webp');
-  assert.equal((await runPsdWorker(() => ({ canvas: transparent, imageResources: { thumbnail: white } }))).result.preview, null);
-  assert.equal((await runPsdWorker(() => ({ canvas: artwork }))).result.preview.type, 'image/webp');
+test('PSD worker falls back from an invalid or blank thumbnail to the composite with transparency', async () => {
+  const raw = { data: jpegHeader() };
+  const artwork = workerImage([255, 255, 255, 255, 0, 0, 0, 0]);
+  const read = (settings) => settings.skipCompositeImageData ? { imageResources: { thumbnailRaw: raw } } : { canvas: artwork };
+  const blank = await runPsdWorker(read, workerImage([255, 255, 255, 255]));
+  assert.equal(blank.options.length, 2);
+  assert.equal(blank.options[1].skipCompositeImageData, undefined);
+  assert.equal(blank.result.preview.type, 'image/webp');
+  assert.equal((await runPsdWorker(read)).result.preview.type, 'image/webp');
+  assert.equal((await runPsdWorker(read, null, true)).result.preview, null);
+});
+
+test('PSD worker rejects oversized JPEGs and blank or transparent composites', async () => {
+  const raw = { data: jpegHeader(5000, 5000) };
+  const read = (pixels) => (settings) => settings.skipCompositeImageData
+    ? { imageResources: { thumbnailRaw: raw } } : { canvas: workerImage(pixels) };
+  const blank = await runPsdWorker(read([255, 255, 255, 255]));
+  assert.equal(blank.decoded, 0);
+  assert.equal(blank.result.preview, null);
+  assert.equal((await runPsdWorker(read([0, 0, 0, 0]))).result.preview, null);
 });
 
 test('collection and group cards omit descriptions while retaining names and counts', () => {
@@ -206,6 +240,23 @@ test('collection and group cards omit descriptions while retaining names and cou
   assert.match(text(group), /Group/);
   assert.match(text(group), /0 Collections/);
   assert.doesNotMatch(text(group), /Hidden group description/);
+});
+
+test('root ordering interleaves Groups and Collections and appends newly created cards', () => {
+  const { orderedRootEntries } = setup();
+  const groups = [{ id: 'g1' }, { id: 'g2' }];
+  const collections = [{ id: 'c1' }, { id: 'c2' }];
+  const order = [{ type: 'collection', id: 'c1' }, { type: 'group', id: 'g2' }, { type: 'group', id: 'deleted' }];
+  assert.equal(Array.from(orderedRootEntries(groups, collections, order), (entry) => entry.id).join(','), 'c1,g2,g1,c2');
+});
+
+test('Group covers use normalized HEX colors and default to white', () => {
+  const { groupCover, parseHexColor } = setup();
+  assert.equal(parseHexColor('#AbC'), '#aabbcc');
+  assert.equal(parseHexColor('a1b2c3'), '#a1b2c3');
+  assert.equal(parseHexColor('red'), null);
+  assert.equal(groupCover({}).attributes.style, 'background:#ffffff');
+  assert.equal(groupCover({ backgroundColor: '#a1b2c3' }).attributes.style, 'background:#a1b2c3');
 });
 
 test('breadcrumbs navigate to each level and Back opens the immediate parent', () => {
