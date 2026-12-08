@@ -226,13 +226,51 @@ const uploadPreview = async (blob, collectionId, kind, assetId, uploadId = crypt
 const PREVIEW_MAX_BYTES = 40 * 1024 * 1024;
 const PREVIEW_IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'svg']);
 const canGeneratePreview = (name, size) => size > 0 && size <= PREVIEW_MAX_BYTES &&
-  (PREVIEW_IMAGE_EXTENSIONS.has(extOf(name)) || ['pdf', 'ai'].includes(extOf(name)));
+  (PREVIEW_IMAGE_EXTENSIONS.has(extOf(name)) || ['pdf', 'ai', 'psd'].includes(extOf(name)));
+
+function isIllustratorWarning(items) {
+  const content = items.map((item) => item.str || '').join(' ').normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  return content.includes('illustrator') && (
+    /savedwithout(?:any)?pdfcontent/.test(content) ||
+    /guardad[oa]sincontenidopdf/.test(content)
+  );
+}
+
+async function generatePsdPreview(file) {
+  const header = await file.slice(0, 26).arrayBuffer();
+  if (header.byteLength < 26) return null;
+  const bytes = new Uint8Array(header);
+  const view = new DataView(header);
+  const width = view.getUint32(18);
+  const height = view.getUint32(14);
+  if (String.fromCharCode(...bytes.slice(0, 4)) !== '8BPS' || view.getUint16(4) !== 1 ||
+      !width || !height || width > 8192 || height > 8192 || width * height > 16 * 1000 * 1000) return null;
+  const data = await file.arrayBuffer();
+  return new Promise((resolve, reject) => {
+    const worker = new Worker('/primelinedam/psd-preview-worker.js');
+    const timer = setTimeout(() => { worker.terminate(); reject(new Error('Preview timed out.')); }, 20000);
+    worker.onmessage = ({ data: result }) => {
+      clearTimeout(timer);
+      worker.terminate();
+      if (result.error) reject(new Error(result.error));
+      else resolve(result.preview);
+    };
+    worker.onerror = (error) => {
+      clearTimeout(timer);
+      worker.terminate();
+      reject(new Error(error.message || 'PSD preview is unavailable.'));
+    };
+    worker.postMessage(data, [data]);
+  });
+}
 
 async function generatePreview(file) {
   const ext = extOf(file.name);
   if (!canGeneratePreview(file.name, file.size)) return null;
   try {
     if (PREVIEW_IMAGE_EXTENSIONS.has(ext)) return await optimizeImage(file, 1200, 40 * 1000 * 1000);
+    if (ext === 'psd') return await generatePsdPreview(file);
     const pdfjs = await import('./vendor/pdf.min.mjs');
     pdfjs.GlobalWorkerOptions.workerSrc = '/primelinedam/vendor/pdf.worker.min.mjs';
     const task = pdfjs.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false, maxImageSize: 16 * 1000 * 1000 });
@@ -244,6 +282,7 @@ async function generatePreview(file) {
       return await Promise.race([(async () => {
         const pdf = await task.promise;
         const page = await pdf.getPage(1);
+        if (ext === 'ai' && isIllustratorWarning((await page.getTextContent()).items)) return null;
         const original = page.getViewport({ scale: 1 });
         const viewport = page.getViewport({ scale: Math.min(1, 1200 / Math.max(original.width, original.height)) });
         const canvas = document.createElement('canvas');
@@ -824,6 +863,7 @@ async function loadItems() {
   const data = await api('asset.list', { collectionId: state.collection.id });
   state.items = data.items;
   state.collection = { ...state.collection, ...data.collection };
+  for (const item of data.items) scheduleAutomaticPreview(data.collection.id, item);
 }
 
 const itemById = (id) => state.items.find((item) => item.id === id);
@@ -1152,25 +1192,6 @@ const openViewer = guard(async (item) => {
           h('button', { class: 'btn small', onClick: () => downloadItems([item]) }, icon('download'), 'Download'),
           h('button', { class: 'btn small', onClick: () => { dialog.close(); renameItem(item); } }, icon('edit'), 'Rename'),
           h('button', { class: 'btn small', onClick: () => replaceInput.click() }, icon('swap'), 'Replace'),
-          canGeneratePreview(item.name, item.size) ? h('button', {
-            class: 'btn small', disabled: Boolean(item.thumbPath), title: item.thumbPath ? 'Remove the existing thumbnail before generating a new one.' : '',
-            onClick: guard(async (event) => {
-              const button = event.currentTarget;
-              button.disabled = true;
-              button.textContent = 'Generating…';
-              try {
-                const generated = await queuePreview(item.collectionId, item);
-                if (generated) {
-                  dialog.close();
-                  await reloadExplorer();
-                  toast('Preview generated.');
-                } else toast('No preview is available, or a thumbnail was already assigned.');
-              } finally {
-                button.disabled = false;
-                button.textContent = 'Generate Preview';
-              }
-            })
-          }, icon('image'), 'Generate Preview') : null,
           BROWSER_IMAGES.test(item.mime || '') ? h('button', { class: 'btn small', onClick: guard(async () => {
             const { url } = await api('asset.sign', { collectionId: state.collection.id, id: item.id, mode: 'view' });
             if (item.size > 40 * 1024 * 1024) throw new Error('This image is too large to use as a cover. Paste a smaller preview instead.');
@@ -1211,6 +1232,7 @@ const openViewer = guard(async (item) => {
 /* ---------- Upload queue ---------- */
 const jobs = [];
 const previewJobs = [];
+const previewAttempts = new Set();
 let previewRunning = false;
 const MAX_PARALLEL = 3;
 let running = 0;
@@ -1294,11 +1316,7 @@ async function runJob(job) {
     const { asset } = await api('upload.complete', { collectionId: job.collectionId, assetId: ticket.assetId });
     job.loaded = job.file.size;
     job.status = 'done';
-    if (!asset.thumbPath && canGeneratePreview(asset.name, asset.size)) {
-      queuePreview(job.collectionId, asset, job.file).catch((error) => {
-        if (!(error instanceof AuthError)) toast(`Preview for ${asset.name} could not be saved: ${error.message}`, true);
-      });
-    }
+    scheduleAutomaticPreview(job.collectionId, asset, job.file);
     scheduleRefresh();
   } catch (error) {
     if (job.status === 'canceling') { await cleanupJob(job); return; }
@@ -1310,11 +1328,13 @@ async function runJob(job) {
   }
 }
 
-function queuePreview(collectionId, asset, file = null) {
-  return new Promise((resolve, reject) => {
-    previewJobs.push({ collectionId, asset, file, resolve, reject });
-    pumpPreviews();
-  });
+function scheduleAutomaticPreview(collectionId, asset, file = null) {
+  if (asset.type !== 'file' || asset.thumbPath || !canGeneratePreview(asset.name, asset.size)) return;
+  const key = `${collectionId}/${asset.id}/${asset.path}`;
+  if (previewAttempts.has(key)) return;
+  previewAttempts.add(key);
+  previewJobs.push({ collectionId, asset, file });
+  pumpPreviews();
 }
 
 function pumpPreviews() {
@@ -1331,13 +1351,15 @@ function pumpPreviews() {
         file = new File([await response.blob()], job.asset.name, { type: job.asset.mime });
       }
       const preview = await generatePreview(file);
-      if (!preview) { job.resolve(false); return; }
-      const result = await uploadPreview(preview, job.collectionId, 'thumb', job.asset.id, crypto.randomUUID(),
+      if (!preview) return;
+      await uploadPreview(preview, job.collectionId, 'thumb', job.asset.id, crypto.randomUUID(),
         { automatic: true, sourcePath: job.asset.path });
       scheduleRefresh();
-      job.resolve(!result.skipped);
     } catch (error) {
-      job.reject(error);
+      if (!(error instanceof AuthError)) {
+        console.error('Automatic preview could not be saved.', error);
+        toast(`Could not save preview for ${job.asset.name}.`, true);
+      }
     } finally {
       previewRunning = false;
       pumpPreviews();

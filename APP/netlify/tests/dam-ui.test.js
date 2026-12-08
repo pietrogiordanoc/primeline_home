@@ -22,7 +22,7 @@ function setup() {
   const source = readFileSync(new URL('../../primelinedam/dam.js', import.meta.url), 'utf8')
     .replace(/\nstart\(\);\s*$/, '');
   const context = { document, window: { addEventListener() {} }, localStorage: { getItem: () => null }, setTimeout() {} };
-  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, navigationBar, collectionCard, groupCard, canGeneratePreview };`, context);
+  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, navigationBar, collectionCard, groupCard, canGeneratePreview, isIllustratorWarning, scheduleAutomaticPreview, previewJobs, setBusy: () => { running = 1; } };`, context);
   return { ...context.ui, body };
 }
 
@@ -42,12 +42,60 @@ test('both collection images open the corresponding lightbox and single-image co
 
 test('automatic preview eligibility respects supported formats and size limits', () => {
   const { canGeneratePreview } = setup();
-  for (const name of ['design.ai', 'document.pdf', 'photo.jpg', 'photo.png', 'photo.webp', 'art.svg']) {
+  for (const name of ['design.ai', 'design.PSD', 'document.pdf', 'photo.jpg', 'photo.png', 'photo.webp', 'art.svg']) {
     assert.equal(canGeneratePreview(name, 100), true);
     assert.equal(canGeneratePreview(name, 40 * 1024 * 1024 + 1), false);
   }
-  assert.equal(canGeneratePreview('design.psd', 100), false);
+  assert.equal(canGeneratePreview('layout.indd', 100), false);
   assert.equal(canGeneratePreview('empty.pdf', 0), false);
+});
+
+test('AI warning detection recognizes split PDF text without rejecting ordinary artwork', () => {
+  const { isIllustratorWarning } = setup();
+  assert.equal(isIllustratorWarning([{ str: 'This is an Adobe Illustrator File that was saved without PDF' }, { str: 'Content.' }]), true);
+  assert.equal(isIllustratorWarning([{ str: 'Archivo de Adobe Illustrator guardado sin contenido PDF' }]), true);
+  assert.equal(isIllustratorWarning([{ str: 'Adobe Illustrator artwork' }, { str: 'PDF compatible' }]), false);
+});
+
+test('existing compatible assets are queued once and custom thumbnails are preserved', () => {
+  const { scheduleAutomaticPreview, previewJobs, setBusy } = setup();
+  setBusy();
+  const asset = { id: 'a', type: 'file', name: 'design.PSD', size: 100, path: 'old-path' };
+  scheduleAutomaticPreview('collection', asset);
+  scheduleAutomaticPreview('collection', asset);
+  scheduleAutomaticPreview('collection', { ...asset, id: 'manual', thumbPath: 'custom' });
+  scheduleAutomaticPreview('collection', { ...asset, path: 'new-path' });
+  assert.equal(previewJobs.length, 2);
+  assert.equal(previewJobs[1].asset.path, 'new-path');
+});
+
+test('PSD worker skips layer images and falls back to the embedded thumbnail', async () => {
+  const options = [];
+  let result;
+  const context = {
+    importScripts() {},
+    agPsd: {
+      initializeCanvas() {},
+      readPsd(_data, settings) {
+        options.push(settings);
+        if (!settings.skipCompositeImageData) throw new Error('No composite');
+        return { imageResources: { thumbnail: { width: 400, height: 200 } } };
+      }
+    },
+    OffscreenCanvas: class {
+      constructor(width, height) { this.width = width; this.height = height; }
+      getContext() { return { drawImage() {} }; }
+      async convertToBlob() { return { type: 'image/webp' }; }
+    },
+    self: { postMessage(message) { result = message; } }
+  };
+  const source = readFileSync(new URL('../../primelinedam/psd-preview-worker.js', import.meta.url), 'utf8');
+  runInNewContext(source, context);
+  await context.self.onmessage({ data: new ArrayBuffer(26) });
+  assert.equal(options.length, 2);
+  assert.ok(options.every((entry) => entry.skipLayerImageData && entry.skipLinkedFilesData && entry.totalMemoryLimit === 128 * 1024 * 1024));
+  assert.equal(options[1].skipCompositeImageData, true);
+  assert.equal(result.preview.type, 'image/webp');
 });
 
 test('collection and group cards omit descriptions while retaining names and counts', () => {
