@@ -6,8 +6,10 @@ import { runInNewContext } from 'node:vm';
 function setup(extra = {}) {
   const element = (tag) => ({
     tag, nodeType: 1, children: [], attributes: {}, listeners: {}, style: {},
+    classList: { add() {}, remove() {} },
     append(...children) { this.children.push(...children); },
     replaceChildren(...children) { this.children = children; },
+    contains(target) { return this === target || this.children.some((child) => child.contains?.(target)); },
     setAttribute(name, value) { this.attributes[name] = value; if (name === 'src') this.src = value; },
     addEventListener(name, listener) { this.listeners[name] = listener; },
     remove() { this.removed = true; }
@@ -22,7 +24,7 @@ function setup(extra = {}) {
   const source = readFileSync(new URL('../../primelinedam/dam.js', import.meta.url), 'utf8')
     .replace(/\nstart\(\);\s*$/, '');
   const context = { document, window: { addEventListener() {} }, localStorage: { getItem: () => null, setItem() {} }, setTimeout() {}, ...extra };
-  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, generatePreview, generateCdrPreview, createCdrViewer, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, downloadFolder, zipTree, extractZipEntry, loadZipArchive, createFontPreview, isFontFile, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; } };`, context);
+  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, generatePreview, generateCdrPreview, createCdrViewer, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, state, renderExplorer, collectDropped, jobs, downloadFolder, zipTree, extractZipEntry, loadZipArchive, createFontPreview, isFontFile, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; }, setUploadBusy: () => { running = 3; } };`, context);
   return { ...context.ui, body, document };
 }
 
@@ -77,6 +79,95 @@ test('visitor explorer keeps collection details in folders and supports searchin
   search.listeners.input();
   assert.match(text(main), /No matching files/);
   assert.doesNotMatch(text(main), /Artwork\.psd/);
+  assert.ok(!nodes(main).some((node) => node.className === 'upload-drop-hint'));
+});
+
+test('administrator upload area remains visible in lists and subfolders', () => {
+  const { state, renderExplorer, setMain, document } = setup();
+  const main = { children: [], replaceChildren(...children) { this.children = children; } };
+  const nodes = (node) => node ? [node, ...(node.children || []).flatMap(nodes)] : [];
+  document.getElementById = (id) => nodes(main).find((node) => node.attributes?.id === id);
+  setMain(main);
+  state.collection = { id: 'c', name: 'Artwork' };
+  state.items = [
+    { id: 'folder', type: 'folder', name: 'Folder', parentId: null },
+    { id: 'file', type: 'file', name: 'art.pdf', parentId: 'folder', size: 12 }
+  ];
+  const hint = () => nodes(main).find((node) => node.className === 'upload-drop-hint');
+  renderExplorer();
+  assert.equal(hint().children[0].textContent, 'Drag & drop files or folders here');
+  const workspace = nodes(main).find((node) => node.className === 'explorer-workspace');
+  assert.ok(workspace.listeners.dragover && workspace.listeners.drop);
+  nodes(main).find((node) => node.attributes?.['aria-label'] === 'List view').listeners.click();
+  assert.ok(hint());
+  nodes(main).find((node) => node.tag === 'button' && node.className === 'item-name').listeners.click();
+  assert.equal(state.parentId, 'folder');
+  assert.ok(hint());
+  assert.ok(nodes(main).some((node) => node.className === 'admin-list list' || node.className === 'list admin-list'));
+});
+
+test('dropped files and paginated nested folders retain their paths, including empty folders', async () => {
+  const { collectDropped } = setup();
+  const file = (name) => ({ name, size: 1 });
+  const fileEntry = (name) => ({ isFile: true, name, file: (resolve) => resolve(file(name)) });
+  const folder = (name, batches) => ({
+    name, createReader() {
+      let index = 0;
+      return { readEntries(resolve) { resolve(batches[index++] || []); } };
+    }
+  });
+  const nested = folder('Root', [[fileEntry('a.txt')], [folder('Nested', [[fileEntry('b.txt')]]), folder('Empty', [])]]);
+  const result = await collectDropped({
+    items: [
+      { kind: 'file', webkitGetAsEntry: () => nested },
+      { kind: 'file', getAsFile: () => file('loose.txt') }
+    ]
+  });
+  assert.deepEqual(Array.from(result.files, (item) => `${item.dir}/${item.file.name}`),
+    ['Root/a.txt', 'Root/Nested/b.txt', '/loose.txt']);
+  assert.deepEqual(Array.from(result.dirs), ['Root', 'Root/Nested', 'Root/Empty']);
+  await assert.rejects(collectDropped({ items: [{ kind: 'file', getAsFile: () => null }] }), /could not be read/);
+});
+
+test('drop retains its original collection and folder while entries are read', async () => {
+  const requests = [];
+  const { state, renderExplorer, setMain, setUploadBusy, jobs, document } = setup({
+    crypto: { randomUUID: () => 'job' }, clearTimeout() {},
+    fetch: async (url, options) => {
+      const request = JSON.parse(options.body);
+      requests.push(request);
+      return { ok: true, json: async () => ({ folders: { 'Root/Nested': 'destination' } }) };
+    }
+  });
+  const main = { children: [], replaceChildren(...children) { this.children = children; } };
+  const nodes = (node) => node ? [node, ...(node.children || []).flatMap(nodes)] : [];
+  document.getElementById = (id) => nodes(main).find((node) => node.attributes?.id === id);
+  setMain(main);
+  setUploadBusy();
+  state.collection = { id: 'original', name: 'Artwork' };
+  state.parentId = 'original-folder';
+  renderExplorer();
+  let release;
+  const entry = { isFile: true, name: 'file.txt', file: (resolve) => { release = resolve; } };
+  const folder = (name, child) => ({
+    name, createReader() {
+      let read = false;
+      return { readEntries(resolve) { resolve(read ? [] : (read = true, [child])); } };
+    }
+  });
+  const workspace = nodes(main).find((node) => node.className === 'explorer-workspace');
+  const pending = workspace.listeners.drop({ preventDefault() {}, dataTransfer: {
+    types: ['Files'], items: [{ kind: 'file', webkitGetAsEntry: () => folder('Root', folder('Nested', entry)) }]
+  } });
+  while (!release) await Promise.resolve();
+  state.collection = { id: 'other', name: 'Other' };
+  state.parentId = 'other-folder';
+  release({ name: 'file.txt', size: 10, lastModified: 1 });
+  await pending;
+  assert.equal(requests[0].collectionId, 'original');
+  assert.equal(requests[0].parentId, 'original-folder');
+  assert.equal(jobs[0].collectionId, 'original');
+  assert.equal(jobs[0].parentId, 'destination');
 });
 
 test('folder download streams signed files into ZIP64 and preserves paths', async () => {

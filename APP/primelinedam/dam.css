@@ -136,7 +136,8 @@ input:focus, select:focus, textarea:focus, .paste:focus, button:focus-visible { 
 .lightbox img { max-width: 100%; max-height: 75vh; object-fit: contain; }
 .selbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 14px; background: #eaf0fa; border-bottom: 1px solid var(--line); color: var(--blue); font-weight: 600; }
 .drop { position: relative; min-height: 320px; padding: 16px; }
-.drop.over::after { content: "Drop files or folders to upload"; position: absolute; inset: 8px; display: grid; place-items: center; border: 2px dashed var(--blue); border-radius: 12px; background: rgba(234, 240, 250, .9); color: var(--blue); font-weight: 700; font-size: 16px; z-index: 5; }
+.drop.over::after { content: "Drop files or folders to upload"; position: absolute; inset: 8px; display: grid; place-items: center; border: 2px dashed var(--blue); border-radius: 12px; background: rgba(234, 240, 250, .9); color: var(--blue); font-weight: 700; font-size: 16px; z-index: 5; pointer-events: none; }
+.upload-drop-hint { margin: 0 16px 16px; padding: 14px; border: 1px dashed #c9d1de; border-radius: 10px; text-align: center; color: var(--muted); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 14px; }
 .tile { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: #fff; position: relative; cursor: pointer; display: flex; flex-direction: column; }
 .tile:hover { border-color: #b9c6dc; box-shadow: var(--shadow); }

@@ -1150,28 +1150,31 @@ function renderExplorer() {
 
   const body = h('div', { class: 'drop', id: 'drop' });
   const selbar = h('div', { class: 'selbar', id: 'selbar', hidden: true });
-  const panel = h('div', { class: 'panel explorer-files' }, toolbar, selbar, body);
+  const panel = h('div', { class: 'panel explorer-files' }, toolbar, selbar, body,
+    h('div', { class: 'upload-drop-hint' }, 'Drag & drop files or folders here'));
+  const workspace = h('div', { class: 'explorer-workspace' },
+    state.parentId === null ? artworkPackages(state.items, (item) => downloadItems([item])) : null,
+    panel);
 
-  let depth = 0;
-  panel.addEventListener('dragenter', (event) => { if (hasFiles(event)) { depth += 1; body.classList.add('over'); } });
-  panel.addEventListener('dragleave', (event) => { if (hasFiles(event)) { depth = Math.max(0, depth - 1); if (!depth) body.classList.remove('over'); } });
-  panel.addEventListener('dragover', (event) => { if (hasFiles(event)) event.preventDefault(); });
-  panel.addEventListener('drop', guard(async (event) => {
+  workspace.addEventListener('dragenter', (event) => { if (hasFiles(event)) body.classList.add('over'); });
+  workspace.addEventListener('dragleave', (event) => { if (!workspace.contains(event.relatedTarget)) body.classList.remove('over'); });
+  workspace.addEventListener('dragover', (event) => {
+    if (hasFiles(event)) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; body.classList.add('over'); }
+  });
+  workspace.addEventListener('drop', guard(async (event) => {
     if (!hasFiles(event)) return;
     event.preventDefault();
-    depth = 0;
     body.classList.remove('over');
+    const destination = { collectionId: collection.id, parentId: state.parentId };
     const dropped = await collectDropped(event.dataTransfer);
-    enqueueFiles(dropped.files, dropped.dirs);
+    await enqueueFiles(dropped.files, dropped.dirs, destination);
   }));
 
   mainEl.replaceChildren(
     navigationBar(steps),
     h('div', { class: 'explorer-layout' },
       collectionSidebar(collection, (field) => refreshAdminImage(collection.id, field), () => openCollectionModal(collection)),
-      h('div', { class: 'explorer-workspace' },
-        state.parentId === null ? artworkPackages(state.items, (item) => downloadItems([item])) : null,
-        panel)));
+      workspace));
   renderItems();
 }
 
@@ -2076,7 +2079,8 @@ let trayEl;
 let refreshTimer;
 
 async function collectDropped(dataTransfer) {
-  const entries = [...dataTransfer.items].filter((entry) => entry.kind === 'file').map((entry) => entry.webkitGetAsEntry?.()).filter(Boolean);
+  const items = [...(dataTransfer.items || [])].filter((item) => item.kind === 'file');
+  const entries = items.map((item) => ({ entry: item.webkitGetAsEntry?.(), file: item.getAsFile?.() }));
   const files = [];
   const dirs = new Set();
   const readAll = (reader) => new Promise((resolve, reject) => reader.readEntries(resolve, reject));
@@ -2092,14 +2096,18 @@ async function collectDropped(dataTransfer) {
       for (const child of batch) await walk(child, path);
     }
   };
-  for (const entry of entries) await walk(entry, '');
+  if (!items.length) files.push(...[...(dataTransfer.files || [])].map((file) => ({ file, dir: '' })));
+  for (const { entry, file } of entries) {
+    if (entry) await walk(entry, '');
+    else if (file) files.push({ file, dir: '' });
+    else throw new Error('A dropped file or folder could not be read.');
+  }
   return { files, dirs: [...dirs] };
 }
 
-const enqueueFiles = guard(async (entries, extraDirs = []) => {
+const enqueueFiles = guard(async (entries, extraDirs = [], destination = null) => {
   if (!entries.length && !extraDirs.length) return;
-  const collectionId = state.collection.id;
-  const parentId = state.parentId;
+  const { collectionId, parentId } = destination || { collectionId: state.collection.id, parentId: state.parentId };
   const dirs = [...new Set([...extraDirs, ...entries.map((entry) => entry.dir).filter(Boolean)])];
   const folderIds = {};
   for (let index = 0; index < dirs.length; index += 100) {
