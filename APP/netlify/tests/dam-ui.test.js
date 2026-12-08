@@ -27,7 +27,7 @@ function setup(extra = {}) {
     source = source.replace("await import('./vendor/pdf.min.mjs')", 'await globalThis.mockPdfJs()');
   }
   const context = { document, window: { addEventListener() {} }, localStorage: { getItem: () => null, setItem() {} }, setTimeout() {}, ...extra };
-  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, generatePreview, generateCdrPreview, createEmbeddedViewer, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, state, renderExplorer, collectDropped, jobs, downloadFolder, zipTree, extractZipEntry, loadZipArchive, createFontPreview, isFontFile, setPdfPreview: (fn) => { generatePdfPreview = fn; }, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; }, setUploadBusy: () => { running = 3; } };`, context);
+  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, generatePreview, generateCdrPreview, createEmbeddedViewer, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, state, renderExplorer, collectDropped, jobs, downloadFolder, downloadArchive, openZipExplorer, zipTree, extractZipEntry, loadZipArchive, createFontPreview, isFontFile, setZipLoader: (fn) => { loadZipArchive = fn; }, setPdfPreview: (fn) => { generatePdfPreview = fn; }, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; }, setUploadBusy: () => { running = 3; } };`, context);
   return { ...context.ui, body, document };
 }
 
@@ -83,6 +83,42 @@ test('visitor explorer keeps collection details in folders and supports searchin
   assert.match(text(main), /No matching files/);
   assert.doesNotMatch(text(main), /Artwork\.psd/);
   assert.ok(!nodes(main).some((node) => node.className === 'upload-drop-hint'));
+});
+
+test('admin and visitor select current-level items in grid and list and clear on navigation', () => {
+  for (const isGuest of [false, true]) {
+    const ui = setup();
+    const main = { children: [], replaceChildren(...children) { this.children = children; } };
+    const nodes = (node) => node ? [node, ...(node.children || []).flatMap(nodes)] : [];
+    const text = (node) => nodes(node).map((child) => child.textContent || '').join(' ');
+    ui.document.getElementById = (id) => nodes(main).find((node) => node.attributes?.id === id);
+    ui.setMain(main);
+    const model = isGuest ? ui.guest : ui.state;
+    model.collection = { id: 'c', name: 'Artwork' };
+    model.items = [
+      { id: 'folder', type: 'folder', name: 'Folder', parentId: null },
+      { id: 'file', type: 'file', name: 'file.txt', parentId: null, size: 5 },
+      { id: 'nested', type: 'file', name: 'nested.txt', parentId: 'folder', size: 3 }
+    ];
+    (isGuest ? ui.renderGuestExplorer : ui.renderExplorer)();
+    let all = nodes(main).find((node) => node.attributes?.['aria-label'] === 'Select all');
+    all.checked = true; all.listeners.change();
+    assert.deepEqual([...model.selected].sort(), ['file', 'folder']);
+    assert.match(text(main), /2 selected/);
+    assert.match(text(main), /Download Selected/);
+    nodes(main).find((node) => node.attributes?.['aria-label'] === 'List view').listeners.click();
+    assert.equal(model.selected.size, 2);
+    nodes(main).find((node) => node.tag === 'button' && text(node).trim() === 'Deselect All').listeners.click();
+    assert.equal(model.selected.size, 0);
+    all = nodes(main).find((node) => node.attributes?.['aria-label'] === 'Select all');
+    all.checked = true; all.listeners.change();
+    nodes(main).find((node) => node.tag === 'button' && node.className === 'item-name' && text(node).trim() === 'Folder').listeners.click();
+    assert.equal(model.parentId, 'folder');
+    assert.equal(model.selected.size, 0);
+    all = nodes(main).find((node) => node.attributes?.['aria-label'] === 'Select all');
+    all.checked = true; all.listeners.change();
+    assert.deepEqual([...model.selected], ['nested']);
+  }
 });
 
 test('administrator upload area remains visible in lists and subfolders', () => {
@@ -213,6 +249,35 @@ test('folder download streams signed files into ZIP64 and preserves paths', asyn
   assert.equal(closed, true);
 });
 
+test('selected files and folders are combined into one ZIP using authorized manifests and signed URLs', async () => {
+  const paths = [];
+  const requests = [];
+  const { downloadArchive } = setup({
+    window: { addEventListener() {}, showSaveFilePicker: async () => ({ createWritable: async () => new WritableStream({ write() {} }) }) },
+    AbortController, DOMException, WritableStream, TransformStream,
+    fetch: async () => new Response('hello'),
+    zip: { ZipWriter: class {
+      constructor(output) { this.output = output.getWriter(); }
+      async add(path, stream) {
+        paths.push(path);
+        if (stream) { const reader = stream.getReader(); while (!(await reader.read()).done) {} }
+      }
+      async close() { await this.output.close(); }
+    } }
+  });
+  const request = async (action, data) => {
+    requests.push(`${action}:${data.id}`);
+    return action === 'folder.download' ? { entries: [
+      { type: 'folder', path: 'Folder/' }, { type: 'folder', path: 'Folder/Empty/' },
+      { type: 'file', path: 'Folder/nested.txt', id: 'nested', size: 5 }
+    ] } : { url: 'https://storage.test/signed' };
+  };
+  await downloadArchive([{ id: 'folder', type: 'folder', name: 'Folder' },
+    { id: 'file', type: 'file', name: 'file.txt', size: 5 }], 'collection', request);
+  assert.deepEqual(paths, ['Folder/', 'Folder/Empty/', 'Folder/nested.txt', 'file.txt']);
+  assert.deepEqual(requests, ['folder.download:folder', 'asset.sign:nested', 'asset.sign:file']);
+});
+
 test('ZIP explorer builds virtual folders, filters macOS artifacts and rejects unsafe paths', () => {
   const { zipTree } = setup();
   const nodes = zipTree([
@@ -226,6 +291,112 @@ test('ZIP explorer builds virtual folders, filters macOS artifacts and rejects u
   assert.equal(nodes.get('Labels/Sub/ñ.png').parent, 'Labels/Sub');
   assert.throws(() => zipTree([{ filename: '../bad.txt' }]), /unsupported file path/);
   assert.throws(() => zipTree([{ filename: 'x' }, { filename: 'x/file.txt' }]), /conflicting file paths/);
+});
+
+test('ZIP explorer selects folders and files in either view and exports their relative paths', async () => {
+  const paths = [];
+  const modes = [];
+  const ui = setup({
+    window: { addEventListener() {}, showSaveFilePicker: async () => ({ createWritable: async () => new WritableStream({ write() {} }) }) },
+    AbortController, DOMException, WritableStream, TransformStream,
+    zip: { ZipWriter: class {
+      constructor(output) { this.output = output.getWriter(); }
+      async add(path, stream) {
+        paths.push(path);
+        if (stream) { const reader = stream.getReader(); while (!(await reader.read()).done) {} }
+      }
+      async close() { await this.output.close(); }
+    } }
+  });
+  const entry = (filename, data) => ({
+    filename, compressedSize: data.length, uncompressedSize: data.length, signature: filename,
+    async getData(stream) {
+      const writer = stream.getWriter();
+      await writer.write(new TextEncoder().encode(data));
+      await writer.close();
+      writer.releaseLock();
+    }
+  });
+  const entries = [entry('Folder/Sub/file.txt', 'hello'), { filename: 'Folder/Empty/', directory: true }, entry('loose.txt', 'world')];
+  ui.setZipLoader(async (item, collection, request, signal, mode) => { modes.push(mode); return entries; });
+  ui.guest.collection = { id: 'c' };
+  await ui.openZipExplorer({ id: 'zip', name: 'package.zip' }, true);
+  const nodes = (node) => node ? [node, ...(node.children || []).flatMap(nodes)] : [];
+  const text = (node) => nodes(node).map((child) => child.textContent || '').join(' ');
+  let all = nodes(ui.body).find((node) => node.attributes?.['aria-label'] === 'Select all');
+  all.checked = true; all.listeners.change();
+  assert.match(text(ui.body), /2 selected/);
+  nodes(ui.body).find((node) => node.attributes?.['aria-label'] === 'List view').listeners.click();
+  await nodes(ui.body).find((node) => node.tag === 'button' && text(node).trim() === 'Download Selected').listeners.click();
+  assert.deepEqual(paths, ['Folder/', 'Folder/Sub/', 'Folder/Sub/file.txt', 'Folder/Empty/', 'loose.txt']);
+  assert.deepEqual(modes, [undefined, 'download']);
+  nodes(ui.body).find((node) => node.tag === 'button' && node.className === 'item-name' && text(node).trim() === 'Folder').listeners.click();
+  assert.match(text(ui.body), /0 selected/);
+  all = nodes(ui.body).find((node) => node.attributes?.['aria-label'] === 'Select all');
+  all.checked = true; all.listeners.change();
+  assert.match(text(ui.body), /2 selected/);
+});
+
+test('ZIP explorer produces a readable ZIP with original nested file contents', async () => {
+  await import('../../primelinedam/vendor/zip.min.js');
+  const zip = globalThis.zip;
+  const chunks = [];
+  const ui = setup({
+    window: { addEventListener() {}, showSaveFilePicker: async () => ({
+      createWritable: async () => new WritableStream({ write(chunk) { chunks.push(chunk); } })
+    }) },
+    AbortController, DOMException, WritableStream, TransformStream, zip
+  });
+  const source = new zip.ZipWriter(new zip.BlobWriter(), { useWebWorkers: false });
+  await source.add('Labels/Sub/ñ.txt', new zip.TextReader('hello'));
+  await source.add('Labels/Empty/', null, { directory: true });
+  const original = await source.close();
+  ui.setZipLoader(async () => {
+    const sourceReader = new zip.ZipReader(new zip.BlobReader(original), { useWebWorkers: false });
+    const entries = await sourceReader.getEntries();
+    await sourceReader.close();
+    return entries;
+  });
+  ui.guest.collection = { id: 'c' };
+  await ui.openZipExplorer({ id: 'zip', name: 'package.zip' }, true);
+  const nodes = (node) => node ? [node, ...(node.children || []).flatMap(nodes)] : [];
+  const text = (node) => nodes(node).map((child) => child.textContent || '').join(' ').trim();
+  const all = nodes(ui.body).find((node) => node.attributes?.['aria-label'] === 'Select all');
+  all.checked = true; all.listeners.change();
+  await nodes(ui.body).find((node) => node.tag === 'button' && text(node) === 'Download Selected').listeners.click();
+  const reader = new zip.ZipReader(new zip.BlobReader(new Blob(chunks)), { useWebWorkers: false });
+  const result = await reader.getEntries();
+  assert.deepEqual(result.map((item) => item.filename), ['Labels/', 'Labels/Sub/', 'Labels/Sub/ñ.txt', 'Labels/Empty/']);
+  assert.equal(await result[2].getData(new zip.TextWriter(), { useWebWorkers: false }), 'hello');
+  await reader.close();
+});
+
+test('ZIP explorer discards incomplete output when an entry exceeds its declared size', async () => {
+  await import('../../primelinedam/vendor/zip.min.js');
+  let aborted = false;
+  const ui = setup({
+    window: { addEventListener() {}, showSaveFilePicker: async () => ({
+      createWritable: async () => new WritableStream({ write() {}, abort() { aborted = true; } })
+    }) },
+    AbortController, DOMException, WritableStream, TransformStream, zip: globalThis.zip
+  });
+  const entry = {
+    filename: 'Folder/bad.txt', compressedSize: 1, uncompressedSize: 1, signature: 1,
+    async getData(stream) {
+      const writer = stream.getWriter();
+      try { await writer.write(new Uint8Array([1, 2])); await writer.close(); }
+      finally { writer.releaseLock(); }
+    }
+  };
+  ui.setZipLoader(async () => [entry]);
+  ui.guest.collection = { id: 'c' };
+  await ui.openZipExplorer({ id: 'zip', name: 'package.zip' }, true);
+  const nodes = (node) => node ? [node, ...(node.children || []).flatMap(nodes)] : [];
+  const text = (node) => nodes(node).map((child) => child.textContent || '').join(' ').trim();
+  const all = nodes(ui.body).find((node) => node.attributes?.['aria-label'] === 'Select all');
+  all.checked = true; all.listeners.change();
+  await nodes(ui.body).find((node) => node.tag === 'button' && text(node) === 'Download Selected').listeners.click();
+  assert.equal(aborted, true);
 });
 
 test('ZIP extraction checks actual size, CRC and output limits', async () => {

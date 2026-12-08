@@ -135,6 +135,9 @@ input:focus, select:focus, textarea:focus, .paste:focus, button:focus-visible { 
 .lightbox { display: grid; place-items: center; padding: 16px; background: #f3f5f9; }
 .lightbox img { max-width: 100%; max-height: 75vh; object-fit: contain; }
 .selbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 14px; background: #eaf0fa; border-bottom: 1px solid var(--line); color: var(--blue); font-weight: 600; }
+.selection-controls label { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.selection-controls .seg { margin-left: auto; }
+.zip-grid { padding-top: 16px; }
 .drop { position: relative; min-height: 320px; padding: 16px; }
 .drop.over::after { content: "Drop files or folders to upload"; position: absolute; inset: 8px; display: grid; place-items: center; border: 2px dashed var(--blue); border-radius: 12px; background: rgba(234, 240, 250, .9); color: var(--blue); font-weight: 700; font-size: 16px; z-index: 5; pointer-events: none; }
 .upload-drop-hint { margin: 0 16px 16px; padding: 14px; border: 1px dashed #c9d1de; border-radius: 10px; text-align: center; color: var(--muted); }
@@ -167,8 +170,8 @@ input:focus, select:focus, textarea:focus, .paste:focus, button:focus-visible { 
 .ft.vid { background: #3f4fb0; } .ft.doc { background: #2c6fbb; } .ft.xls { background: #1d7a46; }
 table.list { width: 100%; border-collapse: collapse; }
 .explorer-files table.list { table-layout: fixed; }
-.explorer-files .admin-list th:nth-child(3), .explorer-files .guest-list th:nth-child(2) { width: 90px; }
-.explorer-files .admin-list th:nth-child(4), .explorer-files .guest-list th:nth-child(3) { width: 120px; }
+.explorer-files .admin-list th:nth-child(3), .explorer-files .guest-list th:nth-child(3) { width: 90px; }
+.explorer-files .admin-list th:nth-child(4), .explorer-files .guest-list th:nth-child(4) { width: 120px; }
 .explorer-files .admin-list th:last-child { width: 88px; }
 .explorer-files .guest-list th:last-child { width: 54px; }
 .explorer-files .list .item-name { min-width: 0; overflow-wrap: anywhere; }
@@ -285,8 +288,8 @@ table.list .nm span { overflow: hidden; text-overflow: ellipsis; white-space: no
 @media (max-width: 600px) {
   .explorer-files .admin-list :is(th, td):nth-child(3),
   .explorer-files .admin-list :is(th, td):nth-child(4),
-  .explorer-files .guest-list :is(th, td):nth-child(2),
-  .explorer-files .guest-list :is(th, td):nth-child(3) { display: none; }
+  .explorer-files .guest-list :is(th, td):nth-child(3),
+  .explorer-files .guest-list :is(th, td):nth-child(4) { display: none; }
 }
 
 /* Mockup alignment */

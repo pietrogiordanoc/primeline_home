@@ -83,7 +83,7 @@ const api = async (action, data = {}, signal) => {
 const post = async (url, data, signal) => {
   const response = await fetch(url, {
     method: 'POST', credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data || {}), signal
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data || {}), signal, signal
   });
   const body = await response.json().catch(() => ({}));
   return { ok: response.ok, status: response.status, body };
@@ -1173,6 +1173,23 @@ function visibleItems() {
   return rows.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name, undefined, { numeric: true }) : a.type === 'folder' ? -1 : 1));
 }
 
+function selectionControls(rows, selected, key, redraw, download, extra = []) {
+  const all = h('input', { type: 'checkbox', checked: rows.length > 0 && rows.every((row) => selected.has(key(row))),
+    disabled: !rows.length, 'aria-label': 'Select all' });
+  all.indeterminate = rows.some((row) => selected.has(key(row))) && !all.checked;
+  all.addEventListener('change', () => {
+    rows.forEach((row) => all.checked ? selected.add(key(row)) : selected.delete(key(row)));
+    redraw();
+  });
+  const chosen = rows.filter((row) => selected.has(key(row)));
+  return h('div', { class: 'selbar selection-controls' },
+    h('label', {}, all, ' Select All'),
+    h('span', {}, `${selected.size} selected`),
+    selected.size ? h('button', { class: 'btn small', onClick: () => { selected.clear(); redraw(); } }, 'Deselect All') : null,
+    selected.size ? h('button', { class: 'btn small', onClick: () => download(chosen) }, icon('download'), 'Download Selected') : null,
+    ...extra);
+}
+
 function artworkPackages(items, download) {
   const packages = items.filter((item) => item.type === 'file' && extOf(item.name) === 'zip' && item.completeArtworkPackage);
   if (!packages.length) return null;
@@ -1188,7 +1205,7 @@ function renderExplorer() {
   const collection = state.collection;
   if (!collection) { go('collections'); return; }
   const search = h('input', { type: 'text', placeholder: 'Search files', value: state.search });
-  search.addEventListener('input', () => { state.search = search.value; renderItems(); });
+  search.addEventListener('input', () => { state.search = search.value; state.selected.clear(); renderItems(); });
 
   const modeButton = (mode, ic, label) => h('button', {
     class: state.mode === mode ? 'on' : '', 'aria-label': label,
@@ -1234,7 +1251,7 @@ function renderExplorer() {
     pickFiles, pickFolder);
 
   const body = h('div', { class: 'drop', id: 'drop' });
-  const selbar = h('div', { class: 'selbar', id: 'selbar', hidden: true });
+  const selbar = h('div', { id: 'selbar' });
   const panel = h('div', { class: 'panel explorer-files' }, toolbar, selbar, body,
     h('div', { class: 'upload-drop-hint' }, 'Drag & drop files or folders here'));
   const workspace = h('div', { class: 'explorer-workspace' },
@@ -1276,7 +1293,7 @@ function renderItems() {
   const body = document.getElementById('drop');
   if (!body) return;
   const rows = visibleItems();
-  updateSelbar();
+  updateSelbar(rows.filter((item) => (item.parentId || null) === state.parentId));
   if (!rows.length) {
     body.replaceChildren(h('div', { class: 'empty' },
       h('h3', {}, state.search ? 'No matching files' : 'This folder is empty'),
@@ -1287,12 +1304,11 @@ function renderItems() {
   const open = (item) => (item.type === 'folder' ? navigate(item.id) : openViewer(item));
 
   if (state.mode === 'list') {
-    const all = h('input', { type: 'checkbox', checked: rows.every((r) => state.selected.has(r.id)), 'aria-label': 'Select all' });
-    all.addEventListener('change', () => { rows.forEach((r) => (all.checked ? state.selected.add(r.id) : state.selected.delete(r.id))); renderItems(); });
     body.replaceChildren(h('table', { class: 'list admin-list' },
-      h('thead', {}, h('tr', {}, h('th', { style: 'width:32px' }, all), h('th', {}, 'Name'), h('th', {}, 'Size'), h('th', {}, 'Modified'), h('th', {}))),
+      h('thead', {}, h('tr', {}, h('th', { style: 'width:32px' }), h('th', {}, 'Name'), h('th', {}, 'Size'), h('th', {}, 'Modified'), h('th', {}))),
       h('tbody', {}, rows.map((item) => {
-        const check = h('input', { type: 'checkbox', checked: state.selected.has(item.id) });
+        const check = h('input', { type: 'checkbox', checked: state.selected.has(item.id),
+          disabled: (item.parentId || null) !== state.parentId, 'aria-label': `Select ${item.name}` });
         check.addEventListener('change', () => toggle(item.id, check.checked));
         return h('tr', {},
           h('td', {}, check),
@@ -1310,7 +1326,8 @@ function renderItems() {
   }
 
   body.replaceChildren(h('div', { class: 'grid' }, rows.map((item) => {
-    const check = h('input', { type: 'checkbox', class: 'chk', checked: state.selected.has(item.id), 'aria-label': `Select ${item.name}` });
+    const check = h('input', { type: 'checkbox', class: 'chk', checked: state.selected.has(item.id),
+      disabled: (item.parentId || null) !== state.parentId, 'aria-label': `Select ${item.name}` });
     check.addEventListener('click', (event) => event.stopPropagation());
     check.addEventListener('change', () => toggle(item.id, check.checked));
     const preview = h('div', { class: 'pv' }, item.thumbUrl ? assetThumbnail(item) : fileBadge(item));
@@ -1321,24 +1338,17 @@ function renderItems() {
   })));
 }
 
-function updateSelbar() {
+function updateSelbar(rows) {
   const bar = document.getElementById('selbar');
   if (!bar) return;
   const selected = [...state.selected].map(itemById).filter(Boolean);
-  bar.hidden = !selected.length;
-  if (!selected.length) return;
-  const files = selected.filter((item) => item.type === 'file');
-  bar.replaceChildren(...[
-    h('span', {}, `${selected.length} selected`),
-    h('span', { style: 'flex:1' }),
-    selected.length === 1 && selected[0].type === 'folder'
-      ? h('button', { class: 'btn small', onClick: () => downloadFolder(selected[0], state.collection.id, api) }, icon('download'), 'Download')
-      : files.length ? h('button', { class: 'btn small', onClick: () => downloadItems(files) }, icon('download'), 'Download') : null,
+  const extra = selected.length ? [
     selected.length === 1 ? h('button', { class: 'btn small', onClick: () => renameItem(selected[0]) }, icon('edit'), 'Rename') : null,
     h('button', { class: 'btn small', onClick: () => moveItems(selected) }, icon('move'), 'Move'),
-    h('button', { class: 'btn small danger', onClick: () => deleteItems(selected) }, icon('trash'), 'Delete'),
-    h('button', { class: 'btn small', onClick: () => { state.selected.clear(); renderItems(); } }, 'Clear')
-  ].filter(Boolean));
+    h('button', { class: 'btn small danger', onClick: () => deleteItems(selected) }, icon('trash'), 'Delete')
+  ] : [];
+  bar.replaceChildren(selectionControls(rows, state.selected, (item) => item.id, renderItems,
+    (items) => downloadSelection(items, state.collection.id, api, (item) => downloadItems([item])), extra));
 }
 
 const reloadExplorer = async () => {
@@ -1415,12 +1425,19 @@ const folderDownloadButton = (item, collectionId, request) => h('button', {
 }, icon('download'));
 
 const MEMORY_ZIP_LIMIT = 64 * 1024 * 1024;
-const downloadFolder = guard(async (folder, collectionId, request) => {
+const downloadSelection = (items, collectionId, request, singleDownload) => {
+  if (items.length === 1 && items[0].type === 'file') return singleDownload(items[0]);
+  return downloadArchive(items, collectionId, request);
+};
+const downloadFolder = (folder, collectionId, request) => downloadArchive([{ ...folder, type: 'folder' }], collectionId, request);
+const downloadArchive = guard(async (items, collectionId, request) => {
+  if (!items.length) return;
+  const name = items.length === 1 ? items[0].name : 'Selected items';
   let handle;
   if (typeof window.showSaveFilePicker === 'function') {
     try {
       handle = await window.showSaveFilePicker({
-        suggestedName: `${folder.name}.zip`,
+        suggestedName: `${name}.zip`,
         types: [{ description: 'ZIP archive', accept: { 'application/zip': ['.zip'] } }]
       });
     } catch (error) {
@@ -1432,7 +1449,7 @@ const downloadFolder = guard(async (folder, collectionId, request) => {
   const progress = h('progress', { max: 1, value: 0, 'aria-label': 'Folder download progress' });
   const status = h('p', {}, 'Preparing folder...');
   const dialog = openModal({
-    title: `Download ${folder.name}`,
+    title: `Download ${name}`,
     onClose: () => controller.abort(),
     body: h('div', { class: 'modal-b' }, status, progress),
     footer: h('div', { class: 'modal-f' },
@@ -1441,7 +1458,17 @@ const downloadFolder = guard(async (folder, collectionId, request) => {
   let output;
   let complete = false;
   try {
-    const manifest = await request('folder.download', { collectionId, id: folder.id }, controller.signal);
+    const entries = [];
+    for (const item of items) {
+      if (item.type === 'folder') {
+        const manifest = await request('folder.download', { collectionId, id: item.id }, controller.signal);
+        entries.push(...manifest.entries);
+      } else {
+        if (!Number.isSafeInteger(item.size) || item.size < 0) throw new Error(`File size is unavailable: ${item.name}.`);
+        entries.push({ id: item.id, type: 'file', path: item.name, size: item.size });
+      }
+    }
+    const manifest = { name, entries };
     const files = manifest.entries.filter((entry) => entry.type === 'file');
     const total = files.reduce((sum, entry) => sum + entry.size, 0);
     if (!handle && total > MEMORY_ZIP_LIMIT) {
@@ -1689,6 +1716,8 @@ const openZipExplorer = guard(async (item, isGuest) => {
   let nodes = new Map();
   let folder = '';
   let selected = null;
+  const selection = new Set();
+  let mode = localStorage.getItem('dam-mode') || 'grid';
   let busy = false;
   const clearPreview = () => {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -1796,9 +1825,103 @@ const openZipExplorer = guard(async (item, isGuest) => {
       }
     }
   });
+  const downloadSelected = guard(async (chosen) => {
+    if (busy || !chosen.length) return;
+    if (chosen.length === 1 && !chosen[0].directory) return download(chosen[0]);
+    const included = [...nodes.values()].filter((node) =>
+      chosen.some((root) => node.path === root.path || (root.directory && node.path.startsWith(`${root.path}/`))));
+    const files = included.filter((node) => !node.directory);
+    const total = files.reduce((sum, node) => sum + node.entry.uncompressedSize, 0);
+    if (!Number.isSafeInteger(total) || total > ZIP_EXTRACT_LIMIT ||
+        files.some((node) => node.entry.encrypted || !Number.isSafeInteger(node.entry.uncompressedSize) ||
+          node.entry.uncompressedSize < 0 || !Number.isSafeInteger(node.entry.compressedSize) ||
+          node.entry.compressedSize < 0 || node.entry.compressedSize > ZIP_EXTRACT_LIMIT)) {
+      throw new Error('The selected files are encrypted or too large to extract here. Download the original ZIP instead.');
+    }
+    let handle;
+    if (typeof window.showSaveFilePicker === 'function') {
+      try { handle = await window.showSaveFilePicker({ suggestedName: 'Selected items.zip',
+        types: [{ description: 'ZIP archive', accept: { 'application/zip': ['.zip'] } }] }); }
+      catch (error) { if (error.name === 'AbortError') return; throw error; }
+    }
+    if (controller.signal.aborted) return;
+    if (!handle && total > MEMORY_ZIP_LIMIT) throw new Error('The selection is too large for this browser. Use Chrome or Edge to save it directly.');
+    busy = true;
+    const extraction = new AbortController();
+    const cancelExtraction = () => extraction.abort();
+    controller.signal.addEventListener('abort', cancelExtraction, { once: true });
+    let output;
+    let complete = false;
+    try {
+      operation.textContent = 'Preparing selected files...';
+      const entries = await loadZipArchive(item, collectionId, request, controller.signal, 'download');
+      zipTree(entries);
+      const byName = new Map(entries.filter((entry) => !entry.directory).map((entry) => [entry.filename, entry]));
+      const chunks = [];
+      let written = 0;
+      output = handle ? await handle.createWritable() : new WritableStream({
+        write(chunk) {
+          written += chunk.byteLength;
+          if (written > MEMORY_ZIP_LIMIT) throw new Error('The selection is too large for this browser. Use Chrome or Edge to save it directly.');
+          chunks.push(chunk);
+        }
+      });
+      const writer = new zip.ZipWriter(output, { zip64: true, level: 0, useWebWorkers: false });
+      for (const node of included) {
+        if (extraction.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+        const path = folder ? node.path.slice(folder.length + 1) : node.path;
+        if (node.directory) {
+          await writer.add(`${path}/`, null, { directory: true, signal: extraction.signal });
+          continue;
+        }
+        operation.textContent = `Extracting ${path}...`;
+        const entry = byName.get(node.entry.filename);
+        if (!entry || entry.uncompressedSize !== node.entry.uncompressedSize ||
+            entry.compressedSize !== node.entry.compressedSize || entry.signature !== node.entry.signature) {
+          throw new Error('The ZIP file changed. Please reopen it.');
+        }
+        const stream = new TransformStream();
+        const tasks = [
+          extractZipEntry(entry, stream.writable, ZIP_EXTRACT_LIMIT, extraction.signal),
+          writer.add(path, stream.readable, { signal: extraction.signal, zip64: true })
+        ];
+        try { await Promise.all(tasks); }
+        catch (error) {
+          extraction.abort();
+          await Promise.allSettled(tasks);
+          throw error;
+        }
+      }
+      if (extraction.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+      await writer.close();
+      complete = true;
+      if (!handle) {
+        const url = URL.createObjectURL(new Blob(chunks, { type: 'application/zip' }));
+        const link = h('a', { href: url, download: 'Selected items.zip' });
+        document.body.append(link); link.click(); link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      }
+      toast('Download ready.');
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      busy = false;
+      controller.signal.removeEventListener('abort', cancelExtraction);
+      operation.textContent = '';
+      if (output && !complete) {
+        try {
+          if (output.locked) throw new Error('The output stream is still locked.');
+          await output.abort();
+        } catch (error) {
+          console.error('Incomplete ZIP could not be discarded.', error);
+          toast('Check the destination for an incomplete file.', true);
+        }
+      }
+    }
+  });
   const draw = () => {
     clearPreview();
-    const showFolder = (path) => { if (!busy) { folder = path; selected = null; draw(); } };
+    const showFolder = (path) => { if (!busy) { folder = path; selected = null; selection.clear(); draw(); } };
     const steps = [{ name: item.name, open: () => showFolder('') }];
     let path = '';
     for (const part of folder ? folder.split('/') : []) {
@@ -1817,20 +1940,38 @@ const openZipExplorer = guard(async (item, isGuest) => {
     } else {
       const rows = [...nodes.values()].filter((node) => node.parent === folder)
         .sort((a, b) => a.directory === b.directory ? a.name.localeCompare(b.name, undefined, { numeric: true }) : a.directory ? -1 : 1);
-      body.append(rows.length ? h('table', { class: 'list' },
-        h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Size'), h('th', {}))),
+      const open = (node) => {
+        if (busy) return;
+        if (node.directory) showFolder(node.path);
+        else { selected = node; draw(); }
+      };
+      const check = (node, tile = false) => {
+        const input = h('input', { type: 'checkbox', class: tile ? 'chk' : '', checked: selection.has(node.path), 'aria-label': `Select ${node.name}` });
+        input.addEventListener('click', (event) => event.stopPropagation());
+        input.addEventListener('change', () => { if (input.checked) selection.add(node.path); else selection.delete(node.path); draw(); });
+        return input;
+      };
+      const toggleMode = (next, symbol, label) => h('button', { class: mode === next ? 'on' : '', 'aria-label': label,
+        onClick: () => { mode = next; draw(); } }, icon(symbol));
+      body.append(selectionControls(rows, selection, (node) => node.path, draw, downloadSelected, [
+        h('div', { class: 'seg' }, toggleMode('grid', 'grid', 'Grid view'), toggleMode('list', 'list', 'List view'))
+      ]));
+      body.append(!rows.length ? h('div', { class: 'empty' }, h('h3', {}, 'This folder is empty')) : mode === 'grid'
+        ? h('div', { class: 'grid zip-grid' }, rows.map((node) =>
+          h('div', { class: `tile${selection.has(node.path) ? ' sel' : ''}`, onClick: () => open(node) },
+            check(node, true), h('div', { class: 'pv' }, fileBadge({ type: node.directory ? 'folder' : 'file', name: node.name })),
+            h('div', { class: 'nm', title: node.name }, node.name),
+            h('div', { class: 'sz' }, node.directory ? 'Folder' : fmtBytes(node.entry.uncompressedSize)))))
+        : h('table', { class: 'list' },
+        h('thead', {}, h('tr', {}, h('th', { style: 'width:32px' }), h('th', {}, 'Name'), h('th', {}, 'Size'), h('th', {}))),
         h('tbody', {}, rows.map((node) => h('tr', {},
+          h('td', {}, check(node)),
           h('td', {}, h('div', { class: 'nm' }, fileBadge({ type: node.directory ? 'folder' : 'file', name: node.name }, true),
-            h('button', { class: 'item-name', onClick: () => {
-              if (busy) return;
-              if (node.directory) showFolder(node.path);
-              else { selected = node; draw(); }
-            } }, node.name))),
+            h('button', { class: 'item-name', onClick: () => open(node) }, node.name))),
           h('td', {}, node.directory ? '—' : fmtBytes(node.entry.uncompressedSize)),
           h('td', { class: 'rowact' }, !node.directory ? h('button', {
             class: 'icon-btn', 'aria-label': `Download ${node.name}`, onClick: () => download(node)
-          }, icon('download')) : null))))) :
-        h('div', { class: 'empty' }, h('h3', {}, 'This folder is empty')));
+          }, icon('download')) : null))))));
     }
     content.replaceChildren(navigationBar(steps), body, operation);
   };
@@ -2421,7 +2562,7 @@ function renderSettings() {
 
 /* ---------- Access and activity ---------- */
 const guest = { session: null, collections: [], groups: [], rootOrder: [], groupId: null, collection: null, items: [], parentId: null,
-  search: '', mode: localStorage.getItem('dam-mode') || 'grid' };
+  search: '', selected: new Set(), mode: localStorage.getItem('dam-mode') || 'grid' };
 
 function renderAccess(isGuest = false) {
   const collections = isGuest ? guest.collections : state.collections;
@@ -2650,6 +2791,7 @@ const openGuestCollection = guard(async (collection) => {
   guest.items = data.items;
   guest.parentId = null;
   guest.search = '';
+  guest.selected.clear();
   renderGuestExplorer();
 });
 
@@ -2662,7 +2804,7 @@ function renderGuestExplorer() {
     folders.unshift(folder);
     id = folder.parentId;
   }
-  const navigate = (id) => { guest.parentId = id; guest.search = ''; renderGuestExplorer(); };
+  const navigate = (id) => { guest.parentId = id; guest.search = ''; guest.selected.clear(); renderGuestExplorer(); };
   const group = guest.groups.find((entry) => entry.id === collection.groupId);
   const showLevel = (groupId) => { guest.groupId = groupId; showGuestCollections(); };
   const steps = [{ name: 'Collections', open: () => showLevel(null) }];
@@ -2673,6 +2815,7 @@ function renderGuestExplorer() {
   const details = { ...collection, fileCount: files.length, totalBytes: files.reduce((total, item) => total + (item.size || 0), 0) };
   const search = h('input', { type: 'text', placeholder: 'Search files', value: guest.search });
   const body = h('div', { class: 'drop' });
+  const selectionBar = h('div');
   const modeButton = (mode, ic, label) => h('button', {
     class: guest.mode === mode ? 'on' : '', 'aria-label': label,
     onClick: () => { guest.mode = mode; localStorage.setItem('dam-mode', mode); renderGuestExplorer(); }
@@ -2684,12 +2827,22 @@ function renderGuestExplorer() {
       : (item.parentId || null) === guest.parentId)
       .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name, undefined, { numeric: true }) : a.type === 'folder' ? -1 : 1));
     const open = (item) => item.type === 'folder' ? navigate(item.id) : openGuestViewer(item);
+    const check = (item, tile = false) => {
+      const input = h('input', { type: 'checkbox', class: tile ? 'chk' : '', checked: guest.selected.has(item.id),
+        disabled: (item.parentId || null) !== guest.parentId, 'aria-label': `Select ${item.name}` });
+      input.addEventListener('click', (event) => event.stopPropagation());
+      input.addEventListener('change', () => { if (input.checked) guest.selected.add(item.id); else guest.selected.delete(item.id); draw(); });
+      return input;
+    };
+    selectionBar.replaceChildren(selectionControls(rows.filter((item) => (item.parentId || null) === guest.parentId), guest.selected, (item) => item.id, draw,
+      (items) => downloadSelection(items, collection.id, visitorApi, downloadGuestItem)));
     if (!rows.length) {
       body.replaceChildren(h('div', { class: 'empty' }, h('h3', {}, query ? 'No matching files' : 'This folder is empty')));
     } else if (guest.mode === 'list') {
       body.replaceChildren(h('table', { class: 'list guest-list' },
-        h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Size'), h('th', {}, 'Modified'), h('th', {}))),
+        h('thead', {}, h('tr', {}, h('th', { style: 'width:32px' }), h('th', {}, 'Name'), h('th', {}, 'Size'), h('th', {}, 'Modified'), h('th', {}))),
         h('tbody', {}, rows.map((item) => h('tr', {},
+          h('td', {}, check(item)),
           h('td', {}, h('div', { class: 'nm' }, item.thumbUrl ? assetThumbnail(item, true, true) : fileBadge(item, true),
             h('button', { class: 'item-name', onClick: () => open(item) }, item.name))),
           h('td', {}, item.type === 'folder' ? '—' : fmtBytes(item.size)),
@@ -2699,7 +2852,8 @@ function renderGuestExplorer() {
               onClick: () => item.type === 'folder' ? downloadFolder(item, collection.id, visitorApi) : downloadGuestItem(item) }, icon('download'))))))));
     } else {
       body.replaceChildren(h('div', { class: 'grid' }, rows.map((item) =>
-        h('div', { class: 'tile guest-tile' },
+        h('div', { class: `tile guest-tile${guest.selected.has(item.id) ? ' sel' : ''}` },
+          check(item, true),
           item.type === 'folder' ? folderDownloadButton(item, collection.id, visitorApi) : null,
           h('div', { class: 'pv' }, item.thumbUrl ? assetThumbnail(item, true) :
             h('button', { class: 'asset-thumb', 'aria-label': `Open ${item.name}`, onClick: () => open(item) }, fileBadge(item))),
@@ -2707,7 +2861,7 @@ function renderGuestExplorer() {
           h('div', { class: 'sz' }, item.type === 'folder' ? 'Folder' : fmtBytes(item.size))))));
     }
   };
-  search.addEventListener('input', () => { guest.search = search.value; draw(); });
+  search.addEventListener('input', () => { guest.search = search.value; guest.selected.clear(); draw(); });
   mainEl.replaceChildren(navigationBar(steps),
     h('div', { class: 'explorer-layout' },
       collectionSidebar(details, (field) => refreshGuestImage(collection.id, field)),
@@ -2716,7 +2870,7 @@ function renderGuestExplorer() {
         h('div', { class: 'panel explorer-files' },
           h('div', { class: 'toolbar' }, h('div', { class: 'search' }, icon('search'), search),
             h('div', { class: 'seg' }, modeButton('grid', 'grid', 'Grid view'), modeButton('list', 'list', 'List view'))),
-          body))));
+          selectionBar, body))));
   draw();
 }
 
