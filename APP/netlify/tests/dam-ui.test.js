@@ -21,10 +21,13 @@ function setup(extra = {}) {
     addEventListener() {}, removeEventListener() {},
     getElementById: () => element('div')
   };
-  const source = readFileSync(new URL('../../primelinedam/dam.js', import.meta.url), 'utf8')
+  let source = readFileSync(new URL('../../primelinedam/dam.js', import.meta.url), 'utf8')
     .replace(/\nstart\(\);\s*$/, '');
+  if (extra.mockPdfJs) {
+    source = source.replace("await import('./vendor/pdf.min.mjs')", 'await globalThis.mockPdfJs()');
+  }
   const context = { document, window: { addEventListener() {} }, localStorage: { getItem: () => null, setItem() {} }, setTimeout() {}, ...extra };
-  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, generatePreview, generateCdrPreview, createCdrViewer, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, state, renderExplorer, collectDropped, jobs, downloadFolder, zipTree, extractZipEntry, loadZipArchive, createFontPreview, isFontFile, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; }, setUploadBusy: () => { running = 3; } };`, context);
+  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, generatePreview, generateCdrPreview, createEmbeddedViewer, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, state, renderExplorer, collectDropped, jobs, downloadFolder, zipTree, extractZipEntry, loadZipArchive, createFontPreview, isFontFile, setPdfPreview: (fn) => { generatePdfPreview = fn; }, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; }, setUploadBusy: () => { running = 3; } };`, context);
   return { ...context.ui, body, document };
 }
 
@@ -419,11 +422,11 @@ test('CDR preview selects the largest page image and falls back to thumbnails', 
   assert.equal(objects.size, 0);
 });
 
-test('CDR custom thumbnails override in-flight previews and closing aborts loading', async () => {
+test('embedded preview custom thumbnails override in-flight work and closing aborts loading', async () => {
   let rejectRequest;
-  const { createCdrViewer } = setup({ AbortController, console: { warn() {} }, URL: { revokeObjectURL() {} } });
+  const { createEmbeddedViewer } = setup({ AbortController, console: { warn() {} }, URL: { revokeObjectURL() {} } });
   const stage = { children: [], replaceChildren(...children) { this.children = children; } };
-  const viewer = createCdrViewer({ type: 'file', name: 'art.cdr', size: 10 }, stage, false);
+  const viewer = createEmbeddedViewer({ type: 'file', name: 'art.cdr', size: 10 }, stage, false);
   viewer.set(null);
   const pending = viewer.show('collection', () => new Promise((resolve, reject) => { rejectRequest = reject; }));
   viewer.set('custom.webp');
@@ -439,6 +442,12 @@ test('CDR custom thumbnails override in-flight previews and closing aborts loadi
   assert.equal(signal.aborted, true);
   rejectRequest(new Error('Cancelled'));
   await closing;
+  const ai = createEmbeddedViewer({ type: 'file', name: 'art.ai', size: 10 }, stage, false);
+  ai.set(null);
+  assert.equal(stage.children[0].className, 'preview-unavailable');
+  ai.set('custom.webp');
+  assert.equal(stage.children[0].attributes.src, 'custom.webp');
+  ai.dispose();
 });
 
 test('AI warning detection recognizes split PDF text without rejecting ordinary artwork', () => {
@@ -446,6 +455,104 @@ test('AI warning detection recognizes split PDF text without rejecting ordinary 
   assert.equal(isIllustratorWarning([{ str: 'This is an Adobe Illustrator File that was saved without PDF' }, { str: 'Content.' }]), true);
   assert.equal(isIllustratorWarning([{ str: 'Archivo de Adobe Illustrator guardado sin contenido PDF' }]), true);
   assert.equal(isIllustratorWarning([{ str: 'Adobe Illustrator artwork' }, { str: 'PDF compatible' }]), false);
+});
+
+test('AI previews prefer PDF artwork and fall back to valid XMP JPEG thumbnails', async () => {
+  const imageNamespace = 'http://ns.adobe.com/xap/1.0/g/img/';
+  const objects = new Map();
+  const { generatePreview, setPdfPreview, document } = setup({
+    Blob, File, atob, console: { warn() {} },
+    URL: {
+      createObjectURL(blob) { objects.set('blob:test', blob); return 'blob:test'; },
+      revokeObjectURL(url) { objects.delete(url); }
+    },
+    Image: class {
+      set src(url) {
+        objects.get(url).arrayBuffer().then((data) => {
+          if (new Uint8Array(data)[3] !== 1) { this.onerror(); return; }
+          this.naturalWidth = 100;
+          this.naturalHeight = 50;
+          this.onload();
+        });
+      }
+    },
+    DOMParser: class {
+      parseFromString(packet) {
+        const values = {
+          image: /<g:image>([\s\S]*?)<\/g:image>/.exec(packet)?.[1],
+          format: /<g:format>([\s\S]*?)<\/g:format>/.exec(packet)?.[1]
+        };
+        const fields = Object.entries(values).filter(([, value]) => value !== undefined).map(([name, value]) => ({
+          namespaceURI: imageNamespace, localName: name, textContent: value, getAttributeNS: () => null
+        }));
+        const entry = { getAttributeNS: () => null, getElementsByTagName: () => fields };
+        const thumbnails = { getElementsByTagNameNS: () => [entry] };
+        return {
+          getElementsByTagName: () => [],
+          getElementsByTagNameNS: (namespace, name) =>
+            namespace === 'http://ns.adobe.com/xap/1.0/' && name === 'Thumbnails' && packet.includes('<a:Thumbnails>')
+              ? [thumbnails] : []
+        };
+      }
+    }
+  });
+  const originalCreate = document.createElement;
+  document.createElement = (tag) => tag === 'canvas' ? {
+    getContext: () => ({ drawImage() {} }),
+    toBlob(callback) { callback(new Blob([`${this.width}x${this.height}`])); }
+  } : originalCreate(tag);
+  const packet = (image, format = 'JPEG') =>
+    `<x:xmpmeta><a:Thumbnails><g:format>${format}</g:format><g:image>\n${image}\n</g:image></a:Thumbnails></x:xmpmeta>`;
+  const valid = packet('/9j/AQ==');
+  const pdf = new Blob(['PDF']);
+  const file = (text) => new File([text], 'design.ai');
+  setPdfPreview(async () => ({ preview: pdf }));
+  assert.equal(await generatePreview(file(valid)), pdf);
+  setPdfPreview(async () => ({ preview: null, xmp: valid }));
+  assert.equal(await (await generatePreview(file('no raw xmp'))).text(), '100x50');
+  setPdfPreview(async () => { throw new Error('Invalid PDF'); });
+  assert.equal(await (await generatePreview(file(valid))).text(), '100x50');
+  assert.equal(await generatePreview(file(packet('not base64!'))), null);
+  assert.equal(await generatePreview(file(packet('/9j/AQ==', 'PNG'))), null);
+  assert.equal(await generatePreview(file(packet('bm90IGpwZWc='))), null);
+  assert.equal(await generatePreview(file(packet('/9j/Ag=='))), null);
+  assert.equal(await generatePreview(file(valid.replace('a:Thumbnails', 'a:Other'))), null);
+  assert.equal(objects.size, 0);
+});
+
+test('AI keeps a successful PDF preview when PDF.js cleanup fails', async () => {
+  let metadataCalls = 0;
+  const warnings = [];
+  const preview = new Blob(['rendered']);
+  const { generatePreview, document } = setup({
+    Blob, clearTimeout() {}, console: { warn: (...args) => warnings.push(args) },
+    mockPdfJs: async () => ({
+      GlobalWorkerOptions: {},
+      getDocument: () => ({
+        promise: Promise.resolve({
+          getPage: async () => ({
+            getTextContent: async () => ({ items: [] }),
+            getViewport: () => ({ width: 1, height: 1 }),
+            render: () => ({ promise: Promise.resolve() })
+          }),
+          getMetadata: async () => { metadataCalls += 1; throw new Error('Unexpected XMP read'); }
+        }),
+        destroy: async () => { throw new Error('Cleanup failed'); }
+      })
+    })
+  });
+  const originalCreate = document.createElement;
+  document.createElement = (tag) => tag === 'canvas' ? {
+    getContext: () => ({ getImageData: () => ({ data: [10, 20, 30, 255] }) }),
+    toBlob(callback) { callback(preview); }
+  } : originalCreate(tag);
+  const file = {
+    name: 'art.ai', size: 4, arrayBuffer: async () => new ArrayBuffer(4),
+    text: async () => { throw new Error('Unexpected XMP read'); }
+  };
+  assert.equal(await generatePreview(file), preview);
+  assert.equal(metadataCalls, 0);
+  assert.match(warnings[0][0], /cleanup failed/);
 });
 
 test('Adobe preview validation rejects blank, transparent and invalid output', () => {

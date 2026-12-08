@@ -285,23 +285,20 @@ async function generatePsdPreview(file) {
   });
 }
 
-async function generatePreview(file, signal) {
-  const ext = extOf(file.name);
-  if (!canGeneratePreview(file.name, file.size)) return null;
+async function generatePdfPreview(file, ext) {
+  const pdfjs = await import('./vendor/pdf.min.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc = '/primelinedam/vendor/pdf.worker.min.mjs';
+  const task = pdfjs.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false, maxImageSize: 16 * 1000 * 1000 });
+  let timer;
+  let pdf;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('Preview timed out.')), 20000);
+  });
   try {
-    if (PREVIEW_IMAGE_EXTENSIONS.has(ext)) return await optimizeImage(file, 1200, 40 * 1000 * 1000);
-    if (ext === 'psd') return await generatePsdPreview(file);
-    if (ext === 'cdr') return await generateCdrPreview(file, signal);
-    const pdfjs = await import('./vendor/pdf.min.mjs');
-    pdfjs.GlobalWorkerOptions.workerSrc = '/primelinedam/vendor/pdf.worker.min.mjs';
-    const task = pdfjs.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false, maxImageSize: 16 * 1000 * 1000 });
-    let timer;
+    let preview;
     try {
-      const timeout = new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Preview timed out.')), 20000);
-      });
-      return await Promise.race([(async () => {
-        const pdf = await task.promise;
+      preview = await Promise.race([(async () => {
+        pdf = await task.promise;
         const page = await pdf.getPage(1);
         if (ext === 'ai' && isIllustratorWarning((await page.getTextContent()).items)) return null;
         const original = page.getViewport({ scale: 1 });
@@ -317,10 +314,98 @@ async function generatePreview(file, signal) {
         if (!result) throw new Error('Preview image could not be created.');
         return result;
       })(), timeout]);
-    } finally {
-      clearTimeout(timer);
-      await task.destroy();
+    } catch (error) {
+      if (ext !== 'ai') throw error;
+      console.warn('AI PDF preview unavailable:', error.message);
     }
+    if (preview || ext !== 'ai' || !pdf) return { preview, xmp: null };
+    try {
+      const metadata = await Promise.race([pdf.getMetadata(), timeout]);
+      return { preview: null, xmp: metadata.metadata?.getRaw() || null };
+    } catch (error) {
+      console.warn('AI PDF metadata unavailable:', error.message);
+      return { preview: null, xmp: null };
+    }
+  } finally {
+    clearTimeout(timer);
+    if (ext === 'ai') {
+      try { await task.destroy(); }
+      catch (error) { console.warn('AI PDF preview cleanup failed:', error.message); }
+    } else await task.destroy();
+  }
+}
+
+const XMP_NAMESPACE = 'http://ns.adobe.com/xap/1.0/';
+const XMP_IMAGE_NAMESPACE = 'http://ns.adobe.com/xap/1.0/g/img/';
+const RDF_NAMESPACE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
+const XMP_PACKET_LIMIT = 4 * 1024 * 1024;
+const XMP_IMAGE_LIMIT = 2 * 1024 * 1024;
+
+async function xmpThumbnail(text) {
+  const rootPattern = /<((?:[A-Za-z_][\w.-]*:)?(?:xmpmeta|RDF))(?=[\s>])/g;
+  let match;
+  while ((match = rootPattern.exec(text))) {
+    const close = `</${match[1]}>`;
+    const end = text.indexOf(close, match.index);
+    if (end < 0 || end + close.length - match.index > XMP_PACKET_LIMIT) continue;
+    rootPattern.lastIndex = end + close.length;
+    const packet = text.slice(match.index, rootPattern.lastIndex);
+    if (/<!DOCTYPE/i.test(packet)) continue;
+    const xml = new DOMParser().parseFromString(packet, 'application/xml');
+    if (xml.getElementsByTagName('parsererror').length) continue;
+    for (const thumbnails of xml.getElementsByTagNameNS(XMP_NAMESPACE, 'Thumbnails')) {
+      for (const entry of thumbnails.getElementsByTagNameNS(RDF_NAMESPACE, 'li')) {
+        const nodes = [entry, ...entry.getElementsByTagName('*')];
+        const field = (name) => {
+          for (const node of nodes) {
+            if (node.namespaceURI === XMP_IMAGE_NAMESPACE && node.localName === name) return node.textContent;
+            const value = node.getAttributeNS(XMP_IMAGE_NAMESPACE, name);
+            if (value !== null) return value;
+          }
+          return null;
+        };
+        const format = field('format');
+        const encoded = field('image');
+        if ((format && format.trim().toUpperCase() !== 'JPEG') || !encoded || encoded.length > XMP_IMAGE_LIMIT * 2) continue;
+        const base64 = encoded.replace(/[\t\n\r ]/g, '');
+        if (!base64 || base64.length > Math.ceil(XMP_IMAGE_LIMIT / 3) * 4 ||
+            !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) continue;
+        try {
+          const binary = atob(base64);
+          if (binary.length < 4 || binary.length > XMP_IMAGE_LIMIT ||
+              binary.charCodeAt(0) !== 0xff || binary.charCodeAt(1) !== 0xd8 || binary.charCodeAt(2) !== 0xff) continue;
+          const bytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+          const image = await loadImage(new Blob([bytes], { type: 'image/jpeg' }));
+          if (!image.naturalWidth || !image.naturalHeight || image.naturalWidth * image.naturalHeight > 16 * 1000 * 1000) continue;
+          return await imageToWebp(image, 1200, 16 * 1000 * 1000);
+        } catch (error) {
+          console.warn('AI XMP thumbnail unavailable:', error.message);
+        }
+      }
+    }
+  }
+  return null;
+}
+
+async function generatePreview(file, signal) {
+  const ext = extOf(file.name);
+  if (!canGeneratePreview(file.name, file.size)) return null;
+  try {
+    if (PREVIEW_IMAGE_EXTENSIONS.has(ext)) return await optimizeImage(file, 1200, 40 * 1000 * 1000);
+    if (ext === 'psd') return await generatePsdPreview(file);
+    if (ext === 'cdr') return await generateCdrPreview(file, signal);
+    let pdfResult;
+    try { pdfResult = await generatePdfPreview(file, ext); }
+    catch (error) {
+      if (ext !== 'ai') throw error;
+      console.warn('AI PDF preview unavailable:', error.message);
+    }
+    if (pdfResult?.preview || ext !== 'ai') return pdfResult?.preview || null;
+    if (signal?.aborted) return null;
+    const fromPdf = pdfResult?.xmp ? await xmpThumbnail(pdfResult.xmp) : null;
+    if (fromPdf || signal?.aborted) return fromPdf;
+    return await xmpThumbnail(await file.text());
   } catch (error) {
     console.warn(`Preview unavailable for ${ext.toUpperCase()} file:`, error.message);
     return null;
@@ -1911,7 +1996,7 @@ const loadFontFile = async (item, collectionId, request, signal) => {
   return blob.arrayBuffer();
 };
 
-function createCdrViewer(item, stage, isGuest) {
+function createEmbeddedViewer(item, stage, isGuest) {
   const controller = new AbortController();
   let version = 0;
   let objectUrl = null;
@@ -1919,7 +2004,11 @@ function createCdrViewer(item, stage, isGuest) {
     version += 1;
     if (objectUrl) URL.revokeObjectURL(objectUrl);
     objectUrl = null;
-    if (!url) { stage.replaceChildren(fileBadge(item)); return; }
+    if (!url) {
+      if (extOf(item.name) === 'ai') showAdobeStage(stage, item, null, isGuest);
+      else stage.replaceChildren(fileBadge(item));
+      return;
+    }
     const image = h('img', { src: url, alt: item.name });
     const current = version;
     let retried = false;
@@ -1945,9 +2034,10 @@ function createCdrViewer(item, stage, isGuest) {
       stage.replaceChildren(h('p', {}, 'Generating preview...'));
       try {
         const { url } = await request('asset.sign', { collectionId, id: item.id, mode: 'view' }, controller.signal);
+        const label = `${extOf(item.name).toUpperCase()} file`;
         const blob = await boundedBlob(await fetch(url, { signal: controller.signal, credentials: 'omit' }),
-          PREVIEW_MAX_BYTES, controller.signal, 'CDR file');
-        if (blob.size !== item.size) throw new Error('The CDR file changed. Please reopen it.');
+          PREVIEW_MAX_BYTES, controller.signal, label);
+        if (blob.size !== item.size) throw new Error(`The ${label} changed. Please reopen it.`);
         const preview = await generatePreview(new File([blob], item.name), controller.signal);
         if (controller.signal.aborted || current !== version) return;
         if (!preview) { set(null); return; }
@@ -1976,8 +2066,8 @@ const openViewer = guard(async (item, showDetails = false) => {
   const isPdf = !isAdobe && !isCdr && (item.mime === 'application/pdf' || extOf(item.name) === 'pdf');
   const isImage = !isAdobe && !isCdr && BROWSER_IMAGES.test(item.mime || '');
   const fontPreview = isFontFile(item.name) ? createFontPreview(item, stage) : null;
-  const cdrPreview = isCdr ? createCdrViewer(item, stage, false) : null;
-  if (cdrPreview) cdrPreview.set(item.thumbUrl);
+  const embeddedPreview = isCdr || extOf(item.name) === 'ai' ? createEmbeddedViewer(item, stage, false) : null;
+  if (embeddedPreview) embeddedPreview.set(item.thumbUrl);
   else if (!fontPreview) {
     if (isAdobe) showAdobeStage(stage, item, item.thumbUrl);
     else if (isImage || isPdf) {
@@ -1991,7 +2081,7 @@ const openViewer = guard(async (item, showDetails = false) => {
   const packageCheckbox = extOf(item.name) === 'zip'
     ? h('input', { type: 'checkbox', checked: Boolean(item.completeArtworkPackage) }) : null;
   const thumb = createPasteZone({ label: 'Custom thumbnail', maxDimension: 1200, existingUrl: item.thumbPath ? item.thumbUrl : null,
-    onChange: isAdobe ? (url) => showAdobeStage(stage, item, url) : cdrPreview?.set });
+    onChange: embeddedPreview?.set || (isAdobe ? (url) => showAdobeStage(stage, item, url) : undefined) });
   activeZone = thumb;
   const previewId = crypto.randomUUID();
   const replaceInput = h('input', { type: 'file', hidden: true });
@@ -2003,7 +2093,7 @@ const openViewer = guard(async (item, showDetails = false) => {
   const dialog = openModal({
     title: item.name,
     wide: true,
-    onClose: () => { thumb.dispose(); fontPreview?.dispose(); cdrPreview?.dispose(); },
+    onClose: () => { thumb.dispose(); fontPreview?.dispose(); embeddedPreview?.dispose(); },
     body: h('div', { class: 'viewer' }, stage,
       h('div', { class: 'side-info' },
         h('div', { class: 'kv' }, h('span', {}, 'Size'), h('b', {}, fmtBytes(item.size))),
@@ -2050,7 +2140,7 @@ const openViewer = guard(async (item, showDetails = false) => {
       h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'), save)
   });
   if (fontPreview) guard(() => fontPreview.show((signal) => loadFontFile(item, state.collection.id, api, signal)))();
-  if (cdrPreview && !item.thumbUrl) guard(() => cdrPreview.show(state.collection.id, api))();
+  if (embeddedPreview && !item.thumbUrl) guard(() => embeddedPreview.show(state.collection.id, api))();
   save.addEventListener('click', guard(async () => {
     save.disabled = true;
     try {
@@ -2191,10 +2281,12 @@ function pumpPreviews() {
         const { url } = await api('asset.sign', { collectionId: job.collectionId, id: job.asset.id, mode: 'view' });
         const response = await fetch(url);
         if (!response.ok) throw new Error('The original file could not be read.');
-        const blob = extOf(job.asset.name) === 'cdr'
-          ? await boundedBlob(response, PREVIEW_MAX_BYTES, new AbortController().signal, 'CDR file')
+        const embedded = ['ai', 'cdr'].includes(extOf(job.asset.name));
+        const label = `${extOf(job.asset.name).toUpperCase()} file`;
+        const blob = embedded
+          ? await boundedBlob(response, PREVIEW_MAX_BYTES, new AbortController().signal, label)
           : await response.blob();
-        if (extOf(job.asset.name) === 'cdr' && blob.size !== job.asset.size) throw new Error('The CDR file changed.');
+        if (embedded && blob.size !== job.asset.size) throw new Error(`The ${label} changed.`);
         file = new File([blob], job.asset.name, { type: job.asset.mime });
       }
       const preview = await generatePreview(file);
@@ -2641,8 +2733,8 @@ const openGuestViewer = guard(async (item) => {
   const isCdr = extOf(item.name) === 'cdr';
   const isPdf = !isAdobe && !isCdr && (item.mime === 'application/pdf' || extOf(item.name) === 'pdf');
   const fontPreview = isFontFile(item.name) ? createFontPreview(item, stage) : null;
-  const cdrPreview = isCdr ? createCdrViewer(item, stage, true) : null;
-  if (cdrPreview) cdrPreview.set(item.thumbUrl);
+  const embeddedPreview = isCdr || extOf(item.name) === 'ai' ? createEmbeddedViewer(item, stage, true) : null;
+  if (embeddedPreview) embeddedPreview.set(item.thumbUrl);
   else if (!fontPreview) {
     if (isAdobe) showAdobeStage(stage, item, item.thumbUrl, true);
     else if (BROWSER_IMAGES.test(item.mime || '') || isPdf) {
@@ -2652,7 +2744,7 @@ const openGuestViewer = guard(async (item) => {
   }
   const dialog = openModal({
     title: item.name, wide: true,
-    onClose: () => { fontPreview?.dispose(); cdrPreview?.dispose(); },
+    onClose: () => { fontPreview?.dispose(); embeddedPreview?.dispose(); },
     body: h('div', { class: 'viewer' }, stage, h('div', { class: 'side-info' },
       h('div', { class: 'kv' }, h('span', {}, 'Size'), h('b', {}, fmtBytes(item.size))),
       item.sharedNote ? h('div', { class: 'kv' }, h('span', {}, 'Notes'), h('p', {}, item.sharedNote)) : null,
@@ -2660,7 +2752,7 @@ const openGuestViewer = guard(async (item) => {
     footer: h('div', { class: 'modal-f' }, h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'))
   });
   if (fontPreview) guard(() => fontPreview.show((signal) => loadFontFile(item, guest.collection.id, visitorApi, signal)))();
-  if (cdrPreview && !item.thumbUrl) guard(() => cdrPreview.show(guest.collection.id, visitorApi))();
+  if (embeddedPreview && !item.thumbUrl) guard(() => embeddedPreview.show(guest.collection.id, visitorApi))();
 });
 
 /* ---------- Start ---------- */
