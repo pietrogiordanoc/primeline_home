@@ -442,10 +442,21 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
       return { ok: true };
     },
 
-    async 'preview.commit'({ collectionId, kind, path, assetId, clear = false }) {
+    async 'preview.commit'({ collectionId, kind, path, assetId, clear = false, automatic = false, sourcePath }) {
       const collection = await getCollection(collectionId);
       if (!['cover', 'logo', 'thumb'].includes(kind)) fail('Invalid preview type.');
-      const target = kind === 'thumb' ? await getAsset(collection.id, assetId) : collection;
+      if (typeof automatic !== 'boolean' || (automatic && (kind !== 'thumb' || clear))) fail('Invalid preview type.');
+      let record;
+      if (automatic) {
+        await getAsset(collection.id, assetId);
+        record = await assets.getWithMetadata(assetKey(collection.id, assetId), { type: 'json' });
+        if (!record?.data || record.data.type !== 'file' || record.data.status !== 'ready' ||
+            record.data.path !== sourcePath || record.data.thumbPath) {
+          return { skipped: true };
+        }
+        if (!record.etag) fail('Automatic preview could not be safely saved.', 503);
+      }
+      const target = automatic ? record.data : kind === 'thumb' ? await getAsset(collection.id, assetId) : collection;
       const field = kind === 'cover' ? 'coverPath' : kind === 'logo' ? 'logoPath' : 'thumbPath';
       const previous = target[field];
       if (clear) {
@@ -463,7 +474,10 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
         target[field] = path;
       }
       target.updatedAt = now();
-      if (kind === 'thumb') await saveAsset(target);
+      if (automatic) {
+        const result = await assets.setJSON(assetKey(collection.id, assetId), target, { onlyIfMatch: record.etag });
+        if (result?.modified !== true) return { skipped: true };
+      } else if (kind === 'thumb') await saveAsset(target);
       collection.pendingPreviews = (collection.pendingPreviews || []).filter((pending) => pending !== path);
       if (previous && previous !== target[field] && !collection.pendingPreviews.includes(previous)) {
         collection.pendingPreviews.push(previous);

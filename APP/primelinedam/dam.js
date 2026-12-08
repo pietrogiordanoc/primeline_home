@@ -137,10 +137,11 @@ const loadImage = (blob) => new Promise((resolve, reject) => {
   img.src = url;
 });
 
-const optimizeImage = async (blob, maxDimension) => {
+const optimizeImage = async (blob, maxDimension, maxPixels = Infinity) => {
   const img = await loadImage(blob);
   const width = img.naturalWidth || 800;
   const height = img.naturalHeight || 600;
+  if (width * height > maxPixels) throw new Error('Image dimensions exceed the preview limit.');
   const scale = Math.min(1, maxDimension / Math.max(width, height));
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(width * scale));
@@ -200,14 +201,16 @@ const runTus = (file, ticket, { onProgress, fingerprint } = {}) => {
   };
 };
 
-const uploadPreview = async (blob, collectionId, kind, assetId, uploadId = crypto.randomUUID()) => {
+const uploadPreview = async (blob, collectionId, kind, assetId, uploadId = crypto.randomUUID(), options = {}) => {
   const ticket = await api('preview.init', { collectionId, kind, uploadId });
   const upload = runTus(blob, ticket);
   let uploaded = false;
   try {
     await upload.promise;
     uploaded = true;
-    return await api('preview.commit', { collectionId, kind, assetId, path: ticket.path });
+    const result = await api('preview.commit', { collectionId, kind, assetId, path: ticket.path, ...options });
+    if (result.skipped) await api('preview.discard', { collectionId, path: ticket.path });
+    return result;
   } catch (error) {
     const cleanupErrors = [];
     if (!uploaded) {
@@ -219,6 +222,47 @@ const uploadPreview = async (blob, collectionId, kind, assetId, uploadId = crypt
     throw error;
   }
 };
+
+const PREVIEW_MAX_BYTES = 40 * 1024 * 1024;
+const PREVIEW_IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'svg']);
+const canGeneratePreview = (name, size) => size > 0 && size <= PREVIEW_MAX_BYTES &&
+  (PREVIEW_IMAGE_EXTENSIONS.has(extOf(name)) || ['pdf', 'ai'].includes(extOf(name)));
+
+async function generatePreview(file) {
+  const ext = extOf(file.name);
+  if (!canGeneratePreview(file.name, file.size)) return null;
+  try {
+    if (PREVIEW_IMAGE_EXTENSIONS.has(ext)) return await optimizeImage(file, 1200, 40 * 1000 * 1000);
+    const pdfjs = await import('./vendor/pdf.min.mjs');
+    pdfjs.GlobalWorkerOptions.workerSrc = '/primelinedam/vendor/pdf.worker.min.mjs';
+    const task = pdfjs.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false, maxImageSize: 16 * 1000 * 1000 });
+    let timer;
+    try {
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Preview timed out.')), 20000);
+      });
+      return await Promise.race([(async () => {
+        const pdf = await task.promise;
+        const page = await pdf.getPage(1);
+        const original = page.getViewport({ scale: 1 });
+        const viewport = page.getViewport({ scale: Math.min(1, 1200 / Math.max(original.width, original.height)) });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.ceil(viewport.width));
+        canvas.height = Math.max(1, Math.ceil(viewport.height));
+        await page.render({ canvasContext: canvas.getContext('2d'), canvas, viewport }).promise;
+        const result = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', 0.86));
+        if (!result) throw new Error('Preview image could not be created.');
+        return result;
+      })(), timeout]);
+    } finally {
+      clearTimeout(timer);
+      await task.destroy();
+    }
+  } catch (error) {
+    console.warn(`Preview unavailable for ${ext.toUpperCase()} file:`, error.message);
+    return null;
+  }
+}
 
 /* ---------- State ---------- */
 const state = {
@@ -925,7 +969,9 @@ function renderItems() {
         check.addEventListener('change', () => toggle(item.id, check.checked));
         return h('tr', {},
           h('td', {}, check),
-          h('td', {}, h('div', { class: 'nm', onClick: () => open(item) }, fileBadge(item, true), h('span', {}, item.name))),
+          h('td', {}, h('div', { class: 'nm' },
+            item.thumbUrl ? assetThumbnail(item, false, true) : fileBadge(item, true),
+            h('button', { class: 'item-name', onClick: () => open(item) }, item.name))),
           h('td', {}, item.type === 'folder' ? '—' : fmtBytes(item.size)),
           h('td', {}, fmtDate(item.updatedAt)),
           h('td', { class: 'rowact' },
@@ -939,7 +985,7 @@ function renderItems() {
     const check = h('input', { type: 'checkbox', class: 'chk', checked: state.selected.has(item.id), 'aria-label': `Select ${item.name}` });
     check.addEventListener('click', (event) => event.stopPropagation());
     check.addEventListener('change', () => toggle(item.id, check.checked));
-    const preview = h('div', { class: 'pv' }, item.thumbUrl ? h('img', { src: item.thumbUrl, alt: '', loading: 'lazy' }) : fileBadge(item));
+    const preview = h('div', { class: 'pv' }, item.thumbUrl ? assetThumbnail(item) : fileBadge(item));
     return h('div', { class: `tile${state.selected.has(item.id) ? ' sel' : ''}`, onClick: () => open(item) },
       check, preview, h('div', { class: 'nm', title: item.name }, item.name),
       h('div', { class: 'sz' }, item.type === 'folder' ? 'Folder' : fmtBytes(item.size)));
@@ -1032,6 +1078,48 @@ const downloadItems = guard(async (items) => {
 });
 
 /* ---------- Viewer ---------- */
+async function refreshAssetThumbnail(item, isGuest) {
+  const collectionId = isGuest ? guest.collection.id : item.collectionId;
+  const data = isGuest
+    ? await visitorApi('asset.list', { collectionId })
+    : await api('asset.list', { collectionId });
+  if (isGuest && guest.collection?.id === collectionId) guest.items = data.items;
+  return data.items.find((entry) => entry.id === item.id)?.thumbUrl;
+}
+
+function assetThumbnail(item, isGuest = false, small = false) {
+  const image = h('img', { src: item.thumbUrl, alt: '', loading: 'lazy' });
+  let retried = false;
+  image.addEventListener('error', guard(async () => {
+    if (retried) { image.replaceWith(fileBadge(item, small)); return; }
+    retried = true;
+    const url = await refreshAssetThumbnail(item, isGuest);
+    if (url && url !== image.src) image.src = url;
+    else image.replaceWith(fileBadge(item, small));
+  }));
+  return h('button', { type: 'button', class: `asset-thumb${small ? ' small' : ''}`,
+    'aria-label': `Preview ${item.name}`, onClick: (event) => {
+      event.stopPropagation();
+      openAssetLightbox(item, isGuest);
+    } }, image);
+}
+
+function openAssetLightbox(item, isGuest) {
+  const image = guestImage(item.thumbUrl, () => refreshAssetThumbnail(item, isGuest));
+  image.alt = item.name;
+  const stage = h('div', { class: 'asset-lightbox' }, image);
+  const zoom = h('input', { type: 'range', min: '100', max: '400', step: '25', value: '100', 'aria-label': 'Preview zoom' });
+  const setZoom = () => {
+    const baseWidth = Math.min(image.naturalWidth, stage.clientWidth - 32, (window.innerHeight * 0.65) * image.naturalWidth / image.naturalHeight);
+    if (baseWidth > 0) image.style.width = `${baseWidth * Number(zoom.value) / 100}px`;
+  };
+  image.addEventListener('load', setZoom);
+  zoom.addEventListener('input', setZoom);
+  const dialog = openModal({ title: item.name, wide: true, body: stage,
+    footer: h('div', { class: 'modal-f zoom-controls' },
+      h('label', {}, 'Zoom ', zoom), h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close')) });
+}
+
 const openViewer = guard(async (item) => {
   const stage = h('div', { class: 'stage' }, fileBadge(item));
   const isPdf = item.mime === 'application/pdf' || extOf(item.name) === 'pdf';
@@ -1064,6 +1152,25 @@ const openViewer = guard(async (item) => {
           h('button', { class: 'btn small', onClick: () => downloadItems([item]) }, icon('download'), 'Download'),
           h('button', { class: 'btn small', onClick: () => { dialog.close(); renameItem(item); } }, icon('edit'), 'Rename'),
           h('button', { class: 'btn small', onClick: () => replaceInput.click() }, icon('swap'), 'Replace'),
+          canGeneratePreview(item.name, item.size) ? h('button', {
+            class: 'btn small', disabled: Boolean(item.thumbPath), title: item.thumbPath ? 'Remove the existing thumbnail before generating a new one.' : '',
+            onClick: guard(async (event) => {
+              const button = event.currentTarget;
+              button.disabled = true;
+              button.textContent = 'Generating…';
+              try {
+                const generated = await queuePreview(item.collectionId, item);
+                if (generated) {
+                  dialog.close();
+                  await reloadExplorer();
+                  toast('Preview generated.');
+                } else toast('No preview is available, or a thumbnail was already assigned.');
+              } finally {
+                button.disabled = false;
+                button.textContent = 'Generate Preview';
+              }
+            })
+          }, icon('image'), 'Generate Preview') : null,
           BROWSER_IMAGES.test(item.mime || '') ? h('button', { class: 'btn small', onClick: guard(async () => {
             const { url } = await api('asset.sign', { collectionId: state.collection.id, id: item.id, mode: 'view' });
             if (item.size > 40 * 1024 * 1024) throw new Error('This image is too large to use as a cover. Paste a smaller preview instead.');
@@ -1103,6 +1210,8 @@ const openViewer = guard(async (item) => {
 
 /* ---------- Upload queue ---------- */
 const jobs = [];
+const previewJobs = [];
+let previewRunning = false;
 const MAX_PARALLEL = 3;
 let running = 0;
 let trayOpen = true;
@@ -1158,7 +1267,7 @@ function pump() {
     const job = jobs.find((entry) => entry.status === 'queued');
     if (!job) break;
     running += 1;
-    runJob(job).finally(() => { running -= 1; pump(); });
+    runJob(job).finally(() => { running -= 1; pump(); pumpPreviews(); });
   }
 }
 
@@ -1182,9 +1291,14 @@ async function runJob(job) {
     await job.tus.promise;
     job.status = 'finishing';
     renderTray();
-    await api('upload.complete', { collectionId: job.collectionId, assetId: ticket.assetId });
+    const { asset } = await api('upload.complete', { collectionId: job.collectionId, assetId: ticket.assetId });
     job.loaded = job.file.size;
     job.status = 'done';
+    if (!asset.thumbPath && canGeneratePreview(asset.name, asset.size)) {
+      queuePreview(job.collectionId, asset, job.file).catch((error) => {
+        if (!(error instanceof AuthError)) toast(`Preview for ${asset.name} could not be saved: ${error.message}`, true);
+      });
+    }
     scheduleRefresh();
   } catch (error) {
     if (job.status === 'canceling') { await cleanupJob(job); return; }
@@ -1194,6 +1308,41 @@ async function runJob(job) {
     job.tus = null;
     renderTray();
   }
+}
+
+function queuePreview(collectionId, asset, file = null) {
+  return new Promise((resolve, reject) => {
+    previewJobs.push({ collectionId, asset, file, resolve, reject });
+    pumpPreviews();
+  });
+}
+
+function pumpPreviews() {
+  if (previewRunning || running || !previewJobs.length) return;
+  previewRunning = true;
+  const job = previewJobs.shift();
+  setTimeout(async () => {
+    try {
+      let file = job.file;
+      if (!file) {
+        const { url } = await api('asset.sign', { collectionId: job.collectionId, id: job.asset.id, mode: 'view' });
+        const response = await fetch(url);
+        if (!response.ok) throw new Error('The original file could not be read.');
+        file = new File([await response.blob()], job.asset.name, { type: job.asset.mime });
+      }
+      const preview = await generatePreview(file);
+      if (!preview) { job.resolve(false); return; }
+      const result = await uploadPreview(preview, job.collectionId, 'thumb', job.asset.id, crypto.randomUUID(),
+        { automatic: true, sourcePath: job.asset.path });
+      scheduleRefresh();
+      job.resolve(!result.skipped);
+    } catch (error) {
+      job.reject(error);
+    } finally {
+      previewRunning = false;
+      pumpPreviews();
+    }
+  }, 0);
 }
 
 const friendlyError = (error) => {
@@ -1565,13 +1714,12 @@ function renderGuestExplorer() {
     guest.parentId === null ? artworkPackages(guest.items, downloadGuestItem) : null,
     h('div', { class: 'panel' }, h('div', { class: 'toolbar' }, navigationBar(steps)),
       h('div', { class: 'drop' }, rows.length ? h('div', { class: 'grid' }, rows.map((item) =>
-        h('button', { class: 'tile guest-tile', onClick: () => item.type === 'folder' ? navigate(item.id) : openGuestViewer(item) },
-          h('div', { class: 'pv' }, item.thumbUrl ? guestImage(item.thumbUrl, async () => {
-            const data = await visitorApi('asset.list', { collectionId: collection.id });
-            if (guest.collection?.id === collection.id) guest.items = data.items;
-            return data.items.find((entry) => entry.id === item.id)?.thumbUrl;
-          }) : fileBadge(item)),
-          h('div', { class: 'nm', title: item.name }, item.name),
+        h('div', { class: 'tile guest-tile' },
+          h('div', { class: 'pv' }, item.thumbUrl ? assetThumbnail(item, true) :
+            h('button', { class: 'asset-thumb', 'aria-label': `Open ${item.name}`,
+              onClick: () => item.type === 'folder' ? navigate(item.id) : openGuestViewer(item) }, fileBadge(item))),
+          h('button', { class: 'nm item-name', title: item.name,
+            onClick: () => item.type === 'folder' ? navigate(item.id) : openGuestViewer(item) }, item.name),
           h('div', { class: 'sz' }, item.type === 'folder' ? 'Folder' : fmtBytes(item.size))))) :
         h('div', { class: 'empty' }, h('h3', {}, 'This folder is empty'))))].filter(Boolean));
 }

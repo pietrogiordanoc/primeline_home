@@ -22,7 +22,7 @@ function setup() {
   const source = readFileSync(new URL('../../primelinedam/dam.js', import.meta.url), 'utf8')
     .replace(/\nstart\(\);\s*$/, '');
   const context = { document, window: { addEventListener() {} }, localStorage: { getItem: () => null }, setTimeout() {} };
-  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, navigationBar, collectionCard, groupCard };`, context);
+  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, navigationBar, collectionCard, groupCard, canGeneratePreview };`, context);
   return { ...context.ui, body };
 }
 
@@ -38,6 +38,16 @@ test('both collection images open the corresponding lightbox and single-image co
   assert.equal(modal.attributes['aria-label'], 'Logo / Artwork Preview');
   assert.equal(modal.children[1].children[0].attributes.src, 'artwork.webp');
   assert.equal(collectionImages({ name: 'Artwork', logoUrl: 'artwork.webp' }, async () => null, 'collection-thumbs').children.length, 1);
+});
+
+test('automatic preview eligibility respects supported formats and size limits', () => {
+  const { canGeneratePreview } = setup();
+  for (const name of ['design.ai', 'document.pdf', 'photo.jpg', 'photo.png', 'photo.webp', 'art.svg']) {
+    assert.equal(canGeneratePreview(name, 100), true);
+    assert.equal(canGeneratePreview(name, 40 * 1024 * 1024 + 1), false);
+  }
+  assert.equal(canGeneratePreview('design.psd', 100), false);
+  assert.equal(canGeneratePreview('empty.pdf', 0), false);
 });
 
 test('collection and group cards omit descriptions while retaining names and counts', () => {

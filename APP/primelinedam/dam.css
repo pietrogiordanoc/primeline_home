@@ -128,6 +128,15 @@ input:focus, select:focus, textarea:focus, .paste:focus, button:focus-visible { 
 .tile.sel { border-color: var(--blue); box-shadow: 0 0 0 2px rgba(30, 69, 133, .2); }
 .tile .pv { aspect-ratio: 4 / 3; background: #f3f5f9; display: grid; place-items: center; overflow: hidden; }
 .tile .pv img { width: 100%; height: 100%; object-fit: contain; }
+.asset-thumb { display: grid; place-items: center; width: 100%; height: 100%; min-width: 0; border: 0; padding: 0; background: transparent; }
+.asset-thumb.small { width: 48px; height: 40px; flex: none; }
+.asset-thumb img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.item-name { border: 0; background: transparent; padding: 0; text-align: left; font-weight: inherit; overflow-wrap: anywhere; }
+.guest-tile .item-name { width: 100%; }
+.asset-lightbox { height: min(70vh, 680px); overflow: auto; display: flex; align-items: safe center; justify-content: safe center; padding: 16px; background: #f3f5f9; }
+.asset-lightbox img { flex: none; max-width: none; height: auto; object-fit: contain; }
+.zoom-controls { align-items: center; }
+.zoom-controls label { display: flex; align-items: center; gap: 8px; margin-right: auto; }
 .tile .nm { padding: 9px 11px 2px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile .sz { padding: 0 11px 10px; color: var(--muted); font-size: 12px; }
 .tile .chk { position: absolute; top: 8px; left: 8px; width: 18px; height: 18px; z-index: 2; accent-color: var(--blue); }

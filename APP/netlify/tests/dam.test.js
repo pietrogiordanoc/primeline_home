@@ -4,12 +4,15 @@ import { DamError, createDam } from '../shared/dam.js';
 
 const memoryStore = () => {
   const data = new Map();
+  const versions = new Map();
   return {
     data,
     async get(key) { return data.has(key) ? JSON.parse(data.get(key)) : null; },
+    async getWithMetadata(key) { return data.has(key) ? { data: JSON.parse(data.get(key)), etag: versions.get(key) } : null; },
     async setJSON(key, value, options = {}) {
-      if (options.onlyIfNew && data.has(key)) return { modified: false };
+      if ((options.onlyIfNew && data.has(key)) || (options.onlyIfMatch && versions.get(key) !== options.onlyIfMatch)) return { modified: false };
       data.set(key, JSON.stringify(value));
+      versions.set(key, String(Number(versions.get(key) || 0) + 1));
       return { modified: true };
     },
     async delete(key) { data.delete(key); },
@@ -180,6 +183,69 @@ test('failed previews can be discarded without deleting committed images', async
   storage.objects.set(pending.path, 30);
   await dam('collection.delete', { id: collection.id });
   assert.equal(storage.objects.size, 0);
+});
+
+test('automatic previews never replace manual previews or attach to a changed file', async () => {
+  const { dam, storage, stores } = setup();
+  const { collection } = await dam('collection.save', { name: 'Artwork' });
+  const ticket = await dam('upload.init', { collectionId: collection.id, name: 'art.pdf', size: 5 });
+  storage.objects.set(ticket.path, 5);
+  const { asset } = await dam('upload.complete', { collectionId: collection.id, assetId: ticket.assetId });
+  const automatic = await dam('preview.init', { collectionId: collection.id, kind: 'thumb' });
+  storage.objects.set(automatic.path, 10);
+  assert.equal((await dam('preview.commit', {
+    collectionId: collection.id, kind: 'thumb', assetId: asset.id, path: automatic.path,
+    automatic: true, sourcePath: 'old-path'
+  })).skipped, true);
+  const manual = await dam('preview.init', { collectionId: collection.id, kind: 'thumb' });
+  storage.objects.set(manual.path, 10);
+  await dam('preview.commit', { collectionId: collection.id, kind: 'thumb', assetId: asset.id, path: manual.path });
+  assert.equal((await dam('preview.commit', {
+    collectionId: collection.id, kind: 'thumb', assetId: asset.id, path: automatic.path,
+    automatic: true, sourcePath: asset.path
+  })).skipped, true);
+  assert.equal((await stores.assets.get(`${collection.id}/${asset.id}`)).thumbPath, manual.path);
+  await dam('preview.discard', { collectionId: collection.id, path: automatic.path });
+  assert.equal(storage.objects.has(manual.path), true);
+});
+
+test('automatic preview commit uses conditional writes when a manual preview is assigned concurrently', async () => {
+  const { dam, storage, stores } = setup();
+  const { collection } = await dam('collection.save', { name: 'Artwork' });
+  const ticket = await dam('upload.init', { collectionId: collection.id, name: 'art.pdf', size: 5 });
+  storage.objects.set(ticket.path, 5);
+  const { asset } = await dam('upload.complete', { collectionId: collection.id, assetId: ticket.assetId });
+  const preview = await dam('preview.init', { collectionId: collection.id, kind: 'thumb' });
+  storage.objects.set(preview.path, 10);
+  const key = `${collection.id}/${asset.id}`;
+  const setJSON = stores.assets.setJSON;
+  stores.assets.setJSON = async (id, value, options = {}) => {
+    if (options.onlyIfMatch) {
+      await setJSON(id, { ...await stores.assets.get(id), thumbPath: 'manual-preview' });
+    }
+    return setJSON(id, value, options);
+  };
+  const result = await dam('preview.commit', {
+    collectionId: collection.id, kind: 'thumb', assetId: asset.id, path: preview.path,
+    automatic: true, sourcePath: asset.path
+  });
+  assert.equal(result.skipped, true);
+  assert.equal((await stores.assets.get(key)).thumbPath, 'manual-preview');
+});
+
+test('automatic preview is committed for the unchanged file without an existing thumbnail', async () => {
+  const { dam, storage } = setup();
+  const { collection } = await dam('collection.save', { name: 'Artwork' });
+  const ticket = await dam('upload.init', { collectionId: collection.id, name: 'art.pdf', size: 5 });
+  storage.objects.set(ticket.path, 5);
+  const { asset } = await dam('upload.complete', { collectionId: collection.id, assetId: ticket.assetId });
+  const preview = await dam('preview.init', { collectionId: collection.id, kind: 'thumb' });
+  storage.objects.set(preview.path, 10);
+  await dam('preview.commit', { collectionId: collection.id, kind: 'thumb', assetId: asset.id,
+    path: preview.path, automatic: true, sourcePath: asset.path });
+  const { items } = await dam('asset.list', { collectionId: collection.id });
+  assert.equal(items[0].thumbPath, preview.path);
+  assert.equal(storage.objects.has(ticket.path), true);
 });
 
 test('a preview remains tracked if cleanup fails', async () => {

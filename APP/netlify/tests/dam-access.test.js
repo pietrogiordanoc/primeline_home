@@ -193,7 +193,7 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   const draft = '44444444-4444-4444-8444-444444444444';
   await stores.collections.setJSON(draft, { id: draft, groupId: hiddenGroup, name: 'Draft', status: 'draft' });
   await stores.assets.setJSON(`${A}/${F}`, { id: F, collectionId: A, type: 'file', status: 'ready', name: 'test.pdf',
-    path: `dam/${A}/${F}/test.pdf`, note: 'secret', pendingPath: 'secret', size: 23, mime: 'application/pdf' });
+    path: `dam/${A}/${F}/test.pdf`, thumbPath: `dam/${A}/previews/test.webp`, note: 'secret', pendingPath: 'secret', size: 23, mime: 'application/pdf' });
   const zip = '55555555-5555-4555-8555-555555555555';
   await stores.assets.setJSON(`${A}/${zip}`, { id: zip, collectionId: A, type: 'file', status: 'ready', name: 'artwork.zip',
     path: `dam/${A}/${zip}/artwork.zip`, completeArtworkPackage: true, size: 10 });
@@ -223,6 +223,7 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   assert.equal(files.items[0].note, undefined);
   assert.equal(files.items[0].path, undefined);
   assert.equal(files.items[0].pendingPath, undefined);
+  assert.equal(files.items[0].thumbUrl, `https://storage.test/dam/${A}/previews/test.webp`);
   assert.equal(files.items.find((item) => item.id === zip).completeArtworkPackage, true);
   assert.equal((await call('asset.sign', { collectionId: B, id: F, mode: 'download' })).statusCode, 404);
   assert.equal((await call('asset.sign', { collectionId: A, id: F, mode: 'download' })).statusCode, 200);
