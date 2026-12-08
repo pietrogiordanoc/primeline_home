@@ -157,6 +157,22 @@ test('folders keep structure, block self-moves and delete storage objects recurs
   assert.equal((await dam('asset.list', { collectionId: collection.id })).items.length, 0);
 });
 
+test('folder download lists only ready descendants with exact paths and empty folders', async () => {
+  const { dam, storage } = setup();
+  const { collection } = await dam('collection.save', { name: 'Packaging' });
+  const { folders } = await dam('folder.ensure', { collectionId: collection.id, paths: ['Artwork', 'Artwork/Sub Folder', 'Artwork/Empty', 'Other'] });
+  const ticket = await dam('upload.init', { collectionId: collection.id, parentId: folders['Artwork/Sub Folder'], name: 'ñ artwork.ai', size: 5 });
+  storage.objects.set(ticket.path, 5);
+  await dam('upload.complete', { collectionId: collection.id, assetId: ticket.assetId });
+  await dam('upload.init', { collectionId: collection.id, parentId: folders.Artwork, name: 'pending.pdf', size: 3 });
+  const manifest = await dam('folder.download', { collectionId: collection.id, id: folders.Artwork });
+  assert.deepEqual(manifest.entries.map((entry) => entry.path).sort(),
+    ['Artwork/', 'Artwork/Empty/', 'Artwork/Sub Folder/', 'Artwork/Sub Folder/ñ artwork.ai'].sort());
+  assert.equal(manifest.entries.find((entry) => entry.type === 'file').size, 5);
+  assert.ok(manifest.entries.every((entry) => !('storagePath' in entry) && !('url' in entry)));
+  await assert.rejects(dam('folder.download', { collectionId: collection.id, id: ticket.assetId }), /Folder not found/);
+});
+
 test('only uploaded ZIP files can be marked as artwork packages', async () => {
   const { dam, storage } = setup();
   const { collection } = await dam('collection.save', { name: 'Artwork' });

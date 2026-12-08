@@ -155,6 +155,7 @@ input:focus, select:focus, textarea:focus, .paste:focus, button:focus-visible { 
 .tile .nm { padding: 9px 11px 2px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile .sz { padding: 0 11px 10px; color: var(--muted); font-size: 12px; }
 .tile .chk { position: absolute; top: 8px; left: 8px; width: 18px; height: 18px; z-index: 2; accent-color: var(--blue); }
+.tile .folder-download { position: absolute; top: 5px; right: 5px; z-index: 2; background: #fff; }
 .ft { display: inline-grid; place-items: center; width: 52px; height: 60px; border-radius: 10px; color: #fff; font-weight: 800; font-size: 13px; letter-spacing: .4px; background: #7b879c; position: relative; }
 .ft.sm { width: 30px; height: 34px; font-size: 9px; border-radius: 7px; }
 .ft.folder { background: none; color: #d9a441; }

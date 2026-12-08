@@ -37,6 +37,7 @@ const cookie = (result, name) => result.multiValueHeaders['Set-Cookie'].find((c)
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
 const F = '33333333-3333-4333-8333-333333333333';
+const FOLDER = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const adminCookie = 'admin=1';
 
 const setup = () => {
@@ -153,8 +154,9 @@ test('administrator collection visits and download requests are logged; preview 
   const stores = { collections: new Store(), assets: new Store(), settings: new Store() };
   await stores.collections.setJSON(A, { id: A, name: 'Collection', status: 'published' });
   await stores.assets.setJSON(`${A}/${F}`, {
-    id: F, collectionId: A, type: 'file', status: 'ready', name: 'file.pdf', path: `dam/${A}/${F}/file.pdf`
+    id: F, collectionId: A, parentId: FOLDER, type: 'file', status: 'ready', name: 'file.pdf', size: 10, path: `dam/${A}/${F}/file.pdf`
   });
+  await stores.assets.setJSON(`${A}/${FOLDER}`, { id: FOLDER, collectionId: A, type: 'folder', status: 'ready', name: 'Folder' });
   const admin = createDamAdminHandler({
     authorize: async () => ({ ok: true }),
     openAccessStores: async () => s.stores,
@@ -168,9 +170,11 @@ test('administrator collection visits and download requests are logged; preview 
   });
   assert.equal((await admin(request('asset.list', { collectionId: A }))).statusCode, 200);
   assert.equal((await admin(request('asset.sign', { collectionId: A, id: F, mode: 'download' }))).statusCode, 200);
+  assert.equal((await admin(request('folder.download', { collectionId: A, id: FOLDER }))).statusCode, 200);
   const events = body(await s.call('activity.list', {}, adminCookie)).events;
   assert.ok(events.some((event) => event.type === 'collection_visit' && event.collectionId === A));
   assert.ok(events.some((event) => event.type === 'download_requested' && event.assetId === F));
+  assert.ok(events.some((event) => event.type === 'download_requested' && event.assetId === FOLDER));
   const created = await s.call('preview.create', { role: 'visitor' }, adminCookie);
   const redeemed = await s.call('preview.redeem', { token: body(created).token });
   const preview = cookie(redeemed, '__Host-pl-dam-visitor');
@@ -194,7 +198,8 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   const draft = '44444444-4444-4444-8444-444444444444';
   await stores.collections.setJSON(draft, { id: draft, groupId: hiddenGroup, name: 'Draft', status: 'draft' });
   await stores.assets.setJSON(`${A}/${F}`, { id: F, collectionId: A, type: 'file', status: 'ready', name: 'test.pdf',
-    path: `dam/${A}/${F}/test.pdf`, thumbPath: `dam/${A}/previews/test.webp`, note: 'secret', pendingPath: 'secret', size: 23, mime: 'application/pdf' });
+    parentId: FOLDER, path: `dam/${A}/${F}/test.pdf`, thumbPath: `dam/${A}/previews/test.webp`, note: 'secret', pendingPath: 'secret', size: 23, mime: 'application/pdf' });
+  await stores.assets.setJSON(`${A}/${FOLDER}`, { id: FOLDER, collectionId: A, type: 'folder', status: 'ready', name: 'Folder' });
   const zip = '55555555-5555-4555-8555-555555555555';
   await stores.assets.setJSON(`${A}/${zip}`, { id: zip, collectionId: A, type: 'file', status: 'ready', name: 'artwork.zip',
     path: `dam/${A}/${zip}/artwork.zip`, completeArtworkPackage: true, size: 10 });
@@ -240,6 +245,11 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   assert.equal(files.items.find((item) => item.id === psd).thumbUrl, null);
   assert.equal(files.items.find((item) => item.id === ai).thumbUrl, null);
   assert.equal((await call('asset.sign', { collectionId: B, id: F, mode: 'download' })).statusCode, 404);
+  assert.equal((await call('folder.download', { collectionId: B, id: FOLDER })).statusCode, 404);
+  const manifest = await call('folder.download', { collectionId: A, id: FOLDER });
+  assert.equal(manifest.statusCode, 200);
+  assert.deepEqual(body(manifest).entries.map((item) => item.path), ['Folder/', 'Folder/test.pdf']);
+  assert.equal((await call('folder.download', { collectionId: A, id: F })).statusCode, 404);
   assert.equal((await call('asset.sign', { collectionId: A, id: F, mode: 'download' })).statusCode, 200);
   assert.ok(signed.every((path) => path.startsWith(`dam/${A}/`)));
   const events = body(await s.call('activity.list', {}, adminCookie)).events;
@@ -249,5 +259,6 @@ test('visitor API filters unpublished and unauthorized collections and never exp
     event.targetEmail === 'reader@example.com' && event.scope === 'selected'));
   assert.ok(events.some((event) => event.type === 'collection_visit' && event.email === 'reader@example.com'));
   assert.ok(events.some((event) => event.type === 'download_requested' && event.assetId === F));
+  assert.ok(events.some((event) => event.type === 'download_requested' && event.assetId === FOLDER));
   assert.equal((await s.call('activity.list', {}, session)).statusCode, 403);
 });

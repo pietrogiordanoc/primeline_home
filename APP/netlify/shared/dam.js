@@ -56,6 +56,36 @@ export const mapLimit = async (items, limit, worker) => {
   return results;
 };
 
+export const folderDownloadManifest = (rows, collectionId, folderId) => {
+  const ready = rows.filter((item) => item?.collectionId === collectionId &&
+    item.status === 'ready' && ['file', 'folder'].includes(item.type));
+  const folder = ready.find((item) => item.id === folderId && item.type === 'folder');
+  if (!folder) fail('Folder not found.', 404);
+  const children = new Map();
+  for (const item of ready) {
+    if (!children.has(item.parentId)) children.set(item.parentId, []);
+    children.get(item.parentId).push(item);
+  }
+  const entries = [];
+  const pending = [{ item: folder, prefix: '' }];
+  const visited = new Set();
+  while (pending.length) {
+    const { item, prefix } = pending.pop();
+    if (visited.has(item.id)) fail('Folder structure is invalid.', 409);
+    visited.add(item.id);
+    if (validName(item.name) !== item.name) fail('Folder contains an invalid name.', 409);
+    const path = `${prefix}${item.name}`;
+    if (item.type === 'file') {
+      if (!Number.isSafeInteger(item.size) || item.size < 0) fail('File size is unavailable.', 409);
+      entries.push({ id: item.id, type: item.type, path, size: item.size });
+    } else {
+      entries.push({ id: item.id, type: item.type, path: `${path}/` });
+      for (const child of children.get(item.id) || []) pending.push({ item: child, prefix: `${path}/` });
+    }
+  }
+  return { name: folder.name, entries };
+};
+
 export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now() }) => {
   const { collections, assets, settings, groups } = stores;
 
@@ -597,6 +627,11 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
       await removeObjects(victims.flatMap((asset) => [asset.path, asset.thumbPath, asset.pendingPath]));
       await mapLimit(victims, READ_CONCURRENCY, (asset) => assets.delete(assetKey(collection.id, asset.id)));
       return { deleted: victims.length };
+    },
+
+    async 'folder.download'({ collectionId, id }) {
+      const collection = await getCollection(collectionId);
+      return folderDownloadManifest(await listAssets(collection.id), collection.id, id);
     },
 
     async 'asset.sign'({ collectionId, id, mode = 'view' }) {

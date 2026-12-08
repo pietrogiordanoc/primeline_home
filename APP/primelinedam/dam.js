@@ -66,12 +66,12 @@ const toast = (message, isError = false) => {
 
 class AuthError extends Error {}
 
-const api = async (action, data = {}) => {
+const api = async (action, data = {}, signal) => {
   const response = await fetch('/api/dam/admin', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action, ...data })
+    body: JSON.stringify({ action, ...data }), signal
   });
   const body = await response.json().catch(() => ({}));
   if (response.status === 401) { showLogin(); throw new AuthError('Session expired.'); }
@@ -80,10 +80,10 @@ const api = async (action, data = {}) => {
   return body;
 };
 
-const post = async (url, data) => {
+const post = async (url, data, signal) => {
   const response = await fetch(url, {
     method: 'POST', credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data || {})
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data || {}), signal
   });
   const body = await response.json().catch(() => ({}));
   return { ok: response.ok, status: response.status, body };
@@ -95,8 +95,8 @@ const accessApi = async (action, data = {}) => {
   return result.body;
 };
 
-const visitorApi = async (action, data = {}) => {
-  const result = await post('/api/dam/visitor', { action, ...data });
+const visitorApi = async (action, data = {}, signal) => {
+  const result = await post('/api/dam/visitor', { action, ...data }, signal);
   if (result.status === 401) { showLogin(); throw new AuthError('Session expired.'); }
   if (!result.ok) throw new Error(result.body.error || 'Request failed.');
   return result.body;
@@ -1208,7 +1208,8 @@ function renderItems() {
           h('td', {}, item.type === 'folder' ? '—' : fmtBytes(item.size)),
           h('td', {}, fmtDate(item.updatedAt)),
           h('td', { class: 'rowact' },
-            item.type === 'file' ? h('button', { class: 'icon-btn', 'aria-label': 'Download', onClick: () => downloadItems([item]) }, icon('download')) : null,
+            h('button', { class: 'icon-btn', 'aria-label': `Download ${item.name}`,
+              onClick: () => item.type === 'folder' ? downloadFolder(item, state.collection.id, api) : downloadItems([item]) }, icon('download')),
             h('button', { class: 'icon-btn', 'aria-label': 'Rename', onClick: () => renameItem(item) }, icon('edit'))));
       }))));
     return;
@@ -1220,7 +1221,8 @@ function renderItems() {
     check.addEventListener('change', () => toggle(item.id, check.checked));
     const preview = h('div', { class: 'pv' }, item.thumbUrl ? assetThumbnail(item) : fileBadge(item));
     return h('div', { class: `tile${state.selected.has(item.id) ? ' sel' : ''}`, onClick: () => open(item) },
-      check, preview, h('div', { class: 'nm', title: item.name }, item.name),
+      check, item.type === 'folder' ? folderDownloadButton(item, state.collection.id, api) : null,
+      preview, h('div', { class: 'nm', title: item.name }, item.name),
       h('div', { class: 'sz' }, item.type === 'folder' ? 'Folder' : fmtBytes(item.size)));
   })));
 }
@@ -1232,14 +1234,17 @@ function updateSelbar() {
   bar.hidden = !selected.length;
   if (!selected.length) return;
   const files = selected.filter((item) => item.type === 'file');
-  bar.replaceChildren(
+  bar.replaceChildren(...[
     h('span', {}, `${selected.length} selected`),
     h('span', { style: 'flex:1' }),
-    files.length ? h('button', { class: 'btn small', onClick: () => downloadItems(files) }, icon('download'), 'Download') : null,
+    selected.length === 1 && selected[0].type === 'folder'
+      ? h('button', { class: 'btn small', onClick: () => downloadFolder(selected[0], state.collection.id, api) }, icon('download'), 'Download')
+      : files.length ? h('button', { class: 'btn small', onClick: () => downloadItems(files) }, icon('download'), 'Download') : null,
     selected.length === 1 ? h('button', { class: 'btn small', onClick: () => renameItem(selected[0]) }, icon('edit'), 'Rename') : null,
     h('button', { class: 'btn small', onClick: () => moveItems(selected) }, icon('move'), 'Move'),
     h('button', { class: 'btn small danger', onClick: () => deleteItems(selected) }, icon('trash'), 'Delete'),
-    h('button', { class: 'btn small', onClick: () => { state.selected.clear(); renderItems(); } }, 'Clear'));
+    h('button', { class: 'btn small', onClick: () => { state.selected.clear(); renderItems(); } }, 'Clear')
+  ].filter(Boolean));
 }
 
 const reloadExplorer = async () => {
@@ -1307,6 +1312,107 @@ const downloadItems = guard(async (items) => {
     link.click();
     link.remove();
     await new Promise((resolve) => setTimeout(resolve, 400));
+  }
+});
+
+const folderDownloadButton = (item, collectionId, request) => h('button', {
+  class: 'icon-btn folder-download', 'aria-label': `Download ${item.name}`,
+  onClick: (event) => { event.stopPropagation(); downloadFolder(item, collectionId, request); }
+}, icon('download'));
+
+const MEMORY_ZIP_LIMIT = 64 * 1024 * 1024;
+const downloadFolder = guard(async (folder, collectionId, request) => {
+  let handle;
+  if (typeof window.showSaveFilePicker === 'function') {
+    try {
+      handle = await window.showSaveFilePicker({
+        suggestedName: `${folder.name}.zip`,
+        types: [{ description: 'ZIP archive', accept: { 'application/zip': ['.zip'] } }]
+      });
+    } catch (error) {
+      if (error.name === 'AbortError') return;
+      throw error;
+    }
+  }
+  const controller = new AbortController();
+  const progress = h('progress', { max: 1, value: 0, 'aria-label': 'Folder download progress' });
+  const status = h('p', {}, 'Preparing folder...');
+  const dialog = openModal({
+    title: `Download ${folder.name}`,
+    onClose: () => controller.abort(),
+    body: h('div', { class: 'modal-b' }, status, progress),
+    footer: h('div', { class: 'modal-f' },
+      h('button', { class: 'btn', onClick: () => dialog.close() }, 'Cancel'))
+  });
+  let output;
+  let complete = false;
+  try {
+    const manifest = await request('folder.download', { collectionId, id: folder.id }, controller.signal);
+    const files = manifest.entries.filter((entry) => entry.type === 'file');
+    const total = files.reduce((sum, entry) => sum + entry.size, 0);
+    if (!handle && total > MEMORY_ZIP_LIMIT) {
+      throw new Error('This folder is too large for this browser. Use Chrome or Edge to save it directly to disk.');
+    }
+    const chunks = [];
+    let written = 0;
+    output = handle ? await handle.createWritable() : new WritableStream({
+      write(chunk) {
+        written += chunk.byteLength;
+        if (written > MEMORY_ZIP_LIMIT) throw new Error('This folder is too large for this browser. Use Chrome or Edge to save it directly to disk.');
+        chunks.push(chunk);
+      }
+    });
+    const writer = new zip.ZipWriter(output, { zip64: true, level: 0, useWebWorkers: false });
+    let completedBytes = 0;
+    let completedFiles = 0;
+    for (const entry of manifest.entries) {
+      if (controller.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+      if (entry.type === 'folder') {
+        await writer.add(entry.path, null, { directory: true, signal: controller.signal });
+        continue;
+      }
+      status.textContent = `Downloading ${completedFiles + 1} of ${files.length}: ${entry.path}`;
+      const { url } = await request('asset.sign', { collectionId, id: entry.id, mode: 'download' }, controller.signal);
+      const response = await fetch(url, { signal: controller.signal });
+      if (!response.ok || !response.body) throw new Error(`Could not download ${entry.path}.`);
+      let received = 0;
+      const stream = response.body.pipeThrough(new TransformStream({
+        transform(chunk, streamController) {
+          received += chunk.byteLength;
+          if (received > entry.size) throw new Error(`File size changed: ${entry.path}.`);
+          progress.value = total ? (completedBytes + received) / total : 0;
+          streamController.enqueue(chunk);
+        }
+      }));
+      await writer.add(entry.path, stream, { signal: controller.signal, zip64: true });
+      if (received !== entry.size) throw new Error(`File size changed: ${entry.path}.`);
+      completedBytes += received;
+      completedFiles += 1;
+    }
+    status.textContent = 'Finishing ZIP...';
+    await writer.close();
+    complete = true;
+    if (!handle) {
+      const url = URL.createObjectURL(new Blob(chunks, { type: 'application/zip' }));
+      const link = h('a', { href: url, download: `${manifest.name}.zip` });
+      document.body.append(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+    dialog.close();
+    toast('Folder download ready.');
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      dialog.close();
+      throw error;
+    }
+  } finally {
+    if (output && !complete) {
+      try { await output.abort(); }
+      catch (error) {
+        console.error('Incomplete folder download could not be discarded.', error);
+        toast('The incomplete ZIP could not be discarded. Please check the destination file.', true);
+      }
+    }
   }
 });
 
@@ -2011,11 +2117,13 @@ function renderGuestExplorer() {
             h('button', { class: 'item-name', onClick: () => open(item) }, item.name))),
           h('td', {}, item.type === 'folder' ? '—' : fmtBytes(item.size)),
           h('td', {}, fmtDate(item.updatedAt)),
-          h('td', { class: 'rowact' }, item.type === 'file'
-            ? h('button', { class: 'icon-btn', 'aria-label': `Download ${item.name}`, onClick: () => downloadGuestItem(item) }, icon('download')) : null))))));
+          h('td', { class: 'rowact' },
+            h('button', { class: 'icon-btn', 'aria-label': `Download ${item.name}`,
+              onClick: () => item.type === 'folder' ? downloadFolder(item, collection.id, visitorApi) : downloadGuestItem(item) }, icon('download'))))))));
     } else {
       body.replaceChildren(h('div', { class: 'grid' }, rows.map((item) =>
         h('div', { class: 'tile guest-tile' },
+          item.type === 'folder' ? folderDownloadButton(item, collection.id, visitorApi) : null,
           h('div', { class: 'pv' }, item.thumbUrl ? assetThumbnail(item, true) :
             h('button', { class: 'asset-thumb', 'aria-label': `Open ${item.name}`, onClick: () => open(item) }, fileBadge(item))),
           h('button', { class: 'nm item-name', title: item.name, onClick: () => open(item) }, item.name),

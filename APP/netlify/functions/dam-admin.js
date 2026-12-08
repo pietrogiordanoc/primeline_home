@@ -45,12 +45,12 @@ export const createDamAdminHandler = ({
     const { action, ...input } = payload;
     const [stores, { storage, supabaseUrl }] = await Promise.all([openDamStores(), openStorage()]);
     const result = await createDam({ stores, storage, supabaseUrl })(action, input);
-    if (action === 'asset.list' || (action === 'asset.sign' && input.mode === 'download')) {
+    if (action === 'asset.list' || action === 'folder.download' || (action === 'asset.sign' && input.mode === 'download')) {
       try {
         const access = makeAccess({ stores: { events: await openActivityStore() } });
         const collection = action === 'asset.list' ? result.collection :
           await stores.collections.get(input.collectionId, { type: 'json' });
-        const item = action === 'asset.sign' ?
+        const item = action === 'asset.sign' || action === 'folder.download' ?
           await stores.assets.get(`${input.collectionId}/${input.id}`, { type: 'json' }) : null;
         await access.log(event, action === 'asset.list' ? 'collection_visit' : 'download_requested', ADMIN_EMAIL, {
           collectionId: input.collectionId, collectionName: collection?.name || null,

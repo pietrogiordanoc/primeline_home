@@ -22,7 +22,7 @@ function setup(extra = {}) {
   const source = readFileSync(new URL('../../primelinedam/dam.js', import.meta.url), 'utf8')
     .replace(/\nstart\(\);\s*$/, '');
   const context = { document, window: { addEventListener() {} }, localStorage: { getItem: () => null, setItem() {} }, setTimeout() {}, ...extra };
-  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; } };`, context);
+  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, downloadFolder, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; } };`, context);
   return { ...context.ui, body };
 }
 
@@ -64,6 +64,9 @@ test('visitor explorer keeps collection details in folders and supports searchin
   const nodes = (node) => node ? [node, ...(node.children || []).flatMap(nodes)] : [];
   const text = (node) => nodes(node).map((child) => child.textContent || '').join(' ');
   renderGuestExplorer();
+  assert.ok(nodes(main).some((node) => node.attributes?.['aria-label'] === 'Download Folder'));
+  nodes(main).find((node) => node.attributes?.['aria-label'] === 'List view').listeners.click();
+  assert.ok(nodes(main).some((node) => node.attributes?.['aria-label'] === 'Download Folder'));
   nodes(main).find((node) => node.tag === 'button' && text(node).includes('Folder') && node.className?.includes('item-name')).listeners.click();
   assert.match(text(main), /Full description/);
   assert.match(text(main), /1 files · 120 B/);
@@ -74,6 +77,46 @@ test('visitor explorer keeps collection details in folders and supports searchin
   search.listeners.input();
   assert.match(text(main), /No matching files/);
   assert.doesNotMatch(text(main), /Artwork\.psd/);
+});
+
+test('folder download streams signed files into ZIP64 and preserves paths', async () => {
+  const entries = [];
+  const requests = [];
+  let closed = false;
+  const sink = new WritableStream({ write() {}, close() { closed = true; } });
+  const { downloadFolder } = setup({
+    window: { addEventListener() {}, showSaveFilePicker: async () => ({ createWritable: async () => sink }) },
+    AbortController, DOMException, WritableStream, TransformStream,
+    fetch: async () => new Response('hello'),
+    zip: { ZipWriter: class {
+      constructor(output, options) { assert.equal(options.zip64, true); this.output = output.getWriter(); }
+      async add(path, stream) {
+        entries.push(path);
+        if (stream) {
+          const reader = stream.getReader();
+          for (;;) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            await this.output.write(chunk.value);
+          }
+        }
+      }
+      async close() { await this.output.close(); }
+    } }
+  });
+  const request = async (action, data) => {
+    requests.push({ action, id: data.id });
+    if (action === 'folder.download') return { name: 'Artwork', entries: [
+      { type: 'folder', path: 'Artwork/' },
+      { type: 'folder', path: 'Artwork/Sub/' },
+      { id: 'file', type: 'file', path: 'Artwork/Sub/ñ.txt', size: 5 }
+    ] };
+    return { url: 'https://storage.test/signed' };
+  };
+  await downloadFolder({ id: 'folder', name: 'Artwork' }, 'collection', request);
+  assert.deepEqual(entries, ['Artwork/', 'Artwork/Sub/', 'Artwork/Sub/ñ.txt']);
+  assert.deepEqual(requests, [{ action: 'folder.download', id: 'folder' }, { action: 'asset.sign', id: 'file' }]);
+  assert.equal(closed, true);
 });
 
 test('automatic preview eligibility respects supported formats and size limits', () => {

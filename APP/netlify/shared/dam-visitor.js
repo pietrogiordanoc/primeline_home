@@ -1,6 +1,6 @@
 import { AccessError } from './dam-access.js';
 import { jsonResponse, isSameOrigin, parseJsonBody } from './admin-auth.js';
-import { mapLimit } from './dam.js';
+import { DamError, folderDownloadManifest, mapLimit } from './dam.js';
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const IMAGE = /^image\/(png|jpe?g|webp|gif|svg\+xml)$/i;
@@ -86,6 +86,18 @@ export const createVisitorHandler = ({ access, stores, storage }) => async (even
       return jsonResponse({ collection: await collectionView(collection), items });
     }
 
+    if (payload.action === 'folder.download') {
+      const collection = await collectionFor(payload.collectionId);
+      if (typeof payload.id !== 'string' || !ID.test(payload.id)) throw new AccessError('Folder not found.', 404);
+      const { blobs } = await stores.assets.list({ prefix: `${collection.id}/` });
+      const rows = await mapLimit(blobs, 25, ({ key }) => stores.assets.get(key, { type: 'json' }));
+      const manifest = folderDownloadManifest(rows, collection.id, payload.id);
+      await access.log(event, 'download_requested', session.email, {
+        collectionId: collection.id, collectionName: collection.name, assetId: payload.id, assetName: manifest.name
+      });
+      return jsonResponse(manifest);
+    }
+
     if (payload.action === 'asset.sign') {
       const collection = await collectionFor(payload.collectionId);
       if (typeof payload.id !== 'string' || !ID.test(payload.id) || !['view', 'download'].includes(payload.mode)) {
@@ -104,7 +116,7 @@ export const createVisitorHandler = ({ access, stores, storage }) => async (even
     }
     return jsonResponse({ error: 'Unknown action.' }, 404);
   } catch (caught) {
-    if (caught instanceof AccessError) return jsonResponse({ error: caught.message }, caught.status);
+    if (caught instanceof AccessError || caught instanceof DamError) return jsonResponse({ error: caught.message }, caught.status);
     console.error('DAM visitor request failed.', caught);
     return jsonResponse({ error: 'The service is temporarily unavailable.' }, 503);
   }
