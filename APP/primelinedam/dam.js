@@ -125,7 +125,7 @@ const fileBadge = (asset, small = false) => {
     return wrap;
   }
   const ext = extOf(asset.name);
-  return h('span', { class: `ft ${FILE_KINDS[ext] || ''}${small ? ' sm' : ''}` }, (ext || 'file').slice(0, 4).toUpperCase());
+  return h('span', { class: `ft ${FILE_KINDS[ext] || ''}${small ? ' sm' : ''}` }, (ext || 'file').slice(0, ext === 'woff2' ? 5 : 4).toUpperCase());
 };
 const BROWSER_IMAGES = /^image\/(png|jpe?g|webp|gif|svg\+xml|avif)$/i;
 
@@ -224,6 +224,9 @@ const uploadPreview = async (blob, collectionId, kind, assetId, uploadId = crypt
 };
 
 const PREVIEW_MAX_BYTES = 40 * 1024 * 1024;
+const FONT_PREVIEW_MAX_BYTES = 16 * 1024 * 1024;
+const FONT_EXTENSIONS = new Set(['ttf', 'otf', 'woff', 'woff2']);
+const isFontFile = (name) => FONT_EXTENSIONS.has(extOf(name));
 const PREVIEW_IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'svg']);
 const canGeneratePreview = (name, size) => size > 0 && size <= PREVIEW_MAX_BYTES &&
   (PREVIEW_IMAGE_EXTENSIONS.has(extOf(name)) || ['pdf', 'ai', 'psd'].includes(extOf(name)));
@@ -1421,8 +1424,8 @@ const ZIP_ENTRY_LIMIT = 5000;
 const ZIP_DIRECTORY_LIMIT = 8 * 1024 * 1024;
 const ZIP_EXTRACT_LIMIT = 256 * 1024 * 1024;
 
-async function boundedBlob(response, limit, signal) {
-  if (!response.ok || !response.body) throw new Error('The ZIP file could not be read.');
+async function boundedBlob(response, limit, signal, label = 'ZIP file') {
+  if (!response.ok || !response.body) throw new Error(`The ${label} could not be read.`);
   const chunks = [];
   let size = 0;
   const reader = response.body.getReader();
@@ -1432,7 +1435,7 @@ async function boundedBlob(response, limit, signal) {
       const { value, done } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > limit) throw new Error('The ZIP file is too large to open in this browser.');
+      if (size > limit) throw new Error(`The ${label} is too large to open in this browser.`);
       chunks.push(value);
     }
   } catch (error) {
@@ -1544,11 +1547,17 @@ const openZipExplorer = guard(async (item, isGuest) => {
   const content = h('div', { class: 'modal-b zip-explorer' }, h('p', {}, 'Opening ZIP...'));
   const operation = h('p', { class: 'hint', 'aria-live': 'polite' });
   let previewUrl = null;
+  let fontPreview = null;
   let nodes = new Map();
   let folder = '';
   let selected = null;
   let busy = false;
-  const clearPreview = () => { if (previewUrl) URL.revokeObjectURL(previewUrl); previewUrl = null; };
+  const clearPreview = () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = null;
+    fontPreview?.dispose();
+    fontPreview = null;
+  };
   const dialog = openModal({
     title: item.name, wide: true,
     onClose: () => { controller.abort(); clearPreview(); },
@@ -1570,7 +1579,9 @@ const openZipExplorer = guard(async (item, isGuest) => {
   };
   const preview = guard(async (node, stage) => {
     if (busy) return;
-    if (!canGeneratePreview(node.name, node.entry.uncompressedSize)) {
+    const isFont = isFontFile(node.name);
+    const size = node.entry.uncompressedSize;
+    if (!(isFont ? size > 0 && size <= FONT_PREVIEW_MAX_BYTES : canGeneratePreview(node.name, size))) {
       stage.replaceChildren(fileBadge({ type: 'file', name: node.name }), h('p', {}, 'Preview not available for this file.'));
       return;
     }
@@ -1580,7 +1591,13 @@ const openZipExplorer = guard(async (item, isGuest) => {
       const entry = await currentEntry(node, 'view');
       const chunks = [];
       const output = new WritableStream({ write(chunk) { chunks.push(chunk); } });
-      await extractZipEntry(entry, output, PREVIEW_MAX_BYTES, controller.signal);
+      await extractZipEntry(entry, output, isFont ? FONT_PREVIEW_MAX_BYTES : PREVIEW_MAX_BYTES, controller.signal);
+      if (controller.signal.aborted || selected !== node) return;
+      if (isFont) {
+        fontPreview = createFontPreview({ type: 'file', name: node.name, size }, stage);
+        await fontPreview.show(() => new Blob(chunks).arrayBuffer());
+        return;
+      }
       const types = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', svg: 'image/svg+xml', pdf: 'application/pdf' };
       const file = new File(chunks, node.name, { type: types[extOf(node.name)] || 'application/octet-stream' });
       const result = await generatePreview(file);
@@ -1711,6 +1728,10 @@ function assetThumbnail(item, isGuest = false, small = false) {
     'aria-label': `Preview ${item.name}`, onClick: (event) => {
       event.stopPropagation();
       if (extOf(item.name) === 'zip') openZipExplorer(item, isGuest);
+      else if (isFontFile(item.name)) {
+        if (isGuest) openGuestViewer(item);
+        else openViewer(item);
+      }
       else openAssetLightbox(item, isGuest);
     } }, image);
 }
@@ -1772,6 +1793,71 @@ function showAdobeStage(stage, item, url, isGuest = false) {
   stage.replaceChildren(image);
 }
 
+function createFontPreview(item, stage) {
+  const controller = new AbortController();
+  let disposed = false;
+  let font = null;
+  const fallback = () => stage.replaceChildren(fileBadge(item), h('p', {}, 'Preview not available for this file.'));
+  return {
+    async show(load) {
+      if (typeof FontFace !== 'function' || !document.fonts ||
+          !Number.isSafeInteger(item.size) || item.size <= 0 || item.size > FONT_PREVIEW_MAX_BYTES) {
+        fallback();
+        return;
+      }
+      stage.replaceChildren(h('p', {}, 'Loading font...'));
+      let data;
+      try { data = await load(controller.signal); }
+      catch (error) {
+        if (!disposed) { fallback(); throw error; }
+        return;
+      }
+      if (disposed) return;
+      const family = `dam-font-${crypto.randomUUID()}`;
+      try {
+        font = await new FontFace(family, data).load();
+      } catch (error) {
+        console.warn('Font preview is unavailable:', error.message);
+        if (!disposed) fallback();
+        return;
+      }
+      if (disposed) { font = null; return; }
+      document.fonts.add(font);
+      const text = h('textarea', { 'aria-label': 'Custom preview text', placeholder: 'Type your own text', maxlength: '1000' });
+      const size = h('input', { type: 'range', min: '12', max: '96', value: '32', 'aria-label': 'Font size' });
+      const specimen = h('div', { class: 'font-specimen' },
+        h('div', {}, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'),
+        h('div', {}, 'abcdefghijklmnopqrstuvwxyz'),
+        h('div', {}, '0123456789'),
+        h('div', {}, 'ÁÉÍÓÚÑ áéíóúñ !@#$%&*()_+-= ¿? ¡! €£$'),
+        h('div', { class: 'font-custom' }));
+      const custom = specimen.children[4];
+      specimen.style.fontFamily = `"${family}"`;
+      const update = () => { specimen.style.fontSize = `${size.value}px`; custom.textContent = text.value; };
+      size.addEventListener('input', update);
+      text.addEventListener('input', update);
+      update();
+      stage.replaceChildren(h('div', { class: 'font-preview' },
+        h('label', { class: 'field' }, h('span', {}, 'Custom text'), text),
+        h('label', { class: 'font-size-control' }, h('span', {}, 'Font size'), size),
+        specimen));
+    },
+    dispose() {
+      disposed = true;
+      controller.abort();
+      if (font) document.fonts.delete(font);
+      font = null;
+    }
+  };
+}
+
+const loadFontFile = async (item, collectionId, request, signal) => {
+  const { url } = await request('asset.sign', { collectionId, id: item.id, mode: 'view' }, signal);
+  const blob = await boundedBlob(await fetch(url, { signal, credentials: 'omit' }), FONT_PREVIEW_MAX_BYTES, signal, 'font file');
+  if (blob.size !== item.size) throw new Error('The font file changed. Please reopen it.');
+  return blob.arrayBuffer();
+};
+
 const openViewer = guard(async (item, showDetails = false) => {
   if (extOf(item.name) === 'zip' && !showDetails) return openZipExplorer(item, false);
   const stage = h('div', { class: 'stage' }, fileBadge(item));
@@ -1779,11 +1865,14 @@ const openViewer = guard(async (item, showDetails = false) => {
   const isAdobe = isPsd || extOf(item.name) === 'ai';
   const isPdf = !isAdobe && (item.mime === 'application/pdf' || extOf(item.name) === 'pdf');
   const isImage = !isAdobe && BROWSER_IMAGES.test(item.mime || '');
-  if (isAdobe) showAdobeStage(stage, item, item.thumbUrl);
-  else if (isImage || isPdf) {
-    const { url } = await api('asset.sign', { collectionId: state.collection.id, id: item.id, mode: 'view' });
-    stage.replaceChildren(isPdf ? h('iframe', { src: url, title: item.name }) : h('img', { src: url, alt: item.name }));
-  } else if (item.thumbUrl) stage.replaceChildren(h('img', { src: item.thumbUrl, alt: item.name }));
+  const fontPreview = isFontFile(item.name) ? createFontPreview(item, stage) : null;
+  if (!fontPreview) {
+    if (isAdobe) showAdobeStage(stage, item, item.thumbUrl);
+    else if (isImage || isPdf) {
+      const { url } = await api('asset.sign', { collectionId: state.collection.id, id: item.id, mode: 'view' });
+      stage.replaceChildren(isPdf ? h('iframe', { src: url, title: item.name }) : h('img', { src: url, alt: item.name }));
+    } else if (item.thumbUrl) stage.replaceChildren(h('img', { src: item.thumbUrl, alt: item.name }));
+  }
 
   const note = h('textarea', { maxlength: '5000' }, item.note || '');
   const shared = h('textarea', { maxlength: '5000' }, item.sharedNote || '');
@@ -1802,7 +1891,7 @@ const openViewer = guard(async (item, showDetails = false) => {
   const dialog = openModal({
     title: item.name,
     wide: true,
-    onClose: () => thumb.dispose(),
+    onClose: () => { thumb.dispose(); fontPreview?.dispose(); },
     body: h('div', { class: 'viewer' }, stage,
       h('div', { class: 'side-info' },
         h('div', { class: 'kv' }, h('span', {}, 'Size'), h('b', {}, fmtBytes(item.size))),
@@ -1848,6 +1937,7 @@ const openViewer = guard(async (item, showDetails = false) => {
       }) }, 'Remove thumbnail') : null,
       h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'), save)
   });
+  if (fontPreview) guard(() => fontPreview.show((signal) => loadFontFile(item, state.collection.id, api, signal)))();
   save.addEventListener('click', guard(async () => {
     save.disabled = true;
     try {
@@ -2427,19 +2517,24 @@ const openGuestViewer = guard(async (item) => {
   const stage = h('div', { class: 'stage' }, fileBadge(item));
   const isAdobe = ['psd', 'ai'].includes(extOf(item.name));
   const isPdf = !isAdobe && (item.mime === 'application/pdf' || extOf(item.name) === 'pdf');
-  if (isAdobe) showAdobeStage(stage, item, item.thumbUrl, true);
-  else if (BROWSER_IMAGES.test(item.mime || '') || isPdf) {
-    const { url } = await visitorApi('asset.sign', { collectionId: guest.collection.id, id: item.id, mode: 'view' });
-    stage.replaceChildren(isPdf ? h('iframe', { src: url, title: item.name }) : h('img', { src: url, alt: item.name }));
-  } else if (item.thumbUrl) stage.replaceChildren(h('img', { src: item.thumbUrl, alt: item.name }));
+  const fontPreview = isFontFile(item.name) ? createFontPreview(item, stage) : null;
+  if (!fontPreview) {
+    if (isAdobe) showAdobeStage(stage, item, item.thumbUrl, true);
+    else if (BROWSER_IMAGES.test(item.mime || '') || isPdf) {
+      const { url } = await visitorApi('asset.sign', { collectionId: guest.collection.id, id: item.id, mode: 'view' });
+      stage.replaceChildren(isPdf ? h('iframe', { src: url, title: item.name }) : h('img', { src: url, alt: item.name }));
+    } else if (item.thumbUrl) stage.replaceChildren(h('img', { src: item.thumbUrl, alt: item.name }));
+  }
   const dialog = openModal({
     title: item.name, wide: true,
+    onClose: () => fontPreview?.dispose(),
     body: h('div', { class: 'viewer' }, stage, h('div', { class: 'side-info' },
       h('div', { class: 'kv' }, h('span', {}, 'Size'), h('b', {}, fmtBytes(item.size))),
       item.sharedNote ? h('div', { class: 'kv' }, h('span', {}, 'Notes'), h('p', {}, item.sharedNote)) : null,
       h('button', { class: 'btn primary', onClick: () => downloadGuestItem(item) }, icon('download'), 'Download'))),
     footer: h('div', { class: 'modal-f' }, h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'))
   });
+  if (fontPreview) guard(() => fontPreview.show((signal) => loadFontFile(item, guest.collection.id, visitorApi, signal)))();
 });
 
 /* ---------- Start ---------- */

@@ -22,8 +22,8 @@ function setup(extra = {}) {
   const source = readFileSync(new URL('../../primelinedam/dam.js', import.meta.url), 'utf8')
     .replace(/\nstart\(\);\s*$/, '');
   const context = { document, window: { addEventListener() {} }, localStorage: { getItem: () => null, setItem() {} }, setTimeout() {}, ...extra };
-  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, downloadFolder, zipTree, extractZipEntry, loadZipArchive, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; } };`, context);
-  return { ...context.ui, body };
+  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, downloadFolder, zipTree, extractZipEntry, loadZipArchive, createFontPreview, isFontFile, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; } };`, context);
+  return { ...context.ui, body, document };
 }
 
 test('both collection images open the corresponding lightbox and single-image collections still render', () => {
@@ -196,6 +196,68 @@ test('ZIP reader rejects oversized directories and more than 5000 entries', asyn
   await assert.rejects(loadZipArchive({ id: 'zip', size: 10 }, 'collection', request, signal), /too many entries/);
   oversized = true;
   await assert.rejects(loadZipArchive({ id: 'zip', size: 10 }, 'collection', request, signal), /directory is too large/);
+});
+
+test('font previews support custom text and size and release the FontFace', async () => {
+  const fonts = new Set();
+  const { createFontPreview, isFontFile, document } = setup({
+    AbortController, crypto: { randomUUID: () => 'font-id' },
+    FontFace: class { constructor(family) { this.family = family; } async load() { return this; } }
+  });
+  document.fonts = fonts;
+  for (const name of ['test.ttf', 'test.OTF', 'test.woff', 'test.woff2']) assert.equal(isFontFile(name), true);
+  const stage = { children: [], replaceChildren(...children) { this.children = children; } };
+  const preview = createFontPreview({ type: 'file', name: 'test.ttf', size: 4 }, stage);
+  await preview.show(async () => new ArrayBuffer(4));
+  assert.equal(fonts.size, 1);
+  const nodes = (node) => [node, ...(node.children || []).flatMap(nodes)];
+  const all = nodes(stage);
+  const textarea = all.find((node) => node.attributes?.['aria-label'] === 'Custom preview text');
+  const size = all.find((node) => node.attributes?.['aria-label'] === 'Font size');
+  const specimen = all.find((node) => node.className === 'font-specimen');
+  textarea.value = 'Custom sample';
+  textarea.listeners.input();
+  size.value = '48';
+  size.listeners.input();
+  assert.equal(specimen.children[4].textContent, 'Custom sample');
+  assert.equal(specimen.style.fontSize, '48px');
+  preview.dispose();
+  assert.equal(fonts.size, 0);
+});
+
+test('invalid, oversized or closed font previews never retain a font', async () => {
+  const fonts = new Set();
+  let resolveLoad;
+  let markLoading;
+  const loading = new Promise((resolve) => { markLoading = resolve; });
+  let invalid = false;
+  const { createFontPreview, document } = setup({
+    AbortController, crypto: { randomUUID: () => 'font-id' }, console: { warn() {} },
+    FontFace: class {
+      async load() {
+        if (invalid) throw new Error('Invalid font');
+        await new Promise((resolve) => { resolveLoad = resolve; markLoading(); });
+        return this;
+      }
+    }
+  });
+  document.fonts = fonts;
+  const stage = { children: [], replaceChildren(...children) { this.children = children; } };
+  const preview = createFontPreview({ type: 'file', name: 'test.woff2', size: 4 }, stage);
+  const pending = preview.show(async () => new ArrayBuffer(4));
+  await loading;
+  preview.dispose();
+  resolveLoad();
+  await pending;
+  assert.equal(fonts.size, 0);
+  invalid = true;
+  const broken = createFontPreview({ type: 'file', name: 'broken.otf', size: 4 }, stage);
+  await broken.show(async () => new ArrayBuffer(4));
+  assert.equal(stage.children[0].className, 'ft ');
+  const tooLarge = createFontPreview({ type: 'file', name: 'big.ttf', size: 16 * 1024 * 1024 + 1 }, stage);
+  await tooLarge.show(() => { throw new Error('Should not read oversized fonts'); });
+  assert.equal(stage.children[0].className, 'ft ');
+  assert.equal(fonts.size, 0);
 });
 
 test('automatic preview eligibility respects supported formats and size limits', () => {
