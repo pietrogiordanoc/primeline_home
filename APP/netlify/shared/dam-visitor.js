@@ -64,7 +64,7 @@ export const createVisitorHandler = ({ access, stores, storage }) => async (even
       const ready = rows.filter((item) => item?.collectionId === collection.id && item.status === 'ready' &&
         ['file', 'folder'].includes(item.type));
       const items = await Promise.all(ready.map(async (item) => {
-        const path = item.thumbPath || (item.type === 'file' && !/\.psd$/i.test(item.name || '') && IMAGE.test(item.mime || '') &&
+        const path = item.thumbPath || (item.type === 'file' && !/\.(?:psd|ai)$/i.test(item.name || '') && IMAGE.test(item.mime || '') &&
           item.size <= 10 * 1024 * 1024 ? item.path : null);
         return {
           id: item.id, parentId: item.parentId, type: item.type, name: item.name, size: item.size,

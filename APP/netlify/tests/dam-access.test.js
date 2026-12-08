@@ -222,6 +222,9 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   const psd = '99999999-9999-4999-8999-999999999999';
   await stores.assets.setJSON(`${A}/${psd}`, { id: psd, collectionId: A, type: 'file', status: 'ready',
     name: 'art.PSD', path: `dam/${A}/${psd}/art.PSD`, size: 10, mime: 'image/png' });
+  const ai = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  await stores.assets.setJSON(`${A}/${ai}`, { id: ai, collectionId: A, type: 'file', status: 'ready',
+    name: 'art.AI', path: `dam/${A}/${ai}/art.AI`, size: 10, mime: 'image/png' });
   const files = body(await call('asset.list', { collectionId: A }));
   assert.equal(files.items[0].note, undefined);
   assert.equal(files.items[0].path, undefined);
@@ -229,6 +232,7 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   assert.equal(files.items[0].thumbUrl, `https://storage.test/dam/${A}/previews/test.webp`);
   assert.equal(files.items.find((item) => item.id === zip).completeArtworkPackage, true);
   assert.equal(files.items.find((item) => item.id === psd).thumbUrl, null);
+  assert.equal(files.items.find((item) => item.id === ai).thumbUrl, null);
   assert.equal((await call('asset.sign', { collectionId: B, id: F, mode: 'download' })).statusCode, 404);
   assert.equal((await call('asset.sign', { collectionId: A, id: F, mode: 'download' })).statusCode, 200);
   assert.ok(signed.every((path) => path.startsWith(`dam/${A}/`)));

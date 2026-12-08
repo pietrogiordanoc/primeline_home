@@ -22,7 +22,7 @@ function setup() {
   const source = readFileSync(new URL('../../primelinedam/dam.js', import.meta.url), 'utf8')
     .replace(/\nstart\(\);\s*$/, '');
   const context = { document, window: { addEventListener() {} }, localStorage: { getItem: () => null, setItem() {} }, setTimeout() {} };
-  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, canGeneratePreview, isIllustratorWarning, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; } };`, context);
+  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, canGeneratePreview, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; } };`, context);
   return { ...context.ui, body };
 }
 
@@ -91,6 +91,44 @@ test('AI warning detection recognizes split PDF text without rejecting ordinary 
   assert.equal(isIllustratorWarning([{ str: 'This is an Adobe Illustrator File that was saved without PDF' }, { str: 'Content.' }]), true);
   assert.equal(isIllustratorWarning([{ str: 'Archivo de Adobe Illustrator guardado sin contenido PDF' }]), true);
   assert.equal(isIllustratorWarning([{ str: 'Adobe Illustrator artwork' }, { str: 'PDF compatible' }]), false);
+});
+
+test('Adobe preview validation rejects blank, transparent and invalid output', () => {
+  const { hasPreviewContent } = setup();
+  const canvas = (pixels) => ({ width: 1, height: 1, getContext: () => ({ getImageData: () => ({ data: pixels }) }) });
+  assert.equal(hasPreviewContent(canvas([255, 255, 255, 255])), false);
+  assert.equal(hasPreviewContent(canvas([0, 0, 0, 0])), false);
+  assert.equal(hasPreviewContent(canvas([])), false);
+  assert.equal(hasPreviewContent(canvas([40, 80, 120, 255])), true);
+  assert.equal(hasPreviewContent({ width: 0, height: 1 }), false);
+});
+
+test('CMYK PSD files fall back without reading or processing the full file', async () => {
+  const { generatePsdPreview } = setup();
+  const header = new ArrayBuffer(26);
+  const view = new DataView(header);
+  new Uint8Array(header).set([56, 66, 80, 83]);
+  view.setUint16(4, 1);
+  view.setUint32(14, 100);
+  view.setUint32(18, 100);
+  view.setUint16(24, 4);
+  const file = { slice: () => ({ arrayBuffer: async () => header }), arrayBuffer: () => { throw new Error('Unexpected read'); } };
+  assert.equal(await generatePsdPreview(file), null);
+});
+
+test('Adobe placeholder offers the appropriate fallback and displays assigned thumbnails', () => {
+  const { showAdobeStage } = setup();
+  const stage = { children: [], replaceChildren(...children) { this.children = children; } };
+  const text = (node) => [node.textContent || '', ...(node.children || []).map(text)].join(' ');
+  const item = { type: 'file', name: 'art.ai' };
+  showAdobeStage(stage, item, null);
+  assert.match(text(stage), /Preview not available for this file/);
+  assert.match(text(stage), /Use Custom Thumbnail/);
+  assert.match(text(stage), /Some Adobe CMYK files cannot be previewed directly in the browser/);
+  showAdobeStage(stage, item, 'custom.webp');
+  assert.equal(stage.children[0].attributes.src, 'custom.webp');
+  showAdobeStage(stage, item, null, true);
+  assert.match(text(stage), /Ask an administrator/);
 });
 
 test('existing compatible assets are queued once and custom thumbnails are preserved', () => {

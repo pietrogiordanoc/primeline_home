@@ -237,6 +237,20 @@ function isIllustratorWarning(items) {
   );
 }
 
+function hasPreviewContent(canvas) {
+  if (!canvas.width || !canvas.height) return false;
+  const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+  if (pixels.length !== canvas.width * canvas.height * 4) return false;
+  let visible = false;
+  let allWhite = true;
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (pixels[i + 3]) visible = true;
+    if (pixels[i] !== 255 || pixels[i + 1] !== 255 || pixels[i + 2] !== 255 || pixels[i + 3] !== 255) allWhite = false;
+    if (visible && !allWhite) return true;
+  }
+  return false;
+}
+
 async function generatePsdPreview(file) {
   const header = await file.slice(0, 26).arrayBuffer();
   if (header.byteLength < 26) return null;
@@ -244,7 +258,7 @@ async function generatePsdPreview(file) {
   const view = new DataView(header);
   const width = view.getUint32(18);
   const height = view.getUint32(14);
-  if (String.fromCharCode(...bytes.slice(0, 4)) !== '8BPS' || view.getUint16(4) !== 1 ||
+  if (String.fromCharCode(...bytes.slice(0, 4)) !== '8BPS' || view.getUint16(4) !== 1 || view.getUint16(24) === 4 ||
       !width || !height || width > 8192 || height > 8192 || width * height > 16 * 1000 * 1000) return null;
   const data = await file.arrayBuffer();
   return new Promise((resolve, reject) => {
@@ -284,11 +298,14 @@ async function generatePreview(file) {
         const page = await pdf.getPage(1);
         if (ext === 'ai' && isIllustratorWarning((await page.getTextContent()).items)) return null;
         const original = page.getViewport({ scale: 1 });
+        if (ext === 'ai' && (!Number.isFinite(original.width) || !Number.isFinite(original.height) ||
+            original.width <= 0 || original.height <= 0)) return null;
         const viewport = page.getViewport({ scale: Math.min(1, 1200 / Math.max(original.width, original.height)) });
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.ceil(viewport.width));
         canvas.height = Math.max(1, Math.ceil(viewport.height));
         await page.render({ canvasContext: canvas.getContext('2d'), canvas, viewport }).promise;
+        if (ext === 'ai' && !hasPreviewContent(canvas)) return null;
         const result = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', 0.86));
         if (!result) throw new Error('Preview image could not be created.');
         return result;
@@ -502,10 +519,11 @@ const promptBox = ({ title, label, value = '', okLabel = 'Save' }) => new Promis
 /* ---------- Paste zone ---------- */
 let activeZone = null;
 
-function createPasteZone({ label, maxDimension, existingUrl }) {
+function createPasteZone({ label, maxDimension, existingUrl, onChange }) {
   let blob = null;
   let cleared = false;
   let previewUrl = existingUrl || null;
+  let objectUrl = null;
   const el = h('div', { class: 'paste', tabindex: '0' });
   const fileInput = h('input', { type: 'file', accept: 'image/*', hidden: true });
   const draw = () => {
@@ -514,7 +532,11 @@ function createPasteZone({ label, maxDimension, existingUrl }) {
     children.push(h('b', {}, label), h('span', {}, 'Paste with Ctrl + V or drag and drop an image'));
     children.push(h('div', { class: 'row' },
       h('button', { class: 'btn small', type: 'button', onClick: () => fileInput.click() }, 'Browse files'),
-      previewUrl ? h('button', { class: 'btn small', type: 'button', onClick: () => { blob = null; cleared = true; previewUrl = null; draw(); } }, 'Remove') : null));
+      previewUrl ? h('button', { class: 'btn small', type: 'button', onClick: () => {
+        blob = null; cleared = true; previewUrl = null; draw(); onChange?.(null);
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+        objectUrl = null;
+      } }, 'Remove') : null));
     el.replaceChildren(...children, fileInput);
   };
   const set = async (file) => {
@@ -522,8 +544,12 @@ function createPasteZone({ label, maxDimension, existingUrl }) {
     try {
       blob = await optimizeImage(file, maxDimension);
       cleared = false;
-      previewUrl = URL.createObjectURL(blob);
+      const previousUrl = objectUrl;
+      objectUrl = URL.createObjectURL(blob);
+      previewUrl = objectUrl;
       draw();
+      onChange?.(previewUrl);
+      if (previousUrl) URL.revokeObjectURL(previousUrl);
     } catch (error) { toast(error.message, true); }
   };
   fileInput.addEventListener('change', () => { set(fileInput.files[0]); fileInput.value = ''; });
@@ -541,6 +567,7 @@ function createPasteZone({ label, maxDimension, existingUrl }) {
     el, set,
     get blob() { return blob; },
     get cleared() { return cleared; },
+    dispose() { if (objectUrl) URL.revokeObjectURL(objectUrl); objectUrl = null; },
     markSaved(savedBlob) {
       if (blob === savedBlob) { blob = null; cleared = false; }
     }
@@ -1188,12 +1215,37 @@ async function regeneratePsdThumbnail(item) {
   return { skipped: Boolean(result.skipped), generated: Boolean(preview) };
 }
 
+function showAdobeStage(stage, item, url, isGuest = false) {
+  const fallback = () => stage.replaceChildren(h('div', { class: 'preview-unavailable' },
+    fileBadge(item), h('b', {}, 'Preview not available for this file'),
+    h('span', {}, isGuest ? 'Ask an administrator to add a custom thumbnail.' : 'Use Custom Thumbnail'),
+    h('p', {}, 'Some Adobe CMYK files cannot be previewed directly in the browser.')));
+  if (!url) { fallback(); return; }
+  const image = h('img', { src: url, alt: item.name });
+  let retried = false;
+  image.addEventListener('error', guard(async () => {
+    if (!stage.contains(image)) return;
+    if (!retried && url === item.thumbUrl) {
+      retried = true;
+      let refreshed;
+      try { refreshed = await refreshAssetThumbnail(item, isGuest); }
+      catch (error) { if (stage.contains(image)) fallback(); throw error; }
+      if (!stage.contains(image)) return;
+      if (refreshed && refreshed !== image.src) { image.src = refreshed; return; }
+    }
+    fallback();
+  }));
+  stage.replaceChildren(image);
+}
+
 const openViewer = guard(async (item) => {
   const stage = h('div', { class: 'stage' }, fileBadge(item));
   const isPsd = extOf(item.name) === 'psd';
-  const isPdf = !isPsd && (item.mime === 'application/pdf' || extOf(item.name) === 'pdf');
-  const isImage = !isPsd && BROWSER_IMAGES.test(item.mime || '');
-  if (isImage || isPdf) {
+  const isAdobe = isPsd || extOf(item.name) === 'ai';
+  const isPdf = !isAdobe && (item.mime === 'application/pdf' || extOf(item.name) === 'pdf');
+  const isImage = !isAdobe && BROWSER_IMAGES.test(item.mime || '');
+  if (isAdobe) showAdobeStage(stage, item, item.thumbUrl);
+  else if (isImage || isPdf) {
     const { url } = await api('asset.sign', { collectionId: state.collection.id, id: item.id, mode: 'view' });
     stage.replaceChildren(isPdf ? h('iframe', { src: url, title: item.name }) : h('img', { src: url, alt: item.name }));
   } else if (item.thumbUrl) stage.replaceChildren(h('img', { src: item.thumbUrl, alt: item.name }));
@@ -1202,7 +1254,9 @@ const openViewer = guard(async (item) => {
   const shared = h('textarea', { maxlength: '5000' }, item.sharedNote || '');
   const packageCheckbox = extOf(item.name) === 'zip'
     ? h('input', { type: 'checkbox', checked: Boolean(item.completeArtworkPackage) }) : null;
-  const thumb = createPasteZone({ label: 'Custom thumbnail', maxDimension: 1200, existingUrl: item.thumbPath ? item.thumbUrl : null });
+  const thumb = createPasteZone({ label: 'Custom thumbnail', maxDimension: 1200, existingUrl: item.thumbPath ? item.thumbUrl : null,
+    onChange: isAdobe ? (url) => showAdobeStage(stage, item, url) : undefined });
+  activeZone = thumb;
   const previewId = crypto.randomUUID();
   const replaceInput = h('input', { type: 'file', hidden: true });
   replaceInput.addEventListener('change', () => {
@@ -1213,6 +1267,7 @@ const openViewer = guard(async (item) => {
   const dialog = openModal({
     title: item.name,
     wide: true,
+    onClose: () => thumb.dispose(),
     body: h('div', { class: 'viewer' }, stage,
       h('div', { class: 'side-info' },
         h('div', { class: 'kv' }, h('span', {}, 'Size'), h('b', {}, fmtBytes(item.size))),
@@ -1828,9 +1883,10 @@ const downloadGuestItem = guard(async (item) => {
 
 const openGuestViewer = guard(async (item) => {
   const stage = h('div', { class: 'stage' }, fileBadge(item));
-  const isPsd = extOf(item.name) === 'psd';
-  const isPdf = !isPsd && (item.mime === 'application/pdf' || extOf(item.name) === 'pdf');
-  if ((!isPsd && BROWSER_IMAGES.test(item.mime || '')) || isPdf) {
+  const isAdobe = ['psd', 'ai'].includes(extOf(item.name));
+  const isPdf = !isAdobe && (item.mime === 'application/pdf' || extOf(item.name) === 'pdf');
+  if (isAdobe) showAdobeStage(stage, item, item.thumbUrl, true);
+  else if (BROWSER_IMAGES.test(item.mime || '') || isPdf) {
     const { url } = await visitorApi('asset.sign', { collectionId: guest.collection.id, id: item.id, mode: 'view' });
     stage.replaceChildren(isPdf ? h('iframe', { src: url, title: item.name }) : h('img', { src: url, alt: item.name }));
   } else if (item.thumbUrl) stage.replaceChildren(h('img', { src: item.thumbUrl, alt: item.name }));
