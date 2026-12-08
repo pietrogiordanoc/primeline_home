@@ -357,7 +357,7 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
       const collection = await getCollection(collectionId);
       const rows = (await listAssets(collection.id)).filter((asset) => asset.status === 'ready');
       const previewPath = (asset) => asset.thumbPath ||
-        (asset.type === 'file' && !/\.(?:psd|ai)$/i.test(asset.name || '') &&
+        (asset.type === 'file' && !/\.(?:psd|ai|cdr)$/i.test(asset.name || '') &&
           /^image\/(png|jpe?g|webp|gif|svg\+xml)$/i.test(asset.mime || '') && asset.size <= INLINE_IMAGE_BYTES
           ? asset.path
           : null);

@@ -348,13 +348,15 @@ test('PSD thumbnail regeneration does not overwrite a concurrent manual thumbnai
   assert.equal((await stores.assets.get(`${collection.id}/${asset.id}`)).thumbPath, 'manual-preview');
 });
 
-test('AI files with an image MIME do not use the original as a thumbnail', async () => {
+test('AI and CDR files with an image MIME do not use the original as a thumbnail', async () => {
   const { dam, storage } = setup();
   const { collection } = await dam('collection.save', { name: 'Artwork' });
-  const ticket = await dam('upload.init', { collectionId: collection.id, name: 'art.AI', size: 5, mime: 'image/png' });
-  storage.objects.set(ticket.path, 5);
-  await dam('upload.complete', { collectionId: collection.id, assetId: ticket.assetId });
-  assert.equal((await dam('asset.list', { collectionId: collection.id })).items[0].thumbUrl, null);
+  for (const name of ['art.AI', 'art.CDR']) {
+    const ticket = await dam('upload.init', { collectionId: collection.id, name, size: 5, mime: 'image/png' });
+    storage.objects.set(ticket.path, 5);
+    await dam('upload.complete', { collectionId: collection.id, assetId: ticket.assetId });
+  }
+  assert.ok((await dam('asset.list', { collectionId: collection.id })).items.every((item) => item.thumbUrl === null));
 });
 
 test('a preview remains tracked if cleanup fails', async () => {

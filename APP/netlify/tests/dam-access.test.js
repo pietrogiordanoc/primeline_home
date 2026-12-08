@@ -236,6 +236,9 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   const ai = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   await stores.assets.setJSON(`${A}/${ai}`, { id: ai, collectionId: A, type: 'file', status: 'ready',
     name: 'art.AI', path: `dam/${A}/${ai}/art.AI`, size: 10, mime: 'image/png' });
+  const cdr = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  await stores.assets.setJSON(`${A}/${cdr}`, { id: cdr, collectionId: A, type: 'file', status: 'ready',
+    name: 'art.CDR', path: `dam/${A}/${cdr}/art.CDR`, size: 10, mime: 'image/png' });
   const files = body(await call('asset.list', { collectionId: A }));
   assert.equal(files.items[0].note, undefined);
   assert.equal(files.items[0].path, undefined);
@@ -244,6 +247,7 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   assert.equal(files.items.find((item) => item.id === zip).completeArtworkPackage, true);
   assert.equal(files.items.find((item) => item.id === psd).thumbUrl, null);
   assert.equal(files.items.find((item) => item.id === ai).thumbUrl, null);
+  assert.equal(files.items.find((item) => item.id === cdr).thumbUrl, null);
   assert.equal((await call('asset.sign', { collectionId: B, id: F, mode: 'download' })).statusCode, 404);
   assert.equal((await call('folder.download', { collectionId: B, id: FOLDER })).statusCode, 404);
   const manifest = await call('folder.download', { collectionId: A, id: FOLDER });

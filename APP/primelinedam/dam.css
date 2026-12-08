@@ -186,8 +186,8 @@ table.list .nm span { overflow: hidden; text-overflow: ellipsis; white-space: no
 .modal-h h2 { margin: 0; font-size: 19px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .modal-b { padding: 22px; display: grid; gap: 16px; }
 .zip-explorer .navigation { margin-bottom: 0; }
-.zip-explorer .stage { min-height: 260px; }
-.zip-explorer .stage img { max-width: 100%; max-height: 60vh; object-fit: contain; }
+.zip-explorer .stage { min-width: 0; min-height: 260px; display: grid; place-items: center; align-content: center; gap: 8px; }
+.zip-explorer .stage img { max-width: 100%; max-height: 60vh; object-fit: contain; object-position: center; }
 .modal-f { display: flex; justify-content: flex-end; gap: 10px; padding: 16px 22px; border-top: 1px solid var(--line); }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .paste { border: 2px dashed #c3cde0; border-radius: 12px; background: #f8fafd; min-height: 150px; display: grid; place-items: center; text-align: center; padding: 12px; color: var(--muted); position: relative; overflow: hidden; }
@@ -202,7 +202,7 @@ table.list .nm span { overflow: hidden; text-overflow: ellipsis; white-space: no
 .group-preview { width: min(280px, 100%); }
 .viewer { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(260px, 1fr); }
 .viewer .stage { background: #f3f5f9; min-height: 420px; display: grid; place-items: center; border-radius: 0 0 0 16px; padding: 12px; }
-.viewer .stage img { max-width: 100%; max-height: 70vh; object-fit: contain; }
+.viewer .stage img { max-width: 100%; max-height: 70vh; object-fit: contain; object-position: center; }
 .viewer .stage iframe { width: 100%; height: 70vh; border: 0; background: #fff; }
 .font-preview { width: 100%; min-width: 0; display: grid; gap: 14px; align-content: start; }
 .font-preview textarea { min-height: 65px; }

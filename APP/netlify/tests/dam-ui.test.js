@@ -22,7 +22,7 @@ function setup(extra = {}) {
   const source = readFileSync(new URL('../../primelinedam/dam.js', import.meta.url), 'utf8')
     .replace(/\nstart\(\);\s*$/, '');
   const context = { document, window: { addEventListener() {} }, localStorage: { getItem: () => null, setItem() {} }, setTimeout() {}, ...extra };
-  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, downloadFolder, zipTree, extractZipEntry, loadZipArchive, createFontPreview, isFontFile, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; } };`, context);
+  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, generatePreview, generateCdrPreview, createCdrViewer, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, downloadFolder, zipTree, extractZipEntry, loadZipArchive, createFontPreview, isFontFile, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; } };`, context);
   return { ...context.ui, body, document };
 }
 
@@ -262,12 +262,92 @@ test('invalid, oversized or closed font previews never retain a font', async () 
 
 test('automatic preview eligibility respects supported formats and size limits', () => {
   const { canGeneratePreview } = setup();
-  for (const name of ['design.ai', 'design.PSD', 'document.pdf', 'photo.jpg', 'photo.png', 'photo.webp', 'art.svg']) {
+  for (const name of ['design.ai', 'design.PSD', 'design.CDR', 'document.pdf', 'photo.jpg', 'photo.png', 'photo.webp', 'art.svg']) {
     assert.equal(canGeneratePreview(name, 100), true);
     assert.equal(canGeneratePreview(name, 40 * 1024 * 1024 + 1), false);
   }
   assert.equal(canGeneratePreview('layout.indd', 100), false);
   assert.equal(canGeneratePreview('empty.pdf', 0), false);
+});
+
+test('CDR preview selects the largest page image and falls back to thumbnails', async () => {
+  const objects = new Map();
+  let entries = [];
+  let nextUrl = 0;
+  const urlApi = {
+    createObjectURL(blob) { const url = `blob:${nextUrl++}`; objects.set(url, blob); return url; },
+    revokeObjectURL(url) { objects.delete(url); }
+  };
+  const { generateCdrPreview, generatePreview, document } = setup({
+    Blob, File, WritableStream, DOMException, URL: urlApi, console: { warn() {} },
+    Image: class {
+      set src(url) {
+        objects.get(url).text().then((text) => {
+          if (text === 'invalid') { this.onerror(); return; }
+          [this.naturalWidth, this.naturalHeight] = text.split('x').map(Number);
+          this.onload();
+        });
+      }
+    },
+    zip: {
+      BlobReader: class { readUint8Array() {} },
+      ZipReader: class {
+        async *getEntriesGenerator() { yield* entries; }
+        async close() {}
+      }
+    }
+  });
+  const originalCreate = document.createElement;
+  document.createElement = (tag) => tag === 'canvas' ? {
+    getContext: () => ({ drawImage() {} }),
+    toBlob(callback) { callback(new Blob([`${this.width}x${this.height}`])); }
+  } : originalCreate(tag);
+  const entry = (filename, content, options = {}) => ({
+    filename, compressedSize: content.length, uncompressedSize: content.length, ...options,
+    async getData(stream, settings) {
+      assert.equal(settings.checkCrc32, true);
+      const writer = stream.getWriter();
+      try { await writer.write(new TextEncoder().encode(content)); await writer.close(); }
+      finally { writer.releaseLock(); }
+    }
+  });
+  const cdr = new File([new Uint8Array([0x50, 0x4b, 3, 4])], 'art.CDR');
+  entries = [
+    entry('metadata/thumbnails/large.png', '2000x1500'),
+    entry('previews/page1.png', '200x100'),
+    entry('previews/page1-high.png', '1000x800'),
+    entry('previews/page2.png', 'invalid'),
+    entry('artwork/actual.png', '3000x3000')
+  ];
+  assert.equal(await (await generateCdrPreview(cdr)).text(), '1000x800');
+  entries = [entry('previews/page1.png', 'invalid'), entry('metadata/thumbnails/thumb.png', '200x100')];
+  assert.equal(await (await generateCdrPreview(cdr)).text(), '200x100');
+  entries = [entry('previews/page1.png', 'invalid'), entry('previews/too-large.png', '200x100', { uncompressedSize: 9 * 1024 * 1024 })];
+  assert.equal(await generateCdrPreview(cdr), null);
+  assert.equal(await generatePreview(new File(['not a ZIP'], 'art.cdr')), null);
+  assert.equal(objects.size, 0);
+});
+
+test('CDR custom thumbnails override in-flight previews and closing aborts loading', async () => {
+  let rejectRequest;
+  const { createCdrViewer } = setup({ AbortController, console: { warn() {} }, URL: { revokeObjectURL() {} } });
+  const stage = { children: [], replaceChildren(...children) { this.children = children; } };
+  const viewer = createCdrViewer({ type: 'file', name: 'art.cdr', size: 10 }, stage, false);
+  viewer.set(null);
+  const pending = viewer.show('collection', () => new Promise((resolve, reject) => { rejectRequest = reject; }));
+  viewer.set('custom.webp');
+  rejectRequest(new Error('Network failed'));
+  await pending;
+  assert.equal(stage.children[0].attributes.src, 'custom.webp');
+  let signal;
+  const closing = viewer.show('collection', (action, data, requestSignal) => {
+    signal = requestSignal;
+    return new Promise((resolve, reject) => { rejectRequest = reject; });
+  });
+  viewer.dispose();
+  assert.equal(signal.aborted, true);
+  rejectRequest(new Error('Cancelled'));
+  await closing;
 });
 
 test('AI warning detection recognizes split PDF text without rejecting ordinary artwork', () => {
@@ -334,7 +414,8 @@ test('existing compatible assets are queued once and custom thumbnails are prese
   scheduleAutomaticPreview('collection', asset);
   scheduleAutomaticPreview('collection', { ...asset, id: 'manual', thumbPath: 'custom' });
   scheduleAutomaticPreview('collection', { ...asset, path: 'new-path' });
-  assert.equal(previewJobs.length, 2);
+  scheduleAutomaticPreview('collection', { ...asset, id: 'cdr', name: 'art.CDR' });
+  assert.equal(previewJobs.length, 3);
   assert.equal(previewJobs[1].asset.path, 'new-path');
 });
 
