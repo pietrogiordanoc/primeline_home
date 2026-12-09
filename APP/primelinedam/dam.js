@@ -572,7 +572,81 @@ function openModal({ title, body, footer, wide = false, onClose }) {
     body, footer || null);
   overlay.append(modal);
   document.body.append(overlay);
-  return { close, modal };
+  return {
+    close, modal,
+    update(title, body, footer) {
+      modal.setAttribute('aria-label', title);
+      modal.replaceChildren(
+        h('div', { class: 'modal-h' }, h('h2', {}, title), h('button', { class: 'icon-btn', 'aria-label': 'Close', onClick: close }, icon('close'))),
+        body, footer || h('div'));
+    }
+  };
+}
+
+function previewNavigation(files, current, onMove) {
+  let index = files.indexOf(current);
+  let busy = false;
+  let closed = false;
+  const move = async (offset) => {
+    const next = index + offset;
+    if (busy || closed || next < 0 || next >= files.length) return;
+    busy = true;
+    try {
+      const moved = await onMove(files[next]);
+      if (!closed && moved !== false) index = next;
+    } finally { busy = false; }
+  };
+  const onKey = (event) => {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey ||
+        /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName) || event.target?.isContentEditable) return;
+    const offset = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+    if (offset && !busy && index + offset >= 0 && index + offset < files.length) {
+      event.preventDefault();
+      move(offset);
+    }
+  };
+  document.addEventListener('keydown', onKey);
+  return {
+    frame(stage, item) {
+      const position = files.indexOf(item);
+      return h('div', { class: 'preview-navigation' },
+        position > 0 ? h('button', { type: 'button', class: 'preview-arrow previous', 'aria-label': 'Previous file', onClick: () => move(-1) }, '‹') : null,
+        stage,
+        position < files.length - 1 ? h('button', { type: 'button', class: 'preview-arrow next', 'aria-label': 'Next file', onClick: () => move(1) }, '›') : null,
+        h('span', { class: 'preview-counter', 'aria-live': 'polite' }, `${position + 1} of ${files.length}`));
+    },
+    close() { closed = true; document.removeEventListener('keydown', onKey); }
+  };
+}
+
+function viewerSession(item, isGuest) {
+  const model = isGuest ? guest : state;
+  const query = model.search.trim().toLowerCase();
+  const files = model.items.filter((entry) => entry.type === 'file' &&
+    (entry.parentId || null) === (item.parentId || null) && (!query || entry.name.toLowerCase().includes(query)))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  if (!files.includes(item)) files.push(item);
+  const session = { dialog: null, cleanup: null, closed: false, drafts: new Map() };
+  session.navigation = previewNavigation(files, item, async (next) => {
+    if (session.canMove && !session.canMove()) return false;
+    session.cleanup?.();
+    session.cleanup = null;
+    activeZone = null;
+    return Boolean(isGuest ? await openGuestViewer(next, session) : await openViewer(next, true, session));
+  });
+  session.close = () => {
+    session.closed = true;
+    session.cleanup?.();
+    session.navigation.close();
+  };
+  session.display = (title, body, footer, cleanup) => {
+    if (session.closed) { cleanup(); return null; }
+    session.cleanup = cleanup;
+    if (session.dialog) session.dialog.update(title, body, footer);
+    else session.dialog = openModal({ title, wide: true, body, footer, onClose: session.close });
+    return session.dialog;
+  };
+  return session;
 }
 
 const confirmBox = ({ title, message, okLabel = 'Delete', danger = true }) => new Promise((resolve) => {
@@ -609,11 +683,12 @@ const promptBox = ({ title, label, value = '', okLabel = 'Save' }) => new Promis
 /* ---------- Paste zone ---------- */
 let activeZone = null;
 
-function createPasteZone({ label, maxDimension, existingUrl, onChange }) {
-  let blob = null;
-  let cleared = false;
-  let previewUrl = existingUrl || null;
-  let objectUrl = null;
+function createPasteZone({ label, maxDimension, existingUrl, onChange, draft }) {
+  let blob = draft?.blob || null;
+  let cleared = draft?.cleared || false;
+  let objectUrl = blob ? URL.createObjectURL(blob) : null;
+  let previewUrl = objectUrl || (cleared ? null : existingUrl || null);
+  let disposed = false;
   const el = h('div', { class: 'paste', tabindex: '0' });
   const fileInput = h('input', { type: 'file', accept: 'image/*', hidden: true });
   const draw = () => {
@@ -632,7 +707,9 @@ function createPasteZone({ label, maxDimension, existingUrl, onChange }) {
   const set = async (file) => {
     if (!file || !file.type.startsWith('image/')) { toast('Please provide an image.', true); return; }
     try {
-      blob = await optimizeImage(file, maxDimension);
+      const optimized = await optimizeImage(file, maxDimension);
+      if (disposed) return;
+      blob = optimized;
       cleared = false;
       const previousUrl = objectUrl;
       objectUrl = URL.createObjectURL(blob);
@@ -657,12 +734,13 @@ function createPasteZone({ label, maxDimension, existingUrl, onChange }) {
     el, set,
     get blob() { return blob; },
     get cleared() { return cleared; },
-    dispose() { if (objectUrl) URL.revokeObjectURL(objectUrl); objectUrl = null; },
+    dispose() { disposed = true; if (objectUrl) URL.revokeObjectURL(objectUrl); objectUrl = null; },
     markSaved(savedBlob) {
       if (blob === savedBlob) { blob = null; cleared = false; }
     }
   };
   draw();
+  if (draft && (blob || cleared)) onChange?.(previewUrl);
   return zone;
 }
 
@@ -1712,6 +1790,8 @@ const openZipExplorer = guard(async (item, isGuest) => {
   let nodes = new Map();
   let folder = '';
   let selected = null;
+  let previewController = null;
+  let navigation = null;
   const selection = new Set();
   let mode = localStorage.getItem('dam-mode') || 'grid';
   let busy = false;
@@ -1723,7 +1803,7 @@ const openZipExplorer = guard(async (item, isGuest) => {
   };
   const dialog = openModal({
     title: item.name, wide: true,
-    onClose: () => { controller.abort(); clearPreview(); },
+    onClose: () => { controller.abort(); previewController?.abort(); navigation?.close(); clearPreview(); },
     body: content,
     footer: h('div', { class: 'modal-f' },
       !isGuest ? h('button', { class: 'btn', onClick: () => { dialog.close(); openViewer(item, true); } }, 'File details') : null,
@@ -1731,8 +1811,8 @@ const openZipExplorer = guard(async (item, isGuest) => {
       h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'))
   });
 
-  const currentEntry = async (node, mode) => {
-    const entries = await loadZipArchive(item, collectionId, request, controller.signal, mode);
+  const currentEntry = async (node, mode, signal = controller.signal) => {
+    const entries = await loadZipArchive(item, collectionId, request, signal, mode);
     const entry = entries.find((candidate) => candidate.filename === node.entry.filename && !candidate.directory);
     if (!entry || entry.uncompressedSize !== node.entry.uncompressedSize ||
         entry.compressedSize !== node.entry.compressedSize || entry.signature !== node.entry.signature) {
@@ -1741,21 +1821,20 @@ const openZipExplorer = guard(async (item, isGuest) => {
     return entry;
   };
   const preview = guard(async (node, stage) => {
-    if (busy) return;
+    const previewSignal = previewController.signal;
     const isFont = isFontFile(node.name);
     const size = node.entry.uncompressedSize;
     if (!(isFont ? size > 0 && size <= FONT_PREVIEW_MAX_BYTES : canGeneratePreview(node.name, size))) {
       stage.replaceChildren(fileBadge({ type: 'file', name: node.name }), h('p', {}, 'Preview not available for this file.'));
       return;
     }
-    busy = true;
     stage.replaceChildren(h('p', {}, 'Generating preview...'));
     try {
-      const entry = await currentEntry(node, 'view');
+      const entry = await currentEntry(node, 'view', previewSignal);
       const chunks = [];
       const output = new WritableStream({ write(chunk) { chunks.push(chunk); } });
-      await extractZipEntry(entry, output, isFont ? FONT_PREVIEW_MAX_BYTES : PREVIEW_MAX_BYTES, controller.signal);
-      if (controller.signal.aborted || selected !== node) return;
+      await extractZipEntry(entry, output, isFont ? FONT_PREVIEW_MAX_BYTES : PREVIEW_MAX_BYTES, previewSignal);
+      if (previewSignal.aborted || selected !== node) return;
       if (isFont) {
         fontPreview = createFontPreview({ type: 'file', name: node.name, size }, stage);
         await fontPreview.show(() => new Blob(chunks).arrayBuffer());
@@ -1763,8 +1842,8 @@ const openZipExplorer = guard(async (item, isGuest) => {
       }
       const types = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', svg: 'image/svg+xml', pdf: 'application/pdf' };
       const file = new File(chunks, node.name, { type: types[extOf(node.name)] || 'application/octet-stream' });
-      const result = await generatePreview(file, controller.signal);
-      if (controller.signal.aborted || selected !== node) return;
+      const result = await generatePreview(file, previewSignal);
+      if (previewSignal.aborted || selected !== node) return;
       if (!result) {
         stage.replaceChildren(fileBadge({ type: 'file', name: node.name }), h('p', {}, 'Preview not available for this file.'));
       } else {
@@ -1773,11 +1852,11 @@ const openZipExplorer = guard(async (item, isGuest) => {
         stage.replaceChildren(h('img', { src: previewUrl, alt: node.name }));
       }
     } catch (error) {
-      if (!controller.signal.aborted) {
+      if (!previewSignal.aborted) {
         if (selected === node) stage.replaceChildren(fileBadge({ type: 'file', name: node.name }), h('p', {}, 'Preview not available for this file.'));
         throw error;
       }
-    } finally { busy = false; }
+    }
   });
   const download = guard(async (node) => {
     if (busy) return;
@@ -1916,8 +1995,12 @@ const openZipExplorer = guard(async (item, isGuest) => {
     }
   });
   const draw = () => {
+    previewController?.abort();
+    previewController = null;
     clearPreview();
-    const showFolder = (path) => { if (!busy) { folder = path; selected = null; selection.clear(); draw(); } };
+    const showFolder = (path) => {
+      if (!busy) { navigation?.close(); navigation = null; folder = path; selected = null; selection.clear(); draw(); }
+    };
     const steps = [{ name: item.name, open: () => showFolder('') }];
     let path = '';
     for (const part of folder ? folder.split('/') : []) {
@@ -1928,9 +2011,10 @@ const openZipExplorer = guard(async (item, isGuest) => {
     if (selected) steps.push({ name: selected.name, open: () => {} });
     const body = h('div', {});
     if (selected) {
+      previewController = new AbortController();
       const stage = h('div', { class: 'stage zip-preview' }, fileBadge({ type: 'file', name: selected.name }));
       const button = h('button', { class: 'btn small', disabled: true, onClick: () => download(selected) }, icon('download'), 'Download file');
-      body.append(stage, h('p', { class: 'hint' }, fmtBytes(selected.entry.uncompressedSize)),
+      body.append(navigation.frame(stage, selected), h('p', { class: 'hint' }, fmtBytes(selected.entry.uncompressedSize)),
         button);
       preview(selected, stage).finally(() => { button.disabled = false; });
     } else {
@@ -1939,7 +2023,14 @@ const openZipExplorer = guard(async (item, isGuest) => {
       const open = (node) => {
         if (busy) return;
         if (node.directory) showFolder(node.path);
-        else { selected = node; draw(); }
+        else {
+          selected = node;
+          navigation = previewNavigation(rows.filter((row) => !row.directory), node, async (next) => {
+            if (busy) return false;
+            selected = next; draw();
+          });
+          draw();
+        }
       };
       const check = (node, tile = false) => {
         const input = h('input', { type: 'checkbox', class: tile ? 'chk' : '', checked: selection.has(node.path), 'aria-label': `Select ${node.name}` });
@@ -2022,9 +2113,12 @@ function openAssetLightbox(item, isGuest) {
   };
   image.addEventListener('load', setZoom);
   zoom.addEventListener('input', setZoom);
-  const dialog = openModal({ title: item.name, wide: true, body: stage,
-    footer: h('div', { class: 'modal-f zoom-controls' },
-      h('label', {}, 'Zoom ', zoom), h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close')) });
+  const session = viewerSession(item, isGuest);
+  let dialog;
+  dialog = session.display(item.name, session.navigation.frame(stage, item),
+    h('div', { class: 'modal-f zoom-controls' },
+      h('label', {}, 'Zoom ', zoom), h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close')),
+    () => stage.replaceChildren());
 }
 
 async function regeneratePsdThumbnail(item) {
@@ -2194,7 +2288,7 @@ function createEmbeddedViewer(item, stage, isGuest) {
   };
 }
 
-const openViewer = guard(async (item, showDetails = false) => {
+const openViewer = guard(async (item, showDetails = false, session = null) => {
   if (extOf(item.name) === 'zip' && !showDetails) return openZipExplorer(item, false);
   const stage = h('div', { class: 'stage' }, fileBadge(item));
   const isPsd = extOf(item.name) === 'psd';
@@ -2213,12 +2307,15 @@ const openViewer = guard(async (item, showDetails = false) => {
     } else if (item.thumbUrl) stage.replaceChildren(h('img', { src: item.thumbUrl, alt: item.name }));
   }
 
-  const note = h('textarea', { maxlength: '5000' }, item.note || '');
-  const shared = h('textarea', { maxlength: '5000' }, item.sharedNote || '');
+  if (session?.closed) { fontPreview?.dispose(); embeddedPreview?.dispose(); return; }
+  session = session || viewerSession(item, false);
+  const draft = session.drafts.get(item.id);
+  const note = h('textarea', { maxlength: '5000' }, draft?.note ?? item.note ?? '');
+  const shared = h('textarea', { maxlength: '5000' }, draft?.shared ?? item.sharedNote ?? '');
   const packageCheckbox = extOf(item.name) === 'zip'
-    ? h('input', { type: 'checkbox', checked: Boolean(item.completeArtworkPackage) }) : null;
+    ? h('input', { type: 'checkbox', checked: draft?.completeArtworkPackage ?? Boolean(item.completeArtworkPackage) }) : null;
   const thumb = createPasteZone({ label: 'Custom thumbnail', maxDimension: 1200, existingUrl: item.thumbPath ? item.thumbUrl : null,
-    onChange: embeddedPreview?.set || (isAdobe ? (url) => showAdobeStage(stage, item, url) : undefined) });
+    onChange: embeddedPreview?.set || (isAdobe ? (url) => showAdobeStage(stage, item, url) : undefined), draft: draft?.thumb });
   activeZone = thumb;
   const previewId = crypto.randomUUID();
   const replaceInput = h('input', { type: 'file', hidden: true });
@@ -2227,16 +2324,15 @@ const openViewer = guard(async (item, showDetails = false) => {
     if (file) { dialog.close(); enqueueFiles([{ file, dir: '', replaceId: item.id }]); }
   });
   const save = h('button', { class: 'btn primary' }, 'Save');
-  const dialog = openModal({
-    title: item.name,
-    wide: true,
-    onClose: () => { thumb.dispose(); fontPreview?.dispose(); embeddedPreview?.dispose(); },
-    body: h('div', { class: 'viewer' }, stage,
+  session.canMove = () => !save.disabled;
+  let dialog;
+  const viewerBody = h('div', { class: 'viewer' }, session.navigation.frame(stage, item),
       h('div', { class: 'side-info' },
         h('div', { class: 'kv' }, h('span', {}, 'Size'), h('b', {}, fmtBytes(item.size))),
         h('div', { class: 'kv' }, h('span', {}, 'Type'), h('b', {}, item.mime || extOf(item.name).toUpperCase())),
         h('div', { class: 'kv' }, h('span', {}, 'Updated'), h('b', {}, fmtDate(item.updatedAt))),
         h('div', { class: 'actions' },
+          extOf(item.name) === 'zip' ? h('button', { class: 'btn small', onClick: () => { dialog.close(); openZipExplorer(item, false); } }, 'Open ZIP') : null,
           h('button', { class: 'btn small', onClick: () => downloadItems([item]) }, icon('download'), 'Download'),
           h('button', { class: 'btn small', onClick: () => { dialog.close(); renameItem(item); } }, icon('edit'), 'Rename'),
           h('button', { class: 'btn small', onClick: () => replaceInput.click() }, icon('swap'), 'Replace'),
@@ -2267,15 +2363,20 @@ const openViewer = guard(async (item, showDetails = false) => {
         packageCheckbox ? h('label', { class: 'package-option' }, packageCheckbox, 'Complete Artwork Package') : null,
         h('label', { class: 'field' }, h('span', {}, 'Internal note'), note),
         h('label', { class: 'field' }, h('span', {}, 'Shared note'), shared),
-        thumb.el)),
-    footer: h('div', { class: 'modal-f' },
+        thumb.el));
+  const viewerFooter = h('div', { class: 'modal-f' },
       item.thumbPath ? h('button', { class: 'btn danger', onClick: guard(async () => {
         await api('preview.commit', { collectionId: state.collection.id, kind: 'thumb', assetId: item.id, clear: true });
         dialog.close();
         await reloadExplorer();
       }) }, 'Remove thumbnail') : null,
-      h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'), save)
+      h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'), save);
+  dialog = session.display(item.name, viewerBody, viewerFooter, () => {
+    session.drafts.set(item.id, { note: note.value, shared: shared.value,
+      completeArtworkPackage: packageCheckbox?.checked, thumb: { blob: thumb.blob, cleared: thumb.cleared } });
+    thumb.dispose(); fontPreview?.dispose(); embeddedPreview?.dispose(); stage.replaceChildren();
   });
+  if (!dialog) return;
   if (fontPreview) guard(() => fontPreview.show((signal) => loadFontFile(item, state.collection.id, api, signal)))();
   if (embeddedPreview && !item.thumbUrl) guard(() => embeddedPreview.show(state.collection.id, api))();
   save.addEventListener('click', guard(async () => {
@@ -2292,6 +2393,7 @@ const openViewer = guard(async (item, showDetails = false) => {
       toast('Saved.');
     } finally { save.disabled = false; }
   }));
+  return true;
 });
 
 /* ---------- Upload queue ---------- */
@@ -2876,8 +2978,8 @@ const downloadGuestItem = guard(async (item) => {
   document.body.append(link); link.click(); link.remove();
 });
 
-const openGuestViewer = guard(async (item) => {
-  if (extOf(item.name) === 'zip') return openZipExplorer(item, true);
+const openGuestViewer = guard(async (item, session = null) => {
+  if (extOf(item.name) === 'zip' && !session) return openZipExplorer(item, true);
   const stage = h('div', { class: 'stage' }, fileBadge(item));
   const isAdobe = ['psd', 'ai'].includes(extOf(item.name));
   const isCdr = extOf(item.name) === 'cdr';
@@ -2892,17 +2994,22 @@ const openGuestViewer = guard(async (item) => {
       stage.replaceChildren(isPdf ? h('iframe', { src: url, title: item.name }) : h('img', { src: url, alt: item.name }));
     } else if (item.thumbUrl) stage.replaceChildren(h('img', { src: item.thumbUrl, alt: item.name }));
   }
-  const dialog = openModal({
-    title: item.name, wide: true,
-    onClose: () => { fontPreview?.dispose(); embeddedPreview?.dispose(); },
-    body: h('div', { class: 'viewer' }, stage, h('div', { class: 'side-info' },
+  if (session?.closed) { fontPreview?.dispose(); embeddedPreview?.dispose(); return; }
+  session = session || viewerSession(item, true);
+  let dialog;
+  const viewerBody = h('div', { class: 'viewer' }, session.navigation.frame(stage, item), h('div', { class: 'side-info' },
       h('div', { class: 'kv' }, h('span', {}, 'Size'), h('b', {}, fmtBytes(item.size))),
       item.sharedNote ? h('div', { class: 'kv' }, h('span', {}, 'Notes'), h('p', {}, item.sharedNote)) : null,
-      h('button', { class: 'btn primary', onClick: () => downloadGuestItem(item) }, icon('download'), 'Download'))),
-    footer: h('div', { class: 'modal-f' }, h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'))
+      extOf(item.name) === 'zip' ? h('button', { class: 'btn', onClick: () => { dialog.close(); openZipExplorer(item, true); } }, 'Open ZIP') : null,
+      h('button', { class: 'btn primary', onClick: () => downloadGuestItem(item) }, icon('download'), 'Download')));
+  const viewerFooter = h('div', { class: 'modal-f' }, h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'));
+  dialog = session.display(item.name, viewerBody, viewerFooter, () => {
+    fontPreview?.dispose(); embeddedPreview?.dispose(); stage.replaceChildren();
   });
+  if (!dialog) return;
   if (fontPreview) guard(() => fontPreview.show((signal) => loadFontFile(item, guest.collection.id, visitorApi, signal)))();
   if (embeddedPreview && !item.thumbUrl) guard(() => embeddedPreview.show(guest.collection.id, visitorApi))();
+  return true;
 });
 
 /* ---------- Start ---------- */

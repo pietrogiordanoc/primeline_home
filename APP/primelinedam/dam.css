@@ -189,6 +189,11 @@ table.list .nm span { overflow: hidden; text-overflow: ellipsis; white-space: no
 .modal-h { display: flex; align-items: center; gap: 12px; padding: 18px 22px; border-bottom: 1px solid var(--line); }
 .modal-h h2 { margin: 0; font-size: 19px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .modal-b { padding: 22px; display: grid; gap: 16px; }
+.preview-navigation { position: relative; min-width: 0; }
+.preview-arrow { position: absolute; z-index: 1; top: 50%; transform: translateY(-50%); border: 0; border-radius: 50%; width: 36px; height: 36px; background: rgba(255, 255, 255, .85); color: var(--ink); font-size: 28px; line-height: 1; cursor: pointer; }
+.preview-arrow.previous { left: 8px; }
+.preview-arrow.next { right: 8px; }
+.preview-counter { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); padding: 3px 8px; border-radius: 12px; background: rgba(255, 255, 255, .85); color: var(--muted); font-size: 12px; white-space: nowrap; }
 .zip-explorer .navigation { margin-bottom: 0; }
 .zip-explorer .stage { min-width: 0; min-height: 260px; display: grid; place-items: center; align-content: center; gap: 8px; }
 .zip-explorer .stage img { max-width: 100%; max-height: 60vh; object-fit: contain; object-position: center; }

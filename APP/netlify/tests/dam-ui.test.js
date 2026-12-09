@@ -15,10 +15,16 @@ function setup(extra = {}) {
     remove() { this.removed = true; }
   });
   const body = element('body');
+  const listeners = new Map();
   const document = {
     body, createElement: element,
     createTextNode: (text) => ({ nodeType: 3, textContent: text }),
-    addEventListener() {}, removeEventListener() {},
+    addEventListener(name, listener) {
+      if (!listeners.has(name)) listeners.set(name, new Set());
+      listeners.get(name).add(listener);
+    },
+    removeEventListener(name, listener) { listeners.get(name)?.delete(listener); },
+    dispatch(name, event) { for (const listener of listeners.get(name) || []) listener(event); },
     getElementById: () => element('div')
   };
   let source = readFileSync(new URL('../../primelinedam/dam.js', import.meta.url), 'utf8')
@@ -27,9 +33,91 @@ function setup(extra = {}) {
     source = source.replace("await import('./vendor/pdf.min.mjs')", 'await globalThis.mockPdfJs()');
   }
   const context = { document, window: { addEventListener() {} }, localStorage: { getItem: () => null, setItem() {} }, setTimeout() {}, ...extra };
-  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, generatePreview, generateCdrPreview, createEmbeddedViewer, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, state, renderExplorer, collectDropped, jobs, downloadFolder, downloadArchive, openZipExplorer, zipTree, extractZipEntry, loadZipArchive, createFontPreview, isFontFile, setZipLoader: (fn) => { loadZipArchive = fn; }, setPdfPreview: (fn) => { generatePdfPreview = fn; }, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; }, setUploadBusy: () => { running = 3; } };`, context);
+  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, generatePreview, generateCdrPreview, createEmbeddedViewer, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, state, renderExplorer, collectDropped, jobs, downloadFolder, downloadArchive, openZipExplorer, openViewer, openGuestViewer, zipTree, extractZipEntry, loadZipArchive, createFontPreview, isFontFile, setZipLoader: (fn) => { loadZipArchive = fn; }, setPdfPreview: (fn) => { generatePdfPreview = fn; }, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; }, setUploadBusy: () => { running = 3; } };`, context);
   return { ...context.ui, body, document };
 }
+
+test('file navigation keeps the modal, respects folder order and preserves admin note drafts', async () => {
+  for (const isGuest of [false, true]) {
+    const ui = setup({ crypto: { randomUUID: () => 'id' } });
+    const model = isGuest ? ui.guest : ui.state;
+    model.collection = { id: 'c', name: 'Artwork' };
+    model.items = [
+      { id: 'b', type: 'file', name: 'file10.txt', parentId: null, size: 2 },
+      { id: 'folder', type: 'folder', name: 'Folder', parentId: null },
+      { id: 'other', type: 'file', name: 'file3.txt', parentId: 'folder', size: 2 },
+      { id: 'a', type: 'file', name: 'file2.txt', parentId: null, size: 2, note: 'saved' }
+    ];
+    await (isGuest ? ui.openGuestViewer : ui.openViewer)(model.items[3]);
+    const nodes = (node) => node ? [node, ...(node.children || []).flatMap(nodes)] : [];
+    const text = (node) => nodes(node).map((child) => child.textContent || '').join(' ');
+    const modal = ui.body.children[0].children[0];
+    assert.match(text(modal), /1 of 2/);
+    assert.ok(!nodes(modal).some((node) => node.attributes?.['aria-label'] === 'Previous file'));
+    if (!isGuest) nodes(modal).filter((node) => node.tag === 'textarea')[0].value = 'unsaved note';
+    await nodes(modal).find((node) => node.attributes?.['aria-label'] === 'Next file').listeners.click();
+    assert.equal(ui.body.children.length, 1);
+    assert.equal(modal.attributes['aria-label'], 'file10.txt');
+    assert.match(text(modal), /2 of 2/);
+    assert.ok(!nodes(modal).some((node) => node.attributes?.['aria-label'] === 'Next file'));
+    let prevented = false;
+    ui.document.dispatch('keydown', { key: 'ArrowLeft', target: { tagName: 'TEXTAREA' }, preventDefault() { prevented = true; } });
+    assert.equal(prevented, false);
+    assert.equal(modal.attributes['aria-label'], 'file10.txt');
+    ui.document.dispatch('keydown', { key: 'ArrowLeft', target: { tagName: 'BODY' }, preventDefault() { prevented = true; } });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(prevented, true);
+    assert.equal(modal.attributes['aria-label'], 'file2.txt');
+    if (!isGuest) assert.match(text(nodes(modal).filter((node) => node.tag === 'textarea')[0]), /unsaved note/);
+    nodes(modal).find((node) => node.attributes?.['aria-label'] === 'Close').listeners.click();
+    ui.document.dispatch('keydown', { key: 'ArrowRight', target: { tagName: 'BODY' }, preventDefault() { throw new Error('closed listener'); } });
+  }
+});
+
+test('ZIP navigation skips folders and cancels the previous entry preview', async () => {
+  const ui = setup({ AbortController, DOMException, WritableStream, Blob, File });
+  ui.guest.collection = { id: 'c' };
+  const extracted = [];
+  let cancelled = false;
+  const entry = (filename, pending = false) => ({
+    filename, uncompressedSize: 1, compressedSize: 1,
+    async getData(stream, { signal }) {
+      extracted.push(filename);
+      if (pending) {
+        await new Promise((resolve, reject) => signal.addEventListener('abort', () => {
+          cancelled = true;
+          reject(new DOMException('Cancelled', 'AbortError'));
+        }, { once: true }));
+      }
+      const writer = stream.getWriter();
+      await writer.write(new Uint8Array([1]));
+      await writer.close();
+      writer.releaseLock();
+    }
+  });
+  const entries = [
+    entry('file10.pdf'),
+    { filename: 'Folder/', directory: true },
+    entry('file2.pdf', true)
+  ];
+  let loads = 0;
+  ui.setZipLoader(async () => { loads += 1; return entries; });
+  ui.setPdfPreview(async () => ({ preview: null }));
+  await ui.openZipExplorer({ id: 'zip', name: 'archive.zip' }, true);
+  const nodes = (node) => node ? [node, ...(node.children || []).flatMap(nodes)] : [];
+  const text = (node) => nodes(node).map((child) => child.textContent || '').join(' ');
+  nodes(ui.body).find((node) => node.className?.includes('tile') && text(node).includes('file2.pdf')).listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(extracted, ['file2.pdf']);
+  assert.match(text(ui.body), /1 of 2/);
+  await nodes(ui.body).find((node) => node.attributes?.['aria-label'] === 'Next file').listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(text(ui.body), /2 of 2/);
+  assert.match(text(ui.body), /file10\.pdf/);
+  assert.equal(cancelled, true);
+  assert.deepEqual(extracted, ['file2.pdf', 'file10.pdf']);
+  assert.equal(loads, 3);
+});
 
 test('both collection images open the corresponding lightbox and single-image collections still render', () => {
   const { collectionImages, body } = setup();
