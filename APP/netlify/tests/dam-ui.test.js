@@ -39,6 +39,39 @@ function setup(extra = {}) {
   return { ...context.ui, body, document };
 }
 
+test('global search matches names literally, not other metadata', () => {
+  for (const isGuest of [false, true]) {
+    const ui = setup();
+    const main = { children: [], replaceChildren(...children) { this.children = children; } };
+    const nodes = (node) => node ? [node, ...(node.children || []).flatMap(nodes)] : [];
+    ui.setMain(main);
+    const model = isGuest ? ui.guest : ui.state;
+    model.groups = [
+      { id: 'g1', name: 'Current' },
+      { id: 'g2', name: 'OIL Accessories' },
+      { id: 'g3', name: 'Kitchen', description: 'oil' }
+    ];
+    model.collections = [
+      { id: 'c1', name: 'Extra Virgin Oil-123', groupId: 'g2', fileCount: 0, totalBytes: 0 },
+      { id: 'c2', name: 'Cooking Tools', groupId: 'g3', category: 'oil', description: 'oil', sharedNote: 'oil', fileCount: 0, totalBytes: 0 }
+    ];
+    model.groupId = 'g1';
+    (isGuest ? ui.showGuestCollections : ui.renderCollections)();
+    const input = nodes(main).find((node) => node.attributes?.placeholder === 'Search collections and groups');
+    const names = () => nodes(main).filter((node) => node.tag === 'article').map((card) =>
+      nodes(card).find((node) => node.tag === 'h3').children[0].textContent);
+    input.value = 'oIl'; input.listeners.input();
+    assert.deepEqual(names().sort(), ['Extra Virgin Oil-123', 'OIL Accessories']);
+    input.value = '123'; input.listeners.input();
+    assert.deepEqual(names(), ['Extra Virgin Oil-123']);
+    input.value = 'o i l'; input.listeners.input();
+    assert.deepEqual(names(), []);
+    nodes(main).find((node) => node.attributes?.['aria-label'] === 'Clear search').listeners.click();
+    assert.equal(model.groupId, 'g1');
+    assert.equal(input.value, '');
+  }
+});
+
 test('collection search is global from a group, identifies locations and opens the correct breadcrumb', async () => {
   for (const isGuest of [false, true]) {
     const target = { id: 'c2', type: 'collection', name: 'Seashore', groupId: 'g2', fileCount: 0, totalBytes: 0 };

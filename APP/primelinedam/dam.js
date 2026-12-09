@@ -822,8 +822,8 @@ function collectionLocation(collection, groups) {
 
 function collectionSearchResults(query, model, isGuest, fromExplorer = false) {
   const match = (text) => text.toLowerCase().includes(query);
-  const collections = model.collections.filter((item) => match(`${item.name} ${item.category || ''} ${item.description || ''}`));
-  const groups = model.groups.filter((item) => match(`${item.name} ${item.description || ''}`));
+  const collections = model.collections.filter((item) => match(item.name));
+  const groups = model.groups.filter((item) => match(item.name));
   return orderedRootEntries(groups, collections, model.rootOrder).map((entry) => {
     if (entry.type === 'collection') return isGuest
       ? guestCollectionCard(entry.item, true)
