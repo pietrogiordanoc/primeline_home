@@ -610,7 +610,7 @@ function go(view) {
 }
 
 const refreshCollections = async () => {
-  const data = await api('bootstrap', { deferPreviews: true });
+  const data = await api('bootstrap');
   state.collections = data.collections;
   state.groups = data.groups;
   state.rootOrder = data.rootOrder || [];
@@ -832,7 +832,7 @@ function collectionImages(collection, refresh, className) {
   return h('div', { class: className }, images.length ? images.map(([field, label]) => {
     const button = h('button', { type: 'button', class: `collection-image ${field === 'coverUrl' ? 'cover-image' : 'artwork-image'}`, 'aria-label': `Enlarge ${label}`,
       onClick: guard(async () => {
-        const url = collection[field.replace('Url', 'Available')] === undefined ? image.src : await refresh(field);
+        const url = image.src || await refresh(field);
         const enlarged = guestImage(url, () => refresh(field, true));
         enlarged.alt = `${collection.name} — ${label}`;
         const dialog = openModal({ title: label, wide: true,
@@ -843,7 +843,7 @@ function collectionImages(collection, refresh, className) {
       const url = await refresh(field, force);
       collection[field] = url;
       return url;
-    }, collection[field.replace('Url', 'Available')] === undefined ? collection[field] : null);
+    }, collection[field]);
     image.alt = label;
     return button;
   }) : h('div', { class: 'ph' }, icon('image')));
@@ -1349,7 +1349,7 @@ async function openExplorer(collection) {
 }
 
 async function loadItems() {
-  const data = await api('asset.list', { collectionId: state.collection.id, deferPreviews: true });
+  const data = await api('asset.list', { collectionId: state.collection.id });
   state.items = data.items;
   state.collection = { ...state.collection, ...data.collection };
   for (const item of data.items) scheduleAutomaticPreview(data.collection.id, item);
@@ -2221,12 +2221,12 @@ function assetThumbnail(item, isGuest = false, small = false) {
     const url = await signedPreview(isGuest, collectionId, 'thumb', item, force);
     item.thumbUrl = url;
     return url;
-  }, item.thumbAvailable === undefined ? item.thumbUrl : null);
+  }, item.thumbUrl);
   return button;
 }
 
 const openAssetLightbox = guard(async (item, isGuest) => {
-  if (item.thumbAvailable) {
+  if (!item.thumbUrl && item.thumbAvailable) {
     const collectionId = isGuest ? guest.collection.id : item.collectionId;
     item.thumbUrl = await signedPreview(isGuest, collectionId, 'thumb', item);
   }
@@ -2417,7 +2417,7 @@ function createEmbeddedViewer(item, stage, isGuest) {
 
 const openViewer = guard(async (item, showDetails = false, session = null) => {
   if (extOf(item.name) === 'zip' && !showDetails) return openZipExplorer(item, false);
-  if (item.thumbAvailable) {
+  if (!item.thumbUrl && item.thumbAvailable) {
     try { item.thumbUrl = await signedPreview(false, item.collectionId, 'thumb', item); }
     catch (error) { console.warn('Thumbnail could not be loaded:', error.message); toast('Thumbnail could not be loaded.', true); }
   }
@@ -2945,7 +2945,7 @@ const startVisitor = async (welcome = false) => {
   if (!session.authenticated) { showLogin(); return; }
   clearPreviewUrls();
   guest.session = session;
-  const data = await visitorApi('collections.list', { deferPreviews: true });
+  const data = await visitorApi('collections.list');
   guest.collections = data.collections;
   guest.groups = data.groups;
   guest.rootOrder = data.rootOrder || [];
@@ -3041,7 +3041,7 @@ function showGuestCollections() {
 }
 
 const openGuestCollection = guard(async (collection) => {
-  const data = await visitorApi('asset.list', { collectionId: collection.id, deferPreviews: true });
+  const data = await visitorApi('asset.list', { collectionId: collection.id });
   guest.collection = data.collection;
   guest.groupId = guest.groups.some((group) => group.id === collection.groupId) ? collection.groupId : null;
   guest.items = data.items;
@@ -3139,7 +3139,7 @@ const downloadGuestItem = guard(async (item) => {
 
 const openGuestViewer = guard(async (item, session = null) => {
   if (extOf(item.name) === 'zip' && !session) return openZipExplorer(item, true);
-  if (item.thumbAvailable) {
+  if (!item.thumbUrl && item.thumbAvailable) {
     try { item.thumbUrl = await signedPreview(true, guest.collection.id, 'thumb', item); }
     catch (error) { console.warn('Thumbnail could not be loaded:', error.message); toast('Thumbnail could not be loaded.', true); }
   }

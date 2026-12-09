@@ -27,7 +27,7 @@ function setup(options = {}) {
     document, window: { addEventListener() {} }, localStorage: { getItem: () => null }, setTimeout() {},
     IntersectionObserver: Observer, console: { warn() {} }, ...options
   };
-  runInNewContext(`${source}\nglobalThis.testApi = { signedPreview, clearPreviewUrls, thumbnailImage };`, context);
+  runInNewContext(`${source}\nglobalThis.testApi = { signedPreview, clearPreviewUrls, thumbnailImage, assetThumbnail, collectionImages, refreshCollections, loadItems, state, guest };`, context);
   return { ...context.testApi, observers, element };
 }
 
@@ -103,4 +103,66 @@ test('visible thumbnails use a placeholder and retry a failed image only once', 
   image.listeners.load();
   assert.equal(image.hidden, false);
   assert.equal(placeholder.hidden, true);
+});
+
+test('admin and guest thumbnails use the listing URL immediately and refresh it only on failure', async () => {
+  for (const isGuest of [false, true]) {
+    const calls = [];
+    const ui = setup({
+      fetch: async (url, options) => {
+        calls.push({ url, body: JSON.parse(options.body) });
+        return { ok: true, status: 200, json: async () => ({ url: 'https://signed/refreshed', expiresIn: 300 }) };
+      }
+    });
+    ui.guest.collection = { id: 'collection' };
+    const item = { id: 'item', collectionId: 'collection', thumbAvailable: true, thumbUrl: 'https://signed/initial' };
+    const button = ui.assetThumbnail(item, isGuest);
+    const image = button.children[1];
+    assert.equal(image.src, 'https://signed/initial');
+    assert.equal(ui.observers.length, 0);
+    assert.equal(calls.length, 0);
+    image.listeners.error();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(image.src, 'https://signed/refreshed');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, isGuest ? '/api/dam/visitor' : '/api/dam/admin');
+    assert.equal(calls[0].body.action, 'preview.sign');
+    image.listeners.error();
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('administrator listings request signed previews with their data', async () => {
+  const calls = [];
+  const collection = { id: 'collection' };
+  const ui = setup({
+    fetch: async (url, options) => {
+      const request = JSON.parse(options.body);
+      calls.push(request);
+      return { ok: true, status: 200, json: async () => request.action === 'bootstrap'
+        ? { collections: [collection], groups: [], settings: {}, usage: {} }
+        : { collection, items: [] } };
+    }
+  });
+  await ui.refreshCollections();
+  ui.state.collection = collection;
+  await ui.loadItems();
+  assert.deepEqual(calls, [
+    { action: 'bootstrap' }, { action: 'asset.list', collectionId: 'collection' }
+  ]);
+});
+
+test('collection images use the listing URL immediately and retry on failure', async () => {
+  const ui = setup();
+  const attempts = [];
+  const images = ui.collectionImages({ name: 'Collection', coverAvailable: true, coverUrl: 'https://signed/cover' },
+    async (field, force) => { attempts.push([field, force]); return 'https://signed/refreshed'; }, 'images');
+  const image = images.children[0].children[1];
+  assert.equal(image.src, 'https://signed/cover');
+  assert.equal(ui.observers.length, 0);
+  assert.equal(attempts.length, 0);
+  image.listeners.error();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(image.src, 'https://signed/refreshed');
+  assert.deepEqual(attempts, [['coverUrl', true]]);
 });
