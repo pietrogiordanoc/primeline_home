@@ -12,6 +12,7 @@ function setup(extra = {}) {
     contains(target) { return this === target || this.children.some((child) => child.contains?.(target)); },
     setAttribute(name, value) { this.attributes[name] = value; if (name === 'src') this.src = value; },
     addEventListener(name, listener) { this.listeners[name] = listener; },
+    focus() { this.focused = true; },
     remove() { this.removed = true; }
   });
   const body = element('body');
@@ -25,6 +26,7 @@ function setup(extra = {}) {
     },
     removeEventListener(name, listener) { listeners.get(name)?.delete(listener); },
     dispatch(name, event) { for (const listener of listeners.get(name) || []) listener(event); },
+    querySelectorAll: () => [],
     getElementById: () => element('div')
   };
   let source = readFileSync(new URL('../../primelinedam/dam.js', import.meta.url), 'utf8')
@@ -32,10 +34,98 @@ function setup(extra = {}) {
   if (extra.mockPdfJs) {
     source = source.replace("await import('./vendor/pdf.min.mjs')", 'await globalThis.mockPdfJs()');
   }
-  const context = { document, window: { addEventListener() {} }, localStorage: { getItem: () => null, setItem() {} }, setTimeout() {}, ...extra };
-  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, generatePreview, generateCdrPreview, createEmbeddedViewer, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, state, renderExplorer, collectDropped, jobs, downloadFolder, downloadArchive, openZipExplorer, openViewer, openGuestViewer, zipTree, extractZipEntry, loadZipArchive, createFontPreview, isFontFile, setZipLoader: (fn) => { loadZipArchive = fn; }, setPdfPreview: (fn) => { generatePdfPreview = fn; }, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; }, setUploadBusy: () => { running = 3; } };`, context);
+  const context = { document, window: { addEventListener() {}, scrollTo() {} }, localStorage: { getItem: () => null, setItem() {} }, setTimeout() {}, ...extra };
+  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, generatePreview, generateCdrPreview, createEmbeddedViewer, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, showGuestCollections, state, renderExplorer, renderCollections, collectDropped, jobs, downloadFolder, downloadArchive, openZipExplorer, openViewer, openGuestViewer, zipTree, extractZipEntry, loadZipArchive, createFontPreview, isFontFile, setZipLoader: (fn) => { loadZipArchive = fn; }, setPdfPreview: (fn) => { generatePdfPreview = fn; }, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; }, setUploadBusy: () => { running = 3; } };`, context);
   return { ...context.ui, body, document };
 }
+
+test('collection search is global from a group, identifies locations and opens the correct breadcrumb', async () => {
+  for (const isGuest of [false, true]) {
+    const target = { id: 'c2', type: 'collection', name: 'Seashore', groupId: 'g2', fileCount: 0, totalBytes: 0 };
+    let requests = 0;
+    const ui = setup({ fetch: async () => {
+      requests += 1;
+      return { ok: true, status: 200, json: async () => ({ collection: target, items: [] }) };
+    } });
+    const main = { children: [], replaceChildren(...children) { this.children = children; } };
+    const nodes = (node) => node ? [node, ...(node.children || []).flatMap(nodes)] : [];
+    const text = (node) => nodes(node).map((child) => child.textContent || '').join(' ');
+    ui.document.getElementById = (id) => nodes(main).find((node) => node.attributes?.id === id);
+    ui.setMain(main);
+    const model = isGuest ? ui.guest : ui.state;
+    model.groups = [{ id: 'g1', name: 'First Group' }, { id: 'g2', name: 'Second Group' }];
+    model.collections = [{ id: 'c1', name: 'Local', groupId: 'g1', fileCount: 0, totalBytes: 0 }, target];
+    model.groupId = 'g1';
+    const render = isGuest ? ui.showGuestCollections : ui.renderCollections;
+    render();
+    const input = nodes(main).find((node) => node.attributes?.placeholder === 'Search collections and groups');
+    input.value = 'sHoRe'; input.listeners.input();
+    let cards = nodes(main).filter((node) => node.tag === 'article');
+    assert.equal(cards.length, 1);
+    assert.match(text(cards[0]), /Seashore.*Group: Second Group/);
+    assert.equal(requests, 0);
+    const clear = nodes(main).find((node) => node.attributes?.['aria-label'] === 'Clear search');
+    assert.equal(clear.hidden, false);
+    clear.listeners.click();
+    assert.equal(clear.hidden, true);
+    assert.equal(input.focused, true);
+    assert.equal(model.groupId, 'g1');
+    assert.match(text(main), /Local/);
+    assert.doesNotMatch(text(main), /Seashore/);
+    input.value = 'SHORE'; input.listeners.input();
+    const result = nodes(main).find((node) => node.tag === 'article' && text(node).includes('Seashore'));
+    await nodes(result).find((node) => node.tag === 'button' && text(node).trim() === 'Open').listeners.click();
+    assert.match(text(nodes(main).find((node) => node.attributes?.['aria-label'] === 'Breadcrumb')), /Collections.*Second Group.*Seashore/);
+    model.groupId = 'g1';
+    render();
+    const groupSearch = nodes(main).find((node) => node.attributes?.placeholder === 'Search collections and groups');
+    groupSearch.value = 'SECOND'; groupSearch.listeners.input();
+    cards = nodes(main).filter((node) => node.tag === 'article');
+    assert.equal(cards.length, 1);
+    assert.match(text(cards[0]), /Second Group.*Collections/);
+    nodes(cards[0]).find((node) => node.tag === 'button' && text(node).includes('Open Group')).listeners.click();
+    assert.equal(model.groupId, 'g2');
+    assert.match(text(nodes(main).find((node) => node.attributes?.['aria-label'] === 'Breadcrumb')), /Collections.*Second Group/);
+  }
+});
+
+test('global search from a folder restores the existing file view and file search on clear', () => {
+  for (const isGuest of [false, true]) {
+    const ui = setup();
+    const main = { children: [], replaceChildren(...children) { this.children = children; } };
+    const nodes = (node) => node ? [node, ...(node.children || []).flatMap(nodes)] : [];
+    ui.document.getElementById = (id) => nodes(main).find((node) => node.attributes?.id === id);
+    ui.setMain(main);
+    const model = isGuest ? ui.guest : ui.state;
+    model.groups = [{ id: 'g', name: 'Artwork' }];
+    model.collections = [{ id: 'c', name: 'Current', groupId: 'g' }, { id: 'other', name: 'Other', groupId: 'g' }];
+    model.collection = model.collections[0];
+    model.items = [{ id: 'folder', type: 'folder', name: 'Folder' }, { id: 'file', type: 'file', name: 'file.txt', parentId: 'folder' }];
+    model.parentId = 'folder';
+    model.search = 'file';
+    (isGuest ? ui.renderGuestExplorer : ui.renderExplorer)();
+    const input = nodes(main).find((node) => node.attributes?.placeholder === 'Search collections and groups');
+    const content = main.children[2];
+    const fileInput = nodes(content).find((node) => node.attributes?.placeholder === 'Search files');
+    input.value = 'other'; input.listeners.input();
+    assert.equal(content.hidden, true);
+    assert.equal(main.children[1].hidden, false);
+    assert.ok(nodes(main.children[1]).some((node) => node.textContent === 'Group: Artwork'));
+    nodes(main.children[0]).find((node) => node.attributes?.['aria-label'] === 'Clear search').listeners.click();
+    assert.equal(content.hidden, false);
+    assert.equal(main.children[1].hidden, true);
+    assert.equal(model.parentId, 'folder');
+    assert.equal(fileInput.value, 'file');
+    nodes(content).find((node) => node.attributes?.['aria-label'] === 'Clear search').listeners.click();
+    assert.equal(model.search, '');
+    assert.equal(model.parentId, 'folder');
+    input.value = 'artwork'; input.listeners.input();
+    const group = nodes(main.children[1]).find((node) => node.tag === 'article');
+    nodes(group).find((node) => node.tag === 'button' && nodes(node).some((child) => child.textContent === 'Open Group')).listeners.click();
+    assert.equal(model.groupId, 'g');
+    if (!isGuest) assert.equal(model.view, 'collections');
+  }
+});
 
 test('file navigation keeps the modal, respects folder order and preserves admin note drafts', async () => {
   for (const isGuest of [false, true]) {

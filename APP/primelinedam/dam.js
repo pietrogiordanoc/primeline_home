@@ -807,6 +807,51 @@ function orderedRootEntries(groups, collections, order) {
   return entries.sort((a, b) => (positions.get(`${a.type}:${a.id}`) ?? Infinity) - (positions.get(`${b.type}:${b.id}`) ?? Infinity));
 }
 
+function searchControl(input, onChange) {
+  const clear = h('button', { type: 'button', class: 'search-clear', 'aria-label': 'Clear search', hidden: !input.value,
+    onClick: () => { input.value = ''; update(); input.focus(); } }, '×');
+  const update = () => { clear.hidden = !input.value; onChange(input.value); };
+  input.addEventListener('input', update);
+  return h('div', { class: 'search' }, icon('search'), input, clear);
+}
+
+function collectionLocation(collection, groups) {
+  const group = groups.find((entry) => entry.id === collection.groupId);
+  return group ? `Group: ${group.name}` : 'Collections';
+}
+
+function collectionSearchResults(query, model, isGuest, fromExplorer = false) {
+  const match = (text) => text.toLowerCase().includes(query);
+  const collections = model.collections.filter((item) => match(`${item.name} ${item.category || ''} ${item.description || ''}`));
+  const groups = model.groups.filter((item) => match(`${item.name} ${item.description || ''}`));
+  return orderedRootEntries(groups, collections, model.rootOrder).map((entry) => {
+    if (entry.type === 'collection') return isGuest
+      ? guestCollectionCard(entry.item, true)
+      : collectionCard(entry.item, false, true);
+    if (isGuest) return guestGroupCard(entry.item, true);
+    return groupCard(entry.item, false, true, fromExplorer ? () => {
+      state.groupId = entry.id;
+      state.query = '';
+      go('collections');
+    } : undefined);
+  });
+}
+
+function explorerCollectionSearch(model, isGuest, content) {
+  const input = h('input', { type: 'text', placeholder: 'Search collections and groups', 'aria-label': 'Search collections and groups', value: '' });
+  const results = h('div', { class: 'cards', hidden: true });
+  const control = searchControl(input, (value) => {
+    const query = value.trim().toLowerCase();
+    content.hidden = Boolean(query);
+    results.hidden = !query;
+    if (!query) { results.replaceChildren(); return; }
+    const cards = collectionSearchResults(query, model, isGuest, true);
+    results.replaceChildren(...(cards.length ? cards :
+      [h('div', { class: 'empty', style: 'grid-column:1/-1' }, h('h3', {}, 'No matching results'))]));
+  });
+  return [h('div', { class: 'explorer-global-search' }, control), results, content];
+}
+
 function renderCollections(title = 'Prime Line DAM', subtitle = 'Digital Asset Management') {
   const group = state.groups.find((entry) => entry.id === state.groupId);
   const root = () => { state.groupId = null; state.query = ''; renderCollections(); };
@@ -814,10 +859,15 @@ function renderCollections(title = 'Prime Line DAM', subtitle = 'Digital Asset M
   const grid = h('div', { class: 'cards' });
   const draw = () => {
     const query = state.query.trim().toLowerCase();
+    if (query) {
+      const cards = collectionSearchResults(query, state, false);
+      grid.replaceChildren(...(cards.length ? cards : [h('div', { class: 'empty', style: 'grid-column:1/-1' },
+        h('h3', {}, 'No matching results'), h('p', {}, 'Try a different search.'))]));
+      return;
+    }
     const rows = state.collections.filter((c) =>
-      (group ? c.groupId === group.id : !c.groupId || !state.groups.some((g) => g.id === c.groupId)) &&
-      (!query || `${c.name} ${c.category || ''} ${c.description || ''}`.toLowerCase().includes(query)));
-    const groups = group ? [] : state.groups.filter((g) => !query || `${g.name} ${g.description}`.toLowerCase().includes(query));
+      group ? c.groupId === group.id : !c.groupId || !state.groups.some((g) => g.id === c.groupId));
+    const groups = group ? [] : state.groups;
     if (!rows.length && !groups.length) {
       grid.replaceChildren(h('div', { class: 'empty', style: 'grid-column:1/-1' },
         h('h3', {}, query ? 'No matching results' : 'No Collections yet'),
@@ -828,11 +878,10 @@ function renderCollections(title = 'Prime Line DAM', subtitle = 'Digital Asset M
     else grid.replaceChildren(...orderedRootEntries(groups, rows, state.rootOrder).map((entry) =>
       entry.type === 'group' ? groupCard(entry.item, !query) : collectionCard(entry.item, !query)));
   };
-  search.addEventListener('input', () => { state.query = search.value; draw(); });
   mainEl.replaceChildren(
     h('div', { class: 'head' },
       h('div', { class: 'grow title' }, h('h1', {}, group ? group.name : title), h('p', {}, group ? group.description || 'Collection Group' : subtitle)),
-      h('div', { class: 'search' }, icon('search'), search),
+      searchControl(search, (value) => { state.query = value; draw(); }),
       previewButton(),
       h('button', { class: 'admin-chip', onClick: () => go('settings') }, h('span', { class: 'avatar' }, 'PL'), 'Prime Line Admin')),
     ...(group ? [navigationBar([{ name: 'Collections', open: root }, { name: group.name, open: () => renderCollections() }])] : []),
@@ -845,7 +894,7 @@ function renderCollections(title = 'Prime Line DAM', subtitle = 'Digital Asset M
   draw();
 }
 
-function groupCard(group, canReorder) {
+function groupCard(group, canReorder, showLocation = false, onOpen) {
   const menu = h('div', { class: 'card-menu' });
   menu.append(h('button', { class: 'icon-btn', 'aria-label': 'Group options', onClick: (event) => {
     event.stopPropagation();
@@ -860,8 +909,9 @@ function groupCard(group, canReorder) {
   const card = h('article', { class: 'card', draggable: canReorder ? 'true' : null, 'data-id': group.id },
     menu, groupCover(group),
     h('div', { class: 'card-body' }, h('h3', { title: group.name }, group.name),
+      showLocation ? h('p', { class: 'search-location' }, 'Collections') : null,
       h('div', { class: 'card-meta' }, h('span', {}, `${count} Collections`),
-        h('button', { class: 'btn small open', onClick: () => { state.groupId = group.id; state.query = ''; renderCollections(); } }, icon('folder'), 'Open Group'))));
+        h('button', { class: 'btn small open', onClick: onOpen || (() => { state.groupId = group.id; state.query = ''; renderCollections(); }) }, icon('folder'), 'Open Group'))));
   if (canReorder) wireReorder(card, 'group');
   return card;
 }
@@ -970,7 +1020,7 @@ async function deleteGroup(group) {
   })();
 }
 
-function collectionCard(collection, canReorder) {
+function collectionCard(collection, canReorder, showLocation = false) {
   const cover = collectionImages(collection, (field) => refreshAdminImage(collection.id, field), 'card-cover collection-images');
 
   const menu = h('div', { class: 'card-menu' });
@@ -997,6 +1047,7 @@ function collectionCard(collection, canReorder) {
     menu, cover,
     h('div', { class: 'card-body' },
       h('h3', { title: collection.name }, collection.name),
+      showLocation ? h('p', { class: 'search-location' }, collectionLocation(collection, state.groups)) : null,
       h('div', { class: 'card-meta' },
         h('span', { class: 'fc' }, icon('image'), `${collection.fileCount} Files · ${fmtBytes(collection.totalBytes)}`),
         h('button', { class: 'btn small open', onClick: () => openExplorer(collection) }, icon('folder'), 'Open'))));
@@ -1279,7 +1330,7 @@ function renderExplorer() {
   const collection = state.collection;
   if (!collection) { go('collections'); return; }
   const search = h('input', { type: 'text', placeholder: 'Search files', value: state.search });
-  search.addEventListener('input', () => { state.search = search.value; state.selected.clear(); renderItems(); });
+  const fileSearch = searchControl(search, (value) => { state.search = value; state.selected.clear(); renderItems(); });
 
   const modeButton = (mode, ic, label) => h('button', {
     class: state.mode === mode ? 'on' : '', 'aria-label': label,
@@ -1317,7 +1368,7 @@ function renderExplorer() {
   } }, icon('upload'), 'Upload Assets'));
 
   const toolbar = h('div', { class: 'toolbar' },
-    h('div', { class: 'search' }, icon('search'), search),
+    fileSearch,
     h('div', { class: 'seg' }, modeButton('grid', 'grid', 'Grid view'), modeButton('list', 'list', 'List view')),
     h('button', { class: 'btn', onClick: newFolder }, icon('folderplus'), 'New Folder'),
     uploadOptions,
@@ -1346,11 +1397,12 @@ function renderExplorer() {
     await enqueueFiles(dropped.files, dropped.dirs, destination);
   }));
 
-  mainEl.replaceChildren(
+  const explorerContent = h('div', {},
     navigationBar(steps),
     h('div', { class: 'explorer-layout' },
       collectionSidebar(collection, (field) => refreshAdminImage(collection.id, field), () => openCollectionModal(collection)),
       workspace));
+  mainEl.replaceChildren(...explorerCollectionSearch(state, false, explorerContent));
   renderItems();
 }
 
@@ -2840,6 +2892,24 @@ const refreshGuestImage = async (id, field) => {
   return collection?.[field];
 };
 
+function guestGroupCard(entry, showLocation = false) {
+  const count = guest.collections.filter((collection) => collection.groupId === entry.id).length;
+  return h('article', { class: 'card' }, groupCover(entry),
+    h('div', { class: 'card-body' }, h('h3', { title: entry.name }, entry.name),
+      showLocation ? h('p', { class: 'search-location' }, 'Collections') : null,
+      h('div', { class: 'card-meta' }, h('span', {}, `${count} Collections`),
+        h('button', { class: 'btn small open', onClick: () => { guest.groupId = entry.id; showGuestCollections(); } }, icon('folder'), 'Open Group'))));
+}
+
+function guestCollectionCard(collection, showLocation = false) {
+  const cover = collectionImages(collection, (field) => refreshGuestImage(collection.id, field), 'card-cover collection-images');
+  return h('article', { class: 'card' }, cover,
+    h('div', { class: 'card-body' }, h('h3', { title: collection.name }, collection.name),
+      showLocation ? h('p', { class: 'search-location' }, collectionLocation(collection, guest.groups)) : null,
+      h('div', { class: 'card-meta' }, h('span', { class: 'fc' }, icon('image'), `${collection.fileCount} Files · ${fmtBytes(collection.totalBytes)}`),
+        h('button', { class: 'btn small open', onClick: () => openGuestCollection(collection) }, icon('folder'), 'Open'))));
+}
+
 function showGuestCollections() {
   guest.collection = null;
   const group = guest.groups.find((entry) => entry.id === guest.groupId);
@@ -2847,36 +2917,21 @@ function showGuestCollections() {
   const buttons = document.querySelectorAll('.nav button');
   buttons.forEach((button, index) => button.classList.toggle('on', index === 0));
   const grid = h('div', { class: 'cards' });
-  const search = h('input', { type: 'text', placeholder: 'Search collections and groups' });
+  const search = h('input', { type: 'text', placeholder: 'Search collections and groups', value: '' });
   const draw = () => {
     const query = search.value.trim().toLowerCase();
     const rows = guest.collections.filter((c) =>
-      (group ? c.groupId === group.id : !c.groupId || !guest.groups.some((g) => g.id === c.groupId)) &&
-      `${c.name} ${c.category || ''} ${c.description || ''}`.toLowerCase().includes(query));
-    const groups = group ? [] : guest.groups.filter((g) => `${g.name} ${g.description || ''}`.toLowerCase().includes(query));
-    const groupCard = (entry) => {
-      const count = guest.collections.filter((collection) => collection.groupId === entry.id).length;
-      return h('article', { class: 'card' }, groupCover(entry),
-        h('div', { class: 'card-body' }, h('h3', { title: entry.name }, entry.name),
-          h('div', { class: 'card-meta' }, h('span', {}, `${count} Collections`),
-            h('button', { class: 'btn small open', onClick: () => { guest.groupId = entry.id; showGuestCollections(); } }, icon('folder'), 'Open Group'))));
-    };
-    const collectionCard = (collection) => {
-      const cover = collectionImages(collection, (field) => refreshGuestImage(collection.id, field), 'card-cover collection-images');
-      return h('article', { class: 'card' }, cover,
-        h('div', { class: 'card-body' }, h('h3', { title: collection.name }, collection.name),
-          h('div', { class: 'card-meta' }, h('span', { class: 'fc' }, icon('image'), `${collection.fileCount} Files · ${fmtBytes(collection.totalBytes)}`),
-            h('button', { class: 'btn small open', onClick: () => openGuestCollection(collection) }, icon('folder'), 'Open'))));
-    };
-    const cards = group ? rows.map(collectionCard) : orderedRootEntries(groups, rows, guest.rootOrder).map((entry) =>
-      entry.type === 'group' ? groupCard(entry.item) : collectionCard(entry.item));
+      group ? c.groupId === group.id : !c.groupId || !guest.groups.some((g) => g.id === c.groupId));
+    const groups = group ? [] : guest.groups;
+    const cards = query ? collectionSearchResults(query, guest, true) :
+      group ? rows.map((collection) => guestCollectionCard(collection)) : orderedRootEntries(groups, rows, guest.rootOrder).map((entry) =>
+        entry.type === 'group' ? guestGroupCard(entry.item) : guestCollectionCard(entry.item));
     grid.replaceChildren(...(cards.length ? cards :
-      [h('div', { class: 'empty', style: 'grid-column:1/-1' }, h('h3', {}, 'No Collections available'))]));
+      [h('div', { class: 'empty', style: 'grid-column:1/-1' }, h('h3', {}, query ? 'No matching results' : 'No Collections available'))]));
   };
-  search.addEventListener('input', draw);
   mainEl.replaceChildren(h('div', { class: 'head' },
     h('div', { class: 'grow title' }, h('h1', {}, group ? group.name : 'Prime Line DAM'), h('p', {}, group ? group.description || 'Collection Group' : 'Digital Asset Management')),
-    h('div', { class: 'search' }, icon('search'), search)),
+    searchControl(search, draw)),
     ...(group ? [navigationBar([{ name: 'Collections', open: root }, { name: group.name, open: showGuestCollections }])] : []),
     grid);
   draw();
@@ -2959,16 +3014,17 @@ function renderGuestExplorer() {
           h('div', { class: 'sz' }, item.type === 'folder' ? 'Folder' : fmtBytes(item.size))))));
     }
   };
-  search.addEventListener('input', () => { guest.search = search.value; guest.selected.clear(); draw(); });
-  mainEl.replaceChildren(navigationBar(steps),
+  const fileSearch = searchControl(search, (value) => { guest.search = value; guest.selected.clear(); draw(); });
+  const explorerContent = h('div', {}, navigationBar(steps),
     h('div', { class: 'explorer-layout' },
       collectionSidebar(details, (field) => refreshGuestImage(collection.id, field)),
       h('div', { class: 'explorer-workspace' },
         guest.parentId === null ? artworkPackages(guest.items, downloadGuestItem) : null,
         h('div', { class: 'panel explorer-files' },
-          h('div', { class: 'toolbar' }, h('div', { class: 'search' }, icon('search'), search),
+          h('div', { class: 'toolbar' }, fileSearch,
             h('div', { class: 'seg' }, modeButton('grid', 'grid', 'Grid view'), modeButton('list', 'list', 'List view'))),
           selectionBar, body))));
+  mainEl.replaceChildren(...explorerCollectionSearch(guest, true, explorerContent));
   draw();
 }
 

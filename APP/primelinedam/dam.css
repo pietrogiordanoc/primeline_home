@@ -61,8 +61,12 @@ input[type=text], input[type=email], input[type=number], select, textarea { widt
 textarea { min-height: 84px; resize: vertical; }
 input:focus, select:focus, textarea:focus, .paste:focus, button:focus-visible { outline: 2px solid rgba(30, 69, 133, .35); outline-offset: 1px; border-color: var(--blue); }
 .search { position: relative; }
-.search input { padding-left: 36px; min-width: 220px; }
+.search input { padding-left: 36px; padding-right: 38px; min-width: 220px; }
 .search svg { position: absolute; left: 11px; top: 11px; color: var(--muted); }
+.search-clear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 30px; height: 30px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 21px; line-height: 1; }
+.search-clear:hover { background: #eef1f6; color: var(--ink); }
+.explorer-global-search { max-width: 360px; margin-bottom: 16px; }
+.search-location { margin: 0; color: var(--muted); font-size: 12.5px; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #fff; }
 .seg button { border: 0; background: transparent; padding: 8px 10px; color: var(--muted); display: grid; place-items: center; }
 .seg button.on { background: #eaf0fa; color: var(--blue); }
