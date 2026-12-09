@@ -402,7 +402,33 @@ export const sendVisitorCode = async (email, code) => {
     headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       from: 'info@primelinedist.com', to: [email], subject: 'Your Prime Line DAM access code',
-      text: `Your Prime Line DAM access code is ${code}. It expires in 30 minutes and can only be used once.`
+      text: `Your Prime Line DAM access code is ${code}. It expires in 30 minutes and can only be used once.`,
+      html: `
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f7f6f2;font-family:Arial,Helvetica,sans-serif;color:#17284d;">
+          <tr><td align="center" style="padding:40px 18px;">
+            <!--[if mso]><table role="presentation" width="520" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:520px;background:#ffffff;border:1px solid #e7e3dc;">
+              <tr><td align="center" style="padding:28px 24px;border-bottom:1px solid #eeeae3;">
+                <img src="https://primelinehome.netlify.app/images/Logo1500.png" width="180" alt="Prime Line" style="display:block;width:180px;max-width:100%;height:auto;">
+              </td></tr>
+              <tr><td align="center" style="padding:38px 28px;">
+                <div style="color:#c4933b;font-size:11px;font-weight:bold;letter-spacing:3px;text-transform:uppercase;">Digital Asset Management</div>
+                <h1 style="margin:14px 0;color:#17284d;font-family:Georgia,'Times New Roman',serif;font-size:28px;font-weight:400;">Prime Line DAM — Access Code</h1>
+                <p style="margin:0 0 24px;color:#737984;font-size:14px;line-height:1.6;">Use the following verification code to access Prime Line DAM.</p>
+                <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+                  <td align="center" style="padding:14px 22px;border:1px solid #d9dce1;color:#17284d;font-family:Georgia,'Times New Roman',serif;font-size:34px;letter-spacing:8px;line-height:1.2;">${code}</td>
+                </tr></table>
+                <p style="margin:24px 0 0;color:#737984;font-size:12px;line-height:1.5;">This code expires in 30 minutes and can only be used once.</p>
+              </td></tr>
+              <tr><td align="center" style="padding:18px 24px;border-top:1px solid #eeeae3;color:#737984;font-size:11px;line-height:1.5;">
+                Prime Line<br>Importers of Selected Specialty Foods<br><br>
+                If you did not request this code, you can safely ignore this email.
+              </td></tr>
+            </table>
+            <!--[if mso]></td></tr></table><![endif]-->
+          </td></tr>
+        </table>
+      `
     })
   });
   if (!response.ok) throw new Error(`Resend returned ${response.status}.`);

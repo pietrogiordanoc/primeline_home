@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAccess, createAccessHandler, verifyAtomicWrites } from '../shared/dam-access.js';
+import { createAccess, createAccessHandler, sendVisitorCode, verifyAtomicWrites } from '../shared/dam-access.js';
 import { createVisitorHandler } from '../shared/dam-visitor.js';
 import { createDamAdminHandler } from '../functions/dam-admin.js';
 
@@ -167,6 +167,34 @@ test('OTP expires, limits attempts and can be consumed only once', async () => {
   const wrong = correct === '000000' ? '000001' : '000000';
   for (let i = 0; i < 5; i += 1) assert.equal((await s.call('auth.verify', { code: wrong }, retriesCookie)).statusCode, 401);
   assert.equal((await s.call('auth.verify', { code: correct }, retriesCookie)).statusCode, 401);
+});
+
+test('visitor access code email uses the corporate HTML template and keeps its plain-text fallback', async (t) => {
+  const previousKey = process.env.RESEND_API_KEY;
+  process.env.RESEND_API_KEY = 'test-key';
+  let message;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, 'https://api.resend.com/emails');
+    message = JSON.parse(options.body);
+    return { ok: true };
+  });
+  try {
+    await sendVisitorCode('visitor@example.com', '004273');
+    assert.equal(message.from, 'info@primelinedist.com');
+    assert.deepEqual(message.to, ['visitor@example.com']);
+    assert.equal(message.subject, 'Your Prime Line DAM access code');
+    assert.equal(message.text, 'Your Prime Line DAM access code is 004273. It expires in 30 minutes and can only be used once.');
+    assert.match(message.html, /https:\/\/primelinehome\.netlify\.app\/images\/Logo1500\.png/);
+    assert.match(message.html, /Prime Line DAM — Access Code/);
+    assert.match(message.html, /Digital Asset Management/);
+    assert.match(message.html, /Use the following verification code to access Prime Line DAM\./);
+    assert.match(message.html, /<td align="center"[^>]*font-size:34px[^>]*>004273<\/td>/);
+    assert.match(message.html, /This code expires in 30 minutes and can only be used once\./);
+    assert.match(message.html, /Prime Line<br>Importers of Selected Specialty Foods/);
+  } finally {
+    if (previousKey === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = previousKey;
+  }
 });
 
 test('scope reductions and delegation changes take effect for existing sessions', async () => {
