@@ -45,7 +45,7 @@ export const createDamAdminHandler = ({
     const { action, ...input } = payload;
     const [stores, { storage, supabaseUrl }] = await Promise.all([openDamStores(), openStorage()]);
     const result = await createDam({ stores, storage, supabaseUrl })(action, input);
-    if (action === 'asset.list' || action === 'folder.download' || (action === 'asset.sign' && input.mode === 'download')) {
+    if ((action === 'asset.list' && input.logVisit !== false) || action === 'folder.download' || (action === 'asset.sign' && input.mode === 'download')) {
       try {
         const access = makeAccess({ stores: { events: await openActivityStore() } });
         const collection = action === 'asset.list' ? result.collection :

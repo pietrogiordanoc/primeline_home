@@ -55,6 +55,7 @@ test('deferred previews return immediately and sign only requested authorized as
   const bootstrap = await dam('bootstrap', { deferPreviews: true });
   const listing = await dam('asset.list', { collectionId: collection.id, deferPreviews: true });
   assert.equal(signs, 0);
+  assert.equal(listing.previewExpiresIn, 3600);
   assert.equal(bootstrap.collections[0].coverAvailable, true);
   assert.equal(bootstrap.collections[0].coverUrl, null);
   assert.equal(listing.items[0].thumbAvailable, true);

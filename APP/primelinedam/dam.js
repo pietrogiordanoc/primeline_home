@@ -110,12 +110,18 @@ const guard = (fn) => async (...args) => {
 };
 
 const previewUrls = new Map();
+const previewLists = new Map();
 let previewGeneration = 0;
-const clearPreviewUrls = () => { previewGeneration += 1; previewUrls.clear(); };
-async function signedPreview(isGuest, collectionId, kind, item, force = false) {
+const clearPreviewUrls = () => { previewGeneration += 1; previewUrls.clear(); previewLists.clear(); };
+const previewKey = (isGuest, collectionId, kind, item) => {
   const revision = kind === 'thumb' ? (item.thumbPath || item.updatedAt || '') :
     (item[`${kind}Path`] || item.updatedAt || '');
-  const key = JSON.stringify([isGuest, collectionId, kind, kind === 'thumb' ? item.id : '', revision]);
+  return revision ? JSON.stringify([isGuest, collectionId, kind, kind === 'thumb' ? item.id : '', revision]) : null;
+};
+async function signedPreview(isGuest, collectionId, kind, item, force = false) {
+  const revisionKey = previewKey(isGuest, collectionId, kind, item);
+  const key = revisionKey ||
+    JSON.stringify([isGuest, collectionId, kind, kind === 'thumb' ? item.id : '', '']);
   const cached = previewUrls.get(key);
   if (cached?.pending) return cached.pending;
   if (!force && cached && cached.expiresAt > Date.now()) return cached.url;
@@ -125,14 +131,39 @@ async function signedPreview(isGuest, collectionId, kind, item, force = false) {
     const request = isGuest ? visitorApi : api;
     const result = await request('preview.sign', { collectionId, kind, ...(kind === 'thumb' ? { assetId: item.id } : {}) });
     if (!result.url || !Number.isFinite(result.expiresIn) || result.expiresIn <= 0) throw new Error('Invalid preview link.');
-    if (generation === previewGeneration) {
+    if (revisionKey && generation === previewGeneration) {
       previewUrls.set(key, { url: result.url, expiresAt: started + Math.max(0, result.expiresIn - 30) * 1000 });
     }
     return result.url;
   })();
   previewUrls.set(key, { pending });
   try { return await pending; }
-  catch (error) { if (previewUrls.get(key)?.pending === pending) previewUrls.delete(key); throw error; }
+  finally { if (previewUrls.get(key)?.pending === pending) previewUrls.delete(key); }
+}
+
+async function collectionAssets(isGuest, collectionId, logVisit = false) {
+  const listKey = JSON.stringify([isGuest, collectionId]);
+  const deferPreviews = (previewLists.get(listKey) || 0) > Date.now();
+  const started = Date.now();
+  const generation = previewGeneration;
+  const request = isGuest ? visitorApi : api;
+  const data = await request('asset.list', { collectionId, logVisit, ...(deferPreviews ? { deferPreviews: true } : {}) });
+  if (generation !== previewGeneration) throw new AuthError('Session changed.');
+  const expiresAt = started + (data.previewExpiresIn - 30) * 1000;
+  const update = (kind, item, field, available) => {
+    const key = previewKey(isGuest, collectionId, kind, item);
+    if (!key || !item[available]) return;
+    if (!deferPreviews && item[field] && Number.isFinite(expiresAt) && expiresAt > Date.now()) {
+      previewUrls.set(key, { url: item[field], expiresAt });
+    } else if (deferPreviews) {
+      const cached = previewUrls.get(key);
+      if (cached?.url && cached.expiresAt > Date.now()) item[field] = cached.url;
+    }
+  };
+  for (const item of data.items) update('thumb', item, 'thumbUrl', 'thumbAvailable');
+  for (const kind of ['cover', 'logo']) update(kind, data.collection, `${kind}Url`, `${kind}Available`);
+  if (!deferPreviews && Number.isFinite(expiresAt) && expiresAt > Date.now()) previewLists.set(listKey, expiresAt);
+  return data;
 }
 
 function thumbnailImage(container, resolve, initialUrl = null, fallback = 'image') {
@@ -159,6 +190,7 @@ function thumbnailImage(container, resolve, initialUrl = null, fallback = 'image
     else console.warn('Thumbnail could not be displayed after retry.');
   });
   container.append(placeholder, image);
+  if (initialUrl && image.complete && image.naturalWidth) placeholder.hidden = true;
   if (!initialUrl) {
     if (typeof IntersectionObserver === 'function') {
       const observer = new IntersectionObserver((entries) => {
@@ -1343,16 +1375,19 @@ async function openExplorer(collection) {
   state.search = '';
   state.view = 'explorer';
   setActiveNav();
-  await guard(loadItems)();
+  if (!await guard(() => loadItems(true))() || state.collection?.id !== collection.id || state.view !== 'explorer') return;
   renderExplorer();
   window.scrollTo(0, 0);
 }
 
-async function loadItems() {
-  const data = await api('asset.list', { collectionId: state.collection.id });
+async function loadItems(logVisit = false) {
+  const collectionId = state.collection.id;
+  const data = await collectionAssets(false, collectionId, logVisit);
+  if (state.collection?.id !== collectionId) return false;
   state.items = data.items;
   state.collection = { ...state.collection, ...data.collection };
   for (const item of data.items) scheduleAutomaticPreview(data.collection.id, item);
+  return true;
 }
 
 const itemById = (id) => state.items.find((item) => item.id === id);
@@ -2920,23 +2955,162 @@ const previewGuest = () => {
   }));
 };
 
+const activityLabel = (value) => String(value || 'Unknown').replace(/([a-z])([A-Z])/g, '$1 $2')
+  .replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+const activityName = (event) => event.userName || event.fullName || event.name || event.email || 'Unknown';
+
 const renderActivity = guard(async () => {
-  mainEl.replaceChildren(h('div', { class: 'head' }, h('div', { class: 'grow' },
-    h('h1', {}, 'Activity Log'), h('p', {}, 'Recent authentication, access and authorization events.')), previewButton()),
-  h('p', { class: 'hint' }, 'Loading…'));
-  const { events } = await accessApi('activity.list');
+  const filters = { user: '', activity: '', range: 'all', query: '', page: 1, pageSize: 25, sortBy: 'date', sortOrder: 'desc' };
+  let requestNumber = 0;
+  let searchTimer;
+  const user = h('select', { 'aria-label': 'Filter by user' });
+  const activity = h('select', { 'aria-label': 'Filter by activity' });
+  const range = h('select', { 'aria-label': 'Date range' },
+    ...[['all', 'All Time'], ['today', 'Today'], ['yesterday', 'Yesterday'], ['7days', 'Last 7 Days'],
+      ['30days', 'Last 30 Days'], ['custom', 'Custom Range']].map(([value, label]) => h('option', { value }, label)));
+  const from = h('input', { type: 'date', 'aria-label': 'Start date' });
+  const to = h('input', { type: 'date', 'aria-label': 'End date' });
+  const custom = h('div', { class: 'activity-custom-dates', hidden: true },
+    h('label', { class: 'field' }, h('span', {}, 'From'), from),
+    h('label', { class: 'field' }, h('span', {}, 'To'), to));
+  const search = h('input', { type: 'text', placeholder: 'Search name, email or resource', 'aria-label': 'Search activity' });
+  const pageSize = h('select', { 'aria-label': 'Results per page' },
+    ...[25, 50, 100].map((size) => h('option', { value: size }, `${size} per page`)));
+  const results = h('div', { class: 'panel activity-results' }, h('p', { class: 'hint activity-message' }, 'Loading…'));
+  const option = (value, label) => h('option', { value }, label);
+  user.append(option('', 'All Users'));
+  activity.append(option('', 'All Activities'));
+
+  const dateBounds = () => {
+    if (filters.range === 'all') return {};
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    if (filters.range === 'custom') {
+      if (!from.value || !to.value || from.value > to.value) return null;
+      const start = new Date(`${from.value}T00:00:00`);
+      const end = new Date(`${to.value}T00:00:00`);
+      if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime())) return null;
+      end.setDate(end.getDate() + 1);
+      return { from: start.getTime(), to: end.getTime() };
+    }
+    const start = new Date(today);
+    const end = new Date(today);
+    if (filters.range === 'yesterday') start.setDate(start.getDate() - 1);
+    else {
+      if (filters.range === '7days') start.setDate(start.getDate() - 6);
+      if (filters.range === '30days') start.setDate(start.getDate() - 29);
+      end.setDate(end.getDate() + 1);
+    }
+    return { from: start.getTime(), to: end.getTime() };
+  };
+
+  const draw = (data) => {
+    user.replaceChildren(option('', 'All Users'), ...data.users.map((entry) => option(entry.value,
+      entry.name === entry.value ? entry.value : `${entry.name} (${entry.value})`)));
+    user.value = filters.user;
+    activity.replaceChildren(option('', 'All Activities'), ...data.activities.map((type) => option(type, activityLabel(type))));
+    activity.value = filters.activity;
+    const sortHeader = (label, key) => h('th', {
+      scope: 'col', 'aria-sort': filters.sortBy === key ? (filters.sortOrder === 'asc' ? 'ascending' : 'descending') : 'none'
+    }, h('button', { type: 'button', class: 'activity-sort', onClick: () => {
+      filters.sortOrder = filters.sortBy === key && filters.sortOrder === 'asc' ? 'desc' : 'asc';
+      filters.sortBy = key;
+      filters.page = 1;
+      return load();
+    } }, label, filters.sortBy === key ? (filters.sortOrder === 'asc' ? ' ↑' : ' ↓') : ''));
+    const rows = data.events.flatMap((entry, index) => {
+      const detailId = `activity-details-${index}`;
+      const details = h('tr', { id: detailId, class: 'activity-detail-row', hidden: true },
+        h('td', { colspan: 5 }, h('dl', { class: 'activity-details' }, ...Object.entries(entry).flatMap(([key, value]) => [
+          h('dt', {}, key === 'ip' ? 'IP Address' : key === 'userAgent' ? 'User Agent' : activityLabel(key)),
+          h('dd', {}, key === 'time' && Number.isFinite(value) ? new Date(value).toLocaleString('en-US') :
+            value === null || value === undefined || value === '' ? '—' :
+              typeof value === 'object' ? JSON.stringify(value) : String(value))
+        ]))));
+      const toggle = h('button', { type: 'button', class: 'icon-btn activity-toggle',
+        'aria-label': 'Show event details', 'aria-expanded': 'false', 'aria-controls': detailId,
+        onClick: () => {
+          details.hidden = !details.hidden;
+          toggle.setAttribute('aria-expanded', String(!details.hidden));
+          toggle.setAttribute('aria-label', details.hidden ? 'Show event details' : 'Hide event details');
+        } }, icon('chevron'));
+      const resource = [entry.collectionName, entry.assetName].filter(Boolean).join(' / ') || entry.targetEmail || '—';
+      return [h('tr', {},
+        h('td', { class: 'activity-expand' }, toggle),
+        h('td', { 'data-label': 'User' }, activityName(entry),
+          entry.email && entry.email !== activityName(entry) ? h('div', { class: 'hint' }, entry.email) : null),
+        h('td', { 'data-label': 'Activity' }, activityLabel(entry.type)),
+        h('td', { 'data-label': 'Resource' }, resource),
+        h('td', { 'data-label': 'Date & Time' }, Number.isFinite(entry.time) ? new Date(entry.time).toLocaleString('en-US') : 'Unknown')),
+      details];
+    });
+    const table = h('table', { class: 'activity-table' },
+      h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, h('span', { class: 'sr-only' }, 'Details')),
+        sortHeader('User', 'user'), h('th', { scope: 'col' }, 'Activity'),
+        h('th', { scope: 'col' }, 'Resource'), sortHeader('Date & Time', 'date'))),
+      h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 5, class: 'activity-message' }, 'No activity matches the filters.'))));
+    const pages = Math.max(1, Math.ceil(data.total / data.pageSize));
+    const start = data.total ? (data.page - 1) * data.pageSize + 1 : 0;
+    const end = Math.min(data.page * data.pageSize, data.total);
+    const paging = h('div', { class: 'activity-pagination' },
+      h('span', { class: 'hint' }, `Showing ${start}–${end} of ${data.total} results`),
+      h('div', { class: 'actions' }, pageSize,
+        h('button', { class: 'btn small', disabled: data.page <= 1, onClick: () => { filters.page = data.page - 1; return load(); } }, 'Previous'),
+        h('span', { class: 'hint' }, `Page ${data.page} of ${pages}`),
+        h('button', { class: 'btn small', disabled: data.page >= pages, onClick: () => { filters.page = data.page + 1; return load(); } }, 'Next')));
+    results.replaceChildren(table, paging);
+    pageSize.value = String(filters.pageSize);
+  };
+
+  const load = guard(async () => {
+    const current = ++requestNumber;
+    const dates = dateBounds();
+    if (!dates) {
+      results.replaceChildren(h('p', { class: 'hint activity-message' }, 'Select a valid start and end date.'));
+      return;
+    }
+    try {
+      const data = await accessApi('activity.list', {
+        user: filters.user, activity: filters.activity, query: filters.query,
+        page: filters.page, pageSize: filters.pageSize, sortBy: filters.sortBy, sortOrder: filters.sortOrder, ...dates
+      });
+      if (current !== requestNumber || state.view !== 'activity') return;
+      filters.page = data.page;
+      draw(data);
+    } catch (error) {
+      if (current !== requestNumber || state.view !== 'activity') return;
+      results.replaceChildren(h('p', { class: 'hint activity-message' }, 'Activity could not be loaded.'));
+      throw error;
+    }
+  });
+  const update = () => { clearTimeout(searchTimer); filters.page = 1; return load(); };
+  user.addEventListener('change', () => { filters.user = user.value; return update(); });
+  activity.addEventListener('change', () => { filters.activity = activity.value; return update(); });
+  range.addEventListener('change', () => { filters.range = range.value; custom.hidden = range.value !== 'custom'; return update(); });
+  from.addEventListener('change', update);
+  to.addEventListener('change', update);
+  search.addEventListener('input', () => {
+    filters.query = search.value;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(update, 250);
+  });
+  pageSize.addEventListener('change', () => { filters.pageSize = Number(pageSize.value); return update(); });
+  const reset = h('button', { class: 'btn', onClick: () => {
+    filters.user = ''; filters.activity = ''; filters.range = 'all'; filters.query = '';
+    user.value = ''; activity.value = ''; range.value = 'all'; search.value = ''; from.value = ''; to.value = '';
+    custom.hidden = true;
+    return update();
+  } }, 'Reset Filters');
   mainEl.replaceChildren(
     h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, 'Activity Log'),
       h('p', {}, 'Download events record requests, not completed downloads.')), previewButton()),
-    h('div', { class: 'panel activity-list' }, events.length ? events.map((event) =>
-      h('div', { class: 'access-row' },
-        h('div', { class: 'grow' }, h('b', {}, event.type.replace(/_/g, ' ')),
-          h('div', { class: 'hint' }, [event.email, event.targetEmail, event.collectionName, event.assetName,
-            event.scope ? (event.scope === 'full' ? 'Full Library Access' : `${event.collections?.length || 0} selected Collections`) : null,
-            typeof event.canDelegate === 'boolean' ? (event.canDelegate ? 'Can authorize others' : 'Cannot authorize others') : null].filter(Boolean).join(' · ')),
-          h('div', { class: 'hint' }, [event.ip, event.userAgent].filter(Boolean).join(' · '))),
-        h('span', { class: 'hint' }, new Date(event.time).toLocaleString('en-US')))) :
-      h('p', { class: 'hint' }, 'No activity yet.')));
+    h('div', { class: 'panel activity-filters' },
+      h('label', { class: 'field' }, h('span', {}, 'User'), user),
+      h('label', { class: 'field' }, h('span', {}, 'Activity'), activity),
+      h('label', { class: 'field' }, h('span', {}, 'Date Range'), range),
+      custom, h('label', { class: 'field activity-search' }, h('span', {}, 'Search'), search), reset),
+    results);
+  await load();
 });
 
 /* ---------- Visitor ---------- */
@@ -3013,7 +3187,9 @@ function guestCollectionCard(collection, showLocation = false) {
         h('button', { class: 'btn small open', onClick: () => openGuestCollection(collection) }, icon('folder'), 'Open'))));
 }
 
+let guestCollectionRequest = 0;
 function showGuestCollections() {
+  guestCollectionRequest += 1;
   guest.collection = null;
   const group = guest.groups.find((entry) => entry.id === guest.groupId);
   const root = () => { guest.groupId = null; showGuestCollections(); };
@@ -3041,7 +3217,9 @@ function showGuestCollections() {
 }
 
 const openGuestCollection = guard(async (collection) => {
-  const data = await visitorApi('asset.list', { collectionId: collection.id });
+  const currentRequest = ++guestCollectionRequest;
+  const data = await collectionAssets(true, collection.id, true);
+  if (currentRequest !== guestCollectionRequest) return;
   guest.collection = data.collection;
   guest.groupId = guest.groups.some((group) => group.id === collection.groupId) ? collection.groupId : null;
   guest.items = data.items;

@@ -3,6 +3,7 @@ import {
   ADMIN_EMAIL, checkRateLimit, hashValue, isSameOrigin, jsonResponse,
   makeCookie, parseJsonBody, readCookie
 } from './admin-auth.js';
+import { getEmployeeProfile } from './catalog-guest-access.js';
 
 export const SESSION_COOKIE = '__Host-pl-dam-visitor';
 const CHALLENGE_COOKIE = '__Host-pl-dam-code';
@@ -78,7 +79,7 @@ const listRecords = async (store, prefix = '') => {
   return records.filter(Boolean);
 };
 
-export const createAccess = ({ stores, now = () => Date.now(), sendCode }) => {
+export const createAccess = ({ stores, now = () => Date.now(), sendCode, getProfile = getEmployeeProfile }) => {
   const { grants, challenges, sessions, events, previews } = stores;
 
   const log = async (event, type, email, detail = {}) => {
@@ -355,11 +356,68 @@ export const createAccess = ({ stores, now = () => Date.now(), sendCode }) => {
 
     async 'activity.list'(event, input, admin) {
       if (!admin) deny();
+      const { page = 1, pageSize = 25, sortBy = 'date', sortOrder = 'desc',
+        user = '', activity = '', query = '', from = null, to = null } = input;
+      if (!Number.isSafeInteger(page) || page < 1 || ![25, 50, 100].includes(pageSize) ||
+          !['date', 'user'].includes(sortBy) || !['asc', 'desc'].includes(sortOrder) ||
+          typeof user !== 'string' || user.length > 254 || typeof activity !== 'string' || activity.length > 100 ||
+          typeof query !== 'string' || query.length > 200 ||
+          (from !== null && (!Number.isSafeInteger(from) || from < 0)) ||
+          (to !== null && (!Number.isSafeInteger(to) || to < 0)) ||
+          (from !== null && to !== null && from >= to)) deny('Invalid activity filters.', 400);
       const { blobs } = await events.list();
-      const recent = blobs.sort((a, b) => b.key.localeCompare(a.key)).slice(0, 200);
-      const rows = (await Promise.all(recent.map(({ key }) => read(events, key)))).filter(Boolean);
-      rows.sort((a, b) => b.time - a.time);
-      return jsonResponse({ events: rows });
+      const rows = [];
+      for (let index = 0; index < blobs.length; index += 25) {
+        const batch = blobs.slice(index, index + 25);
+        const records = await Promise.all(batch.map(({ key }) => read(events, key)));
+        records.forEach((record, offset) => { if (record) rows.push({ key: batch[offset].key, event: record }); });
+      }
+      const emails = [...new Set(rows.map(({ event: entry }) => entry.email)
+        .filter((email) => typeof email === 'string' && /^[^\s@]+@primelinedist\.com$/i.test(email)))];
+      const profileNames = new Map();
+      for (let index = 0; index < emails.length; index += 25) {
+        const batch = emails.slice(index, index + 25);
+        const profiles = await Promise.all(batch.map((email) => getProfile(email)));
+        profiles.forEach((profile, offset) => { if (profile?.fullName) profileNames.set(batch[offset], profile.fullName); });
+      }
+      const nameOf = (entry) => [entry.userName, entry.fullName, entry.name, profileNames.get(entry.email)]
+        .find((value) => typeof value === 'string' && value.trim()) || '';
+      const identityOf = (entry) => typeof entry.email === 'string' && entry.email ? entry.email : nameOf(entry);
+      const users = new Map();
+      const types = new Set();
+      for (const { event: entry } of rows) {
+        const identity = identityOf(entry);
+        if (identity) {
+          const previous = users.get(identity);
+          users.set(identity, { value: identity, name: nameOf(entry) || previous?.name || identity });
+        }
+        if (typeof entry.type === 'string' && entry.type) types.add(entry.type);
+      }
+      const search = query.trim().toLowerCase();
+      const matched = rows.filter(({ event: entry }) => {
+        const time = Number.isFinite(entry.time) ? entry.time : 0;
+        if (user && identityOf(entry).toLowerCase() !== user.toLowerCase()) return false;
+        if (activity && entry.type !== activity) return false;
+        if ((from !== null && time < from) || (to !== null && time >= to)) return false;
+        return !search || [nameOf(entry), entry.email, entry.targetEmail, entry.collectionName, entry.assetName]
+          .some((value) => typeof value === 'string' && value.toLowerCase().includes(search));
+      });
+      matched.sort((a, b) => {
+        const first = sortBy === 'user'
+          ? (nameOf(a.event) || identityOf(a.event)).localeCompare(nameOf(b.event) || identityOf(b.event), 'en', { sensitivity: 'base' })
+          : (Number(a.event.time) || 0) - (Number(b.event.time) || 0);
+        const ordered = sortOrder === 'asc' ? first : -first;
+        return ordered || (Number(b.event.time) || 0) - (Number(a.event.time) || 0) || b.key.localeCompare(a.key);
+      });
+      const total = matched.length;
+      const currentPage = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
+      return jsonResponse({
+        events: matched.slice((currentPage - 1) * pageSize, currentPage * pageSize)
+          .map(({ event: entry }) => ({ ...entry, userName: nameOf(entry) || undefined })),
+        total, page: currentPage, pageSize,
+        users: [...users.values()].sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' })),
+        activities: [...types].sort()
+      });
     },
 
     async 'activity.admin_auth'(event, input, admin) {

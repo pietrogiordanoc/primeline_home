@@ -40,11 +40,11 @@ const F = '33333333-3333-4333-8333-333333333333';
 const FOLDER = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const adminCookie = 'admin=1';
 
-const setup = () => {
+const setup = (getProfile = async () => ({ fullName: '' })) => {
   const stores = Object.fromEntries(['grants', 'challenges', 'sessions', 'events', 'previews'].map((name) => [name, new Store()]));
   const codes = new Map();
   let time = 1700000000000;
-  const access = createAccess({ stores, now: () => time, sendCode: async (email, code) => codes.set(email, code) });
+  const access = createAccess({ stores, now: () => time, sendCode: async (email, code) => codes.set(email, code), getProfile });
   const handle = createAccessHandler({ access, getAdminSession: async (event) => event.headers.cookie.includes(adminCookie) });
   const call = (action, data, session) => handle(request(action, data, session));
   const grant = (email, options = {}, session = adminCookie) => call('authorizations.save', {
@@ -229,6 +229,54 @@ test('preview links are one-use and never permit changing authorizations', async
   assert.equal(body(await s.call('session', {}, preview)).authenticated, false);
 });
 
+test('activity history is filtered, sorted and paginated on the server without a 200-event cutoff', async () => {
+  const s = setup();
+  const base = 1700000000000;
+  for (let index = 0; index < 260; index += 1) {
+    const time = base + index * 1000;
+    await s.stores.events.setJSON(`${time}:${String(index).padStart(4, '0')}`, {
+      time, email: index % 2 ? 'betty@example.com' : 'alex@example.com',
+      userName: index % 2 ? 'Betty' : 'Alex', type: index % 3 ? 'collection_visit' : 'download_requested',
+      collectionName: index % 4 ? 'Artwork' : 'Labels', ip: '192.0.2.1'
+    });
+  }
+  const first = body(await s.call('activity.list', {}, adminCookie));
+  assert.equal(first.total, 260);
+  assert.equal(first.events.length, 25);
+  assert.equal(first.events[0].time, base + 259000);
+  assert.equal(first.pageSize, 25);
+  assert.equal(first.users.find((user) => user.value === 'alex@example.com').name, 'Alex');
+  assert.ok(first.activities.includes('download_requested'));
+  const oldest = body(await s.call('activity.list', { page: 11 }, adminCookie));
+  assert.equal(oldest.events.length, 10);
+  assert.equal(oldest.events.at(-1).time, base);
+  const filtered = body(await s.call('activity.list', {
+    user: 'alex@example.com', activity: 'collection_visit', query: 'LABELS',
+    from: base + 20000, to: base + 100000, pageSize: 50, sortBy: 'date', sortOrder: 'asc'
+  }, adminCookie));
+  const expected = Array.from({ length: 260 }, (_, index) => index)
+    .filter((index) => index % 2 === 0 && index % 3 !== 0 && index % 4 === 0 && index >= 20 && index < 100);
+  assert.equal(filtered.total, expected.length);
+  assert.deepEqual(filtered.events.map((entry) => entry.time), expected.map((index) => base + index * 1000));
+  const byUser = body(await s.call('activity.list', { sortBy: 'user', sortOrder: 'asc', pageSize: 100 }, adminCookie));
+  assert.equal(byUser.events.length, 100);
+  assert.ok(byUser.events.every((entry) => entry.userName === 'Alex'));
+  assert.equal((await s.call('activity.list', { pageSize: 500 }, adminCookie)).statusCode, 400);
+  assert.equal((await s.call('activity.list', { from: base + 1, to: base }, adminCookie)).statusCode, 400);
+  assert.equal((await s.call('activity.list', {})).statusCode, 403);
+});
+
+test('activity uses existing employee profiles for user names and name searches', async () => {
+  const s = setup(async (email) => ({ email, fullName: 'Alex Morgan' }));
+  await s.stores.events.setJSON('1700000000000:test', {
+    time: 1700000000000, type: 'collection_visit', email: 'alex@primelinedist.com', collectionName: 'Artwork'
+  });
+  const result = body(await s.call('activity.list', { query: 'morgan' }, adminCookie));
+  assert.equal(result.total, 1);
+  assert.equal(result.events[0].userName, 'Alex Morgan');
+  assert.equal(result.users[0].name, 'Alex Morgan');
+});
+
 test('administrator collection visits and download requests are logged; preview cannot call the admin API', async () => {
   const s = setup();
   const stores = { collections: new Store(), assets: new Store(), settings: new Store() };
@@ -249,10 +297,12 @@ test('administrator collection visits and download requests are logged; preview 
     })
   });
   assert.equal((await admin(request('asset.list', { collectionId: A }))).statusCode, 200);
+  assert.equal((await admin(request('asset.list', { collectionId: A, logVisit: false }))).statusCode, 200);
+  assert.equal((await admin(request('asset.list', { collectionId: A, logVisit: true }))).statusCode, 200);
   assert.equal((await admin(request('asset.sign', { collectionId: A, id: F, mode: 'download' }))).statusCode, 200);
   assert.equal((await admin(request('folder.download', { collectionId: A, id: FOLDER }))).statusCode, 200);
   const events = body(await s.call('activity.list', {}, adminCookie)).events;
-  assert.ok(events.some((event) => event.type === 'collection_visit' && event.collectionId === A));
+  assert.equal(events.filter((event) => event.type === 'collection_visit' && event.collectionId === A).length, 2);
   assert.ok(events.some((event) => event.type === 'download_requested' && event.assetId === F));
   assert.ok(events.some((event) => event.type === 'download_requested' && event.assetId === FOLDER));
   const created = await s.call('preview.create', { role: 'visitor' }, adminCookie);
@@ -330,15 +380,21 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   assert.equal(files.items.find((item) => item.id === cdr).thumbUrl, null);
   const signedBefore = signed.length;
   const deferredCollections = body(await call('collections.list', { deferPreviews: true }));
+  const visitsBeforeRefresh = [...s.stores.events.rows.values()].filter(({ value }) => value.type === 'collection_visit').length;
+  await call('asset.list', { collectionId: A, logVisit: false, deferPreviews: true });
+  assert.equal([...s.stores.events.rows.values()].filter(({ value }) => value.type === 'collection_visit').length, visitsBeforeRefresh);
   const deferredItems = body(await call('asset.list', { collectionId: A, deferPreviews: true }));
+  assert.equal(deferredItems.previewExpiresIn, 300);
   assert.equal(signed.length, signedBefore);
   assert.equal(deferredCollections.collections[0].logoAvailable, true);
   assert.equal(deferredCollections.collections[0].logoUrl, null);
   assert.equal(deferredItems.items.find((item) => item.id === F).thumbAvailable, true);
   assert.equal(deferredItems.items.find((item) => item.id === F).thumbUrl, null);
   assert.equal(body(await call('preview.sign', { collectionId: A, kind: 'logo' })).expiresIn, 300);
+  const visitsBeforeSigning = [...s.stores.events.rows.values()].filter(({ value }) => value.type === 'collection_visit').length;
   assert.equal(body(await call('preview.sign', { collectionId: A, kind: 'thumb', assetId: F })).url,
     `https://storage.test/dam/${A}/previews/test.webp`);
+  assert.equal([...s.stores.events.rows.values()].filter(({ value }) => value.type === 'collection_visit').length, visitsBeforeSigning);
   assert.equal((await call('preview.sign', { collectionId: B, kind: 'logo' })).statusCode, 404);
   assert.equal((await call('preview.sign', { collectionId: A, kind: 'thumb', assetId: psd })).statusCode, 404);
   assert.equal((await call('asset.sign', { collectionId: B, id: F, mode: 'download' })).statusCode, 404);

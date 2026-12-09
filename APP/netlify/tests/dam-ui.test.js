@@ -34,8 +34,8 @@ function setup(extra = {}) {
   if (extra.mockPdfJs) {
     source = source.replace("await import('./vendor/pdf.min.mjs')", 'await globalThis.mockPdfJs()');
   }
-  const context = { document, window: { addEventListener() {}, scrollTo() {} }, localStorage: { getItem: () => null, setItem() {} }, setTimeout() {}, ...extra };
-  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, generatePreview, generateCdrPreview, createEmbeddedViewer, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, showGuestCollections, renderAccess, state, renderExplorer, renderCollections, collectDropped, jobs, downloadFolder, downloadArchive, openZipExplorer, openViewer, openGuestViewer, zipTree, extractZipEntry, loadZipArchive, createFontPreview, isFontFile, setZipLoader: (fn) => { loadZipArchive = fn; }, setPdfPreview: (fn) => { generatePdfPreview = fn; }, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; }, setUploadBusy: () => { running = 3; } };`, context);
+  const context = { document, window: { addEventListener() {}, scrollTo() {} }, localStorage: { getItem: () => null, setItem() {} }, setTimeout() {}, clearTimeout() {}, ...extra };
+  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, generatePreview, generateCdrPreview, createEmbeddedViewer, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, openGuestCollection, renderGuestExplorer, showGuestCollections, renderAccess, renderActivity, state, renderExplorer, renderCollections, collectDropped, jobs, downloadFolder, downloadArchive, openZipExplorer, openViewer, openGuestViewer, zipTree, extractZipEntry, loadZipArchive, createFontPreview, isFontFile, setZipLoader: (fn) => { loadZipArchive = fn; }, setPdfPreview: (fn) => { generatePdfPreview = fn; }, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; }, setUploadBusy: () => { running = 3; } };`, context);
   return { ...context.ui, body, document };
 }
 
@@ -322,6 +322,148 @@ test('visitor explorer keeps collection details in folders and supports searchin
   assert.match(text(main), /No matching files/);
   assert.doesNotMatch(text(main), /Artwork\.psd/);
   assert.ok(!nodes(main).some((node) => node.className === 'upload-drop-hint'));
+});
+
+test('a slower guest collection request cannot replace a later selection', async () => {
+  let release;
+  const ui = setup({
+    fetch: async (url, options) => {
+      const { collectionId } = JSON.parse(options.body);
+      if (collectionId === 'first') await new Promise((resolve) => { release = resolve; });
+      return { ok: true, status: 200, json: async () => ({
+        collection: { id: collectionId, name: collectionId }, items: [], previewExpiresIn: 300
+      }) };
+    }
+  });
+  const main = { children: [], replaceChildren(...children) { this.children = children; } };
+  ui.setMain(main);
+  const first = ui.openGuestCollection({ id: 'first' });
+  await ui.openGuestCollection({ id: 'second' });
+  assert.equal(ui.guest.collection.id, 'second');
+  release();
+  await first;
+  assert.equal(ui.guest.collection.id, 'second');
+});
+
+test('activity table combines server filters, pages and expandable technical details', async () => {
+  const requests = [];
+  let searchCallback;
+  const ui = setup({
+    setTimeout: (callback) => { searchCallback = callback; return 1; },
+    fetch: async (url, options) => {
+      const request = JSON.parse(options.body);
+      requests.push(request);
+      return { ok: true, status: 200, json: async () => ({
+        events: [{ email: 'alex@example.com', userName: 'Alex', type: 'download_requested',
+          collectionName: 'Artwork', assetName: 'file.pdf', time: 1700000000000, ip: '192.0.2.1', userAgent: 'Browser' }],
+        users: [{ value: 'alex@example.com', name: 'Alex' }], activities: ['download_requested'],
+        total: 60, page: request.page, pageSize: request.pageSize
+      }) };
+    }
+  });
+  const main = { children: [], replaceChildren(...children) { this.children = children; } };
+  const nodes = (node) => node ? [node, ...(node.children || []).flatMap(nodes)] : [];
+  const text = (node) => nodes(node).map((child) => child.textContent || '').join(' ');
+  const control = (label) => nodes(main).find((node) => node.attributes?.['aria-label'] === label);
+  ui.setMain(main);
+  ui.state.view = 'activity';
+  await ui.renderActivity();
+  assert.equal(requests[0].page, 1);
+  assert.equal(requests[0].pageSize, 25);
+  assert.equal(requests[0].sortBy, 'date');
+  assert.equal(requests[0].sortOrder, 'desc');
+  assert.match(text(main), /Alex/);
+  assert.match(text(main), /Download Requested/);
+  const details = nodes(main).find((node) => node.className === 'activity-detail-row');
+  assert.equal(details.hidden, true);
+  const toggle = control('Show event details');
+  toggle.listeners.click();
+  assert.equal(details.hidden, false);
+  assert.equal(toggle.attributes['aria-expanded'], 'true');
+  assert.match(text(details), /192\.0\.2\.1/);
+  assert.match(text(details), /Browser/);
+
+  const user = control('Filter by user');
+  user.value = 'alex@example.com';
+  await user.listeners.change();
+  const activity = control('Filter by activity');
+  activity.value = 'download_requested';
+  await activity.listeners.change();
+  const search = control('Search activity');
+  search.value = 'Artwork';
+  search.listeners.input();
+  await searchCallback();
+  assert.equal(requests.at(-1).query, 'Artwork');
+  const range = control('Date range');
+  const midnight = new Date();
+  midnight.setHours(0, 0, 0, 0);
+  for (const [value, days] of [['today', 0], ['yesterday', -1], ['7days', -6], ['30days', -29]]) {
+    range.value = value;
+    await range.listeners.change();
+    const start = new Date(midnight);
+    start.setDate(start.getDate() + days);
+    const end = new Date(midnight);
+    if (value !== 'yesterday') end.setDate(end.getDate() + 1);
+    assert.equal(requests.at(-1).from, start.getTime());
+    assert.equal(requests.at(-1).to, end.getTime());
+  }
+  range.value = 'custom';
+  await range.listeners.change();
+  const from = control('Start date');
+  const to = control('End date');
+  from.value = '2024-01-01';
+  await from.listeners.change();
+  to.value = '2024-01-03';
+  await to.listeners.change();
+  assert.equal(requests.at(-1).user, 'alex@example.com');
+  assert.equal(requests.at(-1).activity, 'download_requested');
+  assert.equal(requests.at(-1).from, new Date('2024-01-01T00:00:00').getTime());
+  assert.equal(requests.at(-1).to, new Date('2024-01-04T00:00:00').getTime());
+  await nodes(main).find((node) => node.tag === 'button' && text(node).trim() === 'Next').listeners.click();
+  assert.equal(requests.at(-1).page, 2);
+  const size = control('Results per page');
+  size.value = '50';
+  await size.listeners.change();
+  assert.equal(requests.at(-1).pageSize, 50);
+  assert.equal(requests.at(-1).page, 1);
+  await nodes(main).find((node) => node.tag === 'button' && text(node).trim().startsWith('User')).listeners.click();
+  assert.equal(requests.at(-1).sortBy, 'user');
+  assert.equal(requests.at(-1).sortOrder, 'asc');
+  await nodes(main).find((node) => node.tag === 'button' && text(node).trim() === 'Reset Filters').listeners.click();
+  assert.equal(requests.at(-1).user, '');
+  assert.equal(requests.at(-1).activity, '');
+  assert.equal(requests.at(-1).query, '');
+  assert.equal(requests.at(-1).from, undefined);
+});
+
+test('a slower activity filter response cannot replace newer results', async () => {
+  let release;
+  const ui = setup({
+    fetch: async (url, options) => {
+      const request = JSON.parse(options.body);
+      if (request.user === 'first@example.com') await new Promise((resolve) => { release = resolve; });
+      return { ok: true, status: 200, json: async () => ({
+        events: [{ email: request.user || 'initial@example.com', type: 'auth_success', time: 1700000000000 }],
+        users: [{ value: 'first@example.com', name: 'First' }, { value: 'second@example.com', name: 'Second' }],
+        activities: ['auth_success'], total: 1, page: 1, pageSize: 25
+      }) };
+    }
+  });
+  const main = { children: [], replaceChildren(...children) { this.children = children; } };
+  const nodes = (node) => node ? [node, ...(node.children || []).flatMap(nodes)] : [];
+  const tableText = () => nodes(nodes(main).find((node) => node.tag === 'tbody')).map((child) => child.textContent || '').join(' ');
+  ui.setMain(main);
+  ui.state.view = 'activity';
+  await ui.renderActivity();
+  const user = nodes(main).find((node) => node.attributes?.['aria-label'] === 'Filter by user');
+  user.value = 'first@example.com';
+  const first = user.listeners.change();
+  user.value = 'second@example.com';
+  await user.listeners.change();
+  release();
+  await first;
+  assert.match(tableText(), /second@example\.com/);
+  assert.doesNotMatch(tableText(), /first@example\.com/);
 });
 
 test('admin and visitor select current-level items in grid and list and clear on navigation', () => {

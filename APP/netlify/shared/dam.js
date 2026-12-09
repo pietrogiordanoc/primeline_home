@@ -368,7 +368,7 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
         return { ...visible, thumbAvailable: Boolean(previewPath(asset)), thumbUrl: urls.get(previewPath(asset)) || null };
       });
       const urlsForCollection = deferPreviews ? new Map() : await signMany([collection.coverPath, collection.logoPath], PREVIEW_URL_SECONDS);
-      return { items, collection: collectionView(collection, rows, urlsForCollection) };
+      return { items, collection: collectionView(collection, rows, urlsForCollection), previewExpiresIn: PREVIEW_URL_SECONDS };
     },
 
     async 'preview.sign'({ collectionId, kind, assetId }) {

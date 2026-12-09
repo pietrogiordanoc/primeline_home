@@ -86,8 +86,10 @@ export const createVisitorHandler = ({ access, stores, storage }) => async (even
           thumbUrl: payload.deferPreviews !== true && path && safePath(collection, path) ? await sign(collection, path) : null
         };
       }));
-      await access.log(event, 'collection_visit', session.email, { collectionId: collection.id, collectionName: collection.name });
-      return jsonResponse({ collection: await collectionView(collection, payload.deferPreviews === true), items });
+      if (payload.logVisit !== false) {
+        await access.log(event, 'collection_visit', session.email, { collectionId: collection.id, collectionName: collection.name });
+      }
+      return jsonResponse({ collection: await collectionView(collection, payload.deferPreviews === true), items, previewExpiresIn: SIGN_SECONDS });
     }
 
     if (payload.action === 'preview.sign') {
