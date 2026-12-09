@@ -98,6 +98,10 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
   const assetKey = (collectionId, id) => `${collectionId}/${id}`;
   const listAssets = (collectionId) => readAll(assets, `${collectionId}/`);
   const saveAsset = (asset) => assets.setJSON(assetKey(asset.collectionId, asset.id), asset);
+  const previewPath = (asset) => asset.thumbPath ||
+    (asset.type === 'file' && !/\.(?:psd|ai|cdr)$/i.test(asset.name || '') &&
+      /^image\/(png|jpe?g|webp|gif|svg\+xml)$/i.test(asset.mime || '') && asset.size <= INLINE_IMAGE_BYTES
+      ? asset.path : null);
 
   const getCollection = async (id) => {
     if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) fail('Collection not found.', 404);
@@ -168,20 +172,22 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
       ...collection,
       coverUrl: collection.coverPath ? urls.get(collection.coverPath) || null : null,
       logoUrl: collection.logoPath ? urls.get(collection.logoPath) || null : null,
+      coverAvailable: Boolean(collection.coverPath),
+      logoAvailable: Boolean(collection.logoPath),
       fileCount: files.length,
       totalBytes: files.reduce((sum, asset) => sum + (asset.size || 0), 0)
     };
   };
 
   const actions = {
-    async bootstrap() {
+    async bootstrap({ deferPreviews = false } = {}) {
       const [rows, saved, groupRows, rootOrder] = await Promise.all([
         readAll(collections), loadSettings(), readAll(groups), settings.get('root-order', { type: 'json' })
       ]);
       rows.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
       groupRows.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
       const perCollection = await mapLimit(rows, 4, (collection) => listAssets(collection.id));
-      const urls = await signMany(rows.flatMap((c) => [c.coverPath, c.logoPath]), PREVIEW_URL_SECONDS);
+      const urls = deferPreviews ? new Map() : await signMany(rows.flatMap((c) => [c.coverPath, c.logoPath]), PREVIEW_URL_SECONDS);
       const views = rows.map((collection, index) => collectionView(collection, perCollection[index], urls));
       return {
         collections: views,
@@ -353,21 +359,31 @@ export const createDam = ({ stores, storage, supabaseUrl, now = () => Date.now()
       return { ok: true };
     },
 
-    async 'asset.list'({ collectionId }) {
+    async 'asset.list'({ collectionId, deferPreviews = false }) {
       const collection = await getCollection(collectionId);
       const rows = (await listAssets(collection.id)).filter((asset) => asset.status === 'ready');
-      const previewPath = (asset) => asset.thumbPath ||
-        (asset.type === 'file' && !/\.(?:psd|ai|cdr)$/i.test(asset.name || '') &&
-          /^image\/(png|jpe?g|webp|gif|svg\+xml)$/i.test(asset.mime || '') && asset.size <= INLINE_IMAGE_BYTES
-          ? asset.path
-          : null);
-      const urls = await signMany(rows.map(previewPath), PREVIEW_URL_SECONDS);
+      const urls = deferPreviews ? new Map() : await signMany(rows.map(previewPath), PREVIEW_URL_SECONDS);
       const items = rows.map((asset) => {
         const { pendingPath, uploadKey, ...visible } = asset;
-        return { ...visible, thumbUrl: urls.get(previewPath(asset)) || null };
+        return { ...visible, thumbAvailable: Boolean(previewPath(asset)), thumbUrl: urls.get(previewPath(asset)) || null };
       });
-      const urlsForCollection = await signMany([collection.coverPath, collection.logoPath], PREVIEW_URL_SECONDS);
+      const urlsForCollection = deferPreviews ? new Map() : await signMany([collection.coverPath, collection.logoPath], PREVIEW_URL_SECONDS);
       return { items, collection: collectionView(collection, rows, urlsForCollection) };
+    },
+
+    async 'preview.sign'({ collectionId, kind, assetId }) {
+      const collection = await getCollection(collectionId);
+      let path;
+      if (kind === 'cover' || kind === 'logo') path = collection[`${kind}Path`];
+      else if (kind === 'thumb') {
+        const asset = await getAsset(collection.id, assetId);
+        if (asset.collectionId !== collection.id || asset.status !== 'ready' || asset.type !== 'file') fail('Preview not found.', 404);
+        path = previewPath(asset);
+      } else fail('Invalid preview type.', 400);
+      if (typeof path !== 'string' || !path.startsWith(`${DAM_PREFIX}${collection.id}/`) || path.includes('..')) fail('Preview not found.', 404);
+      const { data, error } = await storage.createSignedUrl(path, PREVIEW_URL_SECONDS);
+      if (error || !data?.signedUrl) fail('Preview link could not be created.', 502);
+      return { url: data.signedUrl, expiresIn: PREVIEW_URL_SECONDS };
     },
 
     async 'folder.ensure'({ collectionId, parentId = null, paths }) {

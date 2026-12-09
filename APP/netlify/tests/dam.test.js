@@ -36,6 +36,38 @@ const setup = () => {
   return { stores, storage, dam: createDam({ stores, storage, supabaseUrl: 'https://x.supabase.co' }) };
 };
 
+test('deferred previews return immediately and sign only requested authorized assets', async () => {
+  const { dam, stores, storage } = setup();
+  const { collection } = await dam('collection.save', { name: 'Artwork' });
+  const coverPath = `dam/${collection.id}/previews/cover.webp`;
+  await stores.collections.setJSON(collection.id, { ...await stores.collections.get(collection.id), coverPath });
+  const ticket = await dam('upload.init', { collectionId: collection.id, name: 'art.pdf', size: 5 });
+  storage.objects.set(ticket.path, 5);
+  await dam('upload.complete', { collectionId: collection.id, assetId: ticket.assetId });
+  const assetKey = `${collection.id}/${ticket.assetId}`;
+  const thumbPath = `dam/${collection.id}/previews/thumb.webp`;
+  await stores.assets.setJSON(assetKey, { ...await stores.assets.get(assetKey), thumbPath });
+  let signs = 0;
+  const sign = storage.createSignedUrl;
+  const signMany = storage.createSignedUrls;
+  storage.createSignedUrl = async (...args) => { signs += 1; return sign(...args); };
+  storage.createSignedUrls = async (...args) => { signs += 1; return signMany(...args); };
+  const bootstrap = await dam('bootstrap', { deferPreviews: true });
+  const listing = await dam('asset.list', { collectionId: collection.id, deferPreviews: true });
+  assert.equal(signs, 0);
+  assert.equal(bootstrap.collections[0].coverAvailable, true);
+  assert.equal(bootstrap.collections[0].coverUrl, null);
+  assert.equal(listing.items[0].thumbAvailable, true);
+  assert.equal(listing.items[0].thumbUrl, null);
+  assert.deepEqual(await dam('preview.sign', { collectionId: collection.id, kind: 'cover' }),
+    { url: `https://signed/${coverPath}`, expiresIn: 3600 });
+  assert.equal((await dam('preview.sign', { collectionId: collection.id, kind: 'thumb', assetId: ticket.assetId })).url,
+    `https://signed/${thumbPath}`);
+  assert.equal(signs, 2);
+  await assert.rejects(dam('preview.sign', { collectionId: collection.id, kind: 'logo' }), /Preview not found/);
+  await assert.rejects(dam('preview.sign', { collectionId: collection.id, kind: 'invalid' }), /Invalid preview type/);
+});
+
 test('groups organize collections in Blobs without changing their files or metadata', async () => {
   const { dam, stores, storage } = setup();
   const image = `data:image/webp;base64,${Buffer.from('RIFF0000WEBP').toString('base64')}`;

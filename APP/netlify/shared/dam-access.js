@@ -258,9 +258,46 @@ export const createAccess = ({ stores, now = () => Date.now(), sendCode }) => {
       const manager = await requireManager(event, admin);
       if (manager.preview) return jsonResponse({ authorizations: [], preview: true });
       const rows = await listRecords(grants, 'grant:');
-      const visible = manager.admin ? rows : rows.filter((row) => row.authorizer === manager.email && row.parentId === manager.grantId);
+      let visible = rows;
+      if (!manager.admin) {
+        const children = new Map();
+        for (const row of rows) {
+          const key = JSON.stringify([row.authorizer, row.parentId]);
+          if (!children.has(key)) children.set(key, []);
+          children.get(key).push(row);
+        }
+        visible = [];
+        const pending = [{ email: manager.email, id: manager.grantId }];
+        const seen = new Set([manager.grantId]);
+        while (pending.length) {
+          const parent = pending.pop();
+          for (const row of children.get(JSON.stringify([parent.email, parent.id])) || []) {
+            if (!row.id || seen.has(row.id)) continue;
+            seen.add(row.id);
+            visible.push(row);
+            pending.push(row);
+          }
+        }
+      }
+      const lastAccess = new Map();
+      const emails = new Set(visible.map((row) => row.email));
+      if (emails.size) {
+        const { blobs } = await events.list();
+        const keys = blobs.sort((a, b) => b.key.localeCompare(a.key));
+        const activity = new Set(['auth_success', 'collection_visit', 'download_requested',
+          'authorization_granted', 'authorization_updated', 'authorization_revoked']);
+        for (let index = 0; index < keys.length && lastAccess.size < emails.size; index += 25) {
+          const batch = await Promise.all(keys.slice(index, index + 25).map(({ key }) => read(events, key)));
+          for (const entry of batch) {
+            if (entry && emails.has(entry.email) && !lastAccess.has(entry.email) &&
+                activity.has(entry.type) && Number.isFinite(entry.time)) lastAccess.set(entry.email, entry.time);
+          }
+        }
+      }
       const authorizations = await Promise.all(visible.map(async (row) => ({
-        ...row, effective: Boolean(await effectiveGrant(row.email, row.id))
+        ...row, effective: Boolean(await effectiveGrant(row.email, row.id)),
+        manageable: Boolean(manager.admin || (row.authorizer === manager.email && row.parentId === manager.grantId)),
+        lastAccess: lastAccess.get(row.email) || null
       })));
       return jsonResponse({ authorizations });
     },
@@ -277,8 +314,8 @@ export const createAccess = ({ stores, now = () => Date.now(), sendCode }) => {
       if (existing && !existing.etag) deny('Authorization cannot be safely updated. Please retry.', 503);
       const previous = existing?.data;
       const active = previous?.active && await effectiveGrant(email, previous.id);
-      if (active && !manager.admin &&
-        (previous.authorizer !== manager.email || previous.parentId !== manager.grantId)) {
+      if (previous && !manager.admin &&
+        (previous.authorizer !== manager.email || (active && previous.parentId !== manager.grantId))) {
         deny('This email is already managed by another authorizer.', 409);
       }
       const grant = {

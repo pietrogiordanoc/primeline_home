@@ -91,6 +91,58 @@ test('delegation cannot exceed its scope and ancestor revocation invalidates des
   assert.equal(body(await s.call('session', {}, grandchild)).authenticated, false);
 });
 
+test('authorization trees expose only descendants and permit delegates to manage direct grants', async () => {
+  const s = setup();
+  await s.grant('delegate@example.com', { canDelegate: true });
+  await s.grant('parallel@example.com', { canDelegate: true });
+  const delegate = await s.login('delegate@example.com');
+  await s.grant('child@example.com', { canDelegate: true }, delegate);
+  await s.grant('viewer@example.com', {}, delegate);
+  const child = await s.login('child@example.com');
+  s.advance(1000);
+  await s.grant('grandchild@example.com', {}, child);
+  const viewer = await s.login('viewer@example.com');
+  const parallel = await s.login('parallel@example.com');
+  await s.grant('other@example.com', {}, parallel);
+
+  const listed = body(await s.call('authorizations.list', {}, delegate)).authorizations;
+  assert.deepEqual(listed.map((row) => row.email).sort(), ['child@example.com', 'grandchild@example.com', 'viewer@example.com']);
+  const childRow = listed.find((row) => row.email === 'child@example.com');
+  const grandchild = listed.find((row) => row.email === 'grandchild@example.com');
+  assert.equal(childRow.manageable, true);
+  assert.equal(grandchild.parentId, childRow.id);
+  assert.equal(grandchild.manageable, false);
+  assert.equal(typeof childRow.lastAccess, 'number');
+  assert.equal(grandchild.lastAccess, null);
+  s.advance(1000);
+  await s.call('auth.request', { email: 'child@example.com' });
+  const afterRequest = body(await s.call('authorizations.list', {}, delegate)).authorizations;
+  assert.equal(afterRequest.find((row) => row.email === 'child@example.com').lastAccess, childRow.lastAccess);
+
+  const adminRows = body(await s.call('authorizations.list', {}, adminCookie)).authorizations;
+  assert.deepEqual(adminRows.map((row) => row.email).sort(),
+    ['child@example.com', 'delegate@example.com', 'grandchild@example.com', 'other@example.com', 'parallel@example.com', 'viewer@example.com']);
+  assert.ok(adminRows.every((row) => row.manageable));
+  assert.equal((await s.grant('grandchild@example.com', {}, delegate)).statusCode, 409);
+  assert.equal((await s.call('authorizations.revoke', { email: 'grandchild@example.com' }, delegate)).statusCode, 403);
+  assert.equal((await s.grant('grandchild@example.com', { canDelegate: true }, child)).statusCode, 200);
+  assert.equal((await s.call('authorizations.revoke', { email: 'other@example.com' }, parallel)).statusCode, 200);
+  assert.equal((await s.grant('other@example.com', {}, delegate)).statusCode, 409);
+  for (const action of ['authorizations.list', 'authorizations.save', 'authorizations.revoke', 'activity.list']) {
+    assert.equal((await s.call(action, {}, viewer)).statusCode, 403);
+  }
+  assert.equal((await s.call('activity.list', {}, delegate)).statusCode, 403);
+  assert.equal((await s.call('activity.list', {}, adminCookie)).statusCode, 200);
+  assert.equal((await s.call('authorizations.revoke', { email: 'child@example.com' }, delegate)).statusCode, 200);
+  const revoked = body(await s.call('authorizations.list', {}, delegate)).authorizations;
+  assert.equal(revoked.find((row) => row.email === 'grandchild@example.com').effective, false);
+  assert.equal((await s.grant('child@example.com', { canDelegate: true }, delegate)).statusCode, 200);
+  const renewed = body(await s.call('authorizations.list', {}, delegate)).authorizations;
+  assert.ok(!renewed.some((row) => row.email === 'grandchild@example.com'));
+  assert.ok(body(await s.call('authorizations.list', {}, adminCookie)).authorizations
+    .some((row) => row.email === 'grandchild@example.com'));
+});
+
 test('OTP expires, limits attempts and can be consumed only once', async () => {
   const s = setup();
   const unknown = await s.call('auth.request', { email: 'unknown@example.com' });
@@ -248,6 +300,19 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   assert.equal(files.items.find((item) => item.id === psd).thumbUrl, null);
   assert.equal(files.items.find((item) => item.id === ai).thumbUrl, null);
   assert.equal(files.items.find((item) => item.id === cdr).thumbUrl, null);
+  const signedBefore = signed.length;
+  const deferredCollections = body(await call('collections.list', { deferPreviews: true }));
+  const deferredItems = body(await call('asset.list', { collectionId: A, deferPreviews: true }));
+  assert.equal(signed.length, signedBefore);
+  assert.equal(deferredCollections.collections[0].logoAvailable, true);
+  assert.equal(deferredCollections.collections[0].logoUrl, null);
+  assert.equal(deferredItems.items.find((item) => item.id === F).thumbAvailable, true);
+  assert.equal(deferredItems.items.find((item) => item.id === F).thumbUrl, null);
+  assert.equal(body(await call('preview.sign', { collectionId: A, kind: 'logo' })).expiresIn, 300);
+  assert.equal(body(await call('preview.sign', { collectionId: A, kind: 'thumb', assetId: F })).url,
+    `https://storage.test/dam/${A}/previews/test.webp`);
+  assert.equal((await call('preview.sign', { collectionId: B, kind: 'logo' })).statusCode, 404);
+  assert.equal((await call('preview.sign', { collectionId: A, kind: 'thumb', assetId: psd })).statusCode, 404);
   assert.equal((await call('asset.sign', { collectionId: B, id: F, mode: 'download' })).statusCode, 404);
   assert.equal((await call('folder.download', { collectionId: B, id: FOLDER })).statusCode, 404);
   const manifest = await call('folder.download', { collectionId: A, id: FOLDER });

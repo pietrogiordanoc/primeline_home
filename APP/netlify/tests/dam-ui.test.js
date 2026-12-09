@@ -35,7 +35,7 @@ function setup(extra = {}) {
     source = source.replace("await import('./vendor/pdf.min.mjs')", 'await globalThis.mockPdfJs()');
   }
   const context = { document, window: { addEventListener() {}, scrollTo() {} }, localStorage: { getItem: () => null, setItem() {} }, setTimeout() {}, ...extra };
-  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, generatePreview, generateCdrPreview, createEmbeddedViewer, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, showGuestCollections, state, renderExplorer, renderCollections, collectDropped, jobs, downloadFolder, downloadArchive, openZipExplorer, openViewer, openGuestViewer, zipTree, extractZipEntry, loadZipArchive, createFontPreview, isFontFile, setZipLoader: (fn) => { loadZipArchive = fn; }, setPdfPreview: (fn) => { generatePdfPreview = fn; }, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; }, setUploadBusy: () => { running = 3; } };`, context);
+  runInNewContext(`${source}\nglobalThis.ui = { collectionImages, collectionSidebar, navigationBar, collectionCard, groupCard, groupCover, parseHexColor, orderedRootEntries, canGeneratePreview, generatePreview, generateCdrPreview, createEmbeddedViewer, isIllustratorWarning, hasPreviewContent, generatePsdPreview, showAdobeStage, scheduleAutomaticPreview, previewJobs, guest, renderGuestExplorer, showGuestCollections, renderAccess, state, renderExplorer, renderCollections, collectDropped, jobs, downloadFolder, downloadArchive, openZipExplorer, openViewer, openGuestViewer, zipTree, extractZipEntry, loadZipArchive, createFontPreview, isFontFile, setZipLoader: (fn) => { loadZipArchive = fn; }, setPdfPreview: (fn) => { generatePdfPreview = fn; }, setMain: (el) => { mainEl = el; }, setBusy: () => { running = 1; }, setUploadBusy: () => { running = 3; } };`, context);
   return { ...context.ui, body, document };
 }
 
@@ -266,6 +266,34 @@ test('collection sidebar preserves full details and limits editing to administra
   assert.match(text(visitor), /2 files · 120 B/);
   assert.match(text(admin), /Edit Collection/);
   assert.doesNotMatch(text(visitor), /Edit Collection/);
+});
+
+test('access tree nests descendants and only offers delegates direct management', async () => {
+  const rows = [
+    { id: 'child', parentId: 'manager', email: 'child@example.com', authorizer: 'manager@example.com',
+      active: true, effective: true, canDelegate: true, scope: 'full', collections: [], createdAt: 1700000000000, lastAccess: 1700000000000, manageable: true },
+    { id: 'grandchild', parentId: 'child', email: 'grandchild@example.com', authorizer: 'child@example.com',
+      active: true, effective: true, canDelegate: false, scope: 'full', collections: [], createdAt: 1700000000000, lastAccess: null, manageable: false }
+  ];
+  for (const isGuest of [true, false]) {
+    const ui = setup({ fetch: async () => ({ ok: true, status: 200, json: async () => ({ authorizations: rows }) }) });
+    const main = { children: [], replaceChildren(...children) { this.children = children; } };
+    ui.setMain(main);
+    ui.guest.session = { scope: 'full' };
+    ui.renderAccess(isGuest);
+    await new Promise((resolve) => setImmediate(resolve));
+    const nodes = (node) => node ? [node, ...(node.children || []).flatMap(nodes)] : [];
+    const text = (node) => nodes(node).map((child) => child.textContent || '').join(' ');
+    const branches = nodes(main).filter((node) => node.tag === 'details');
+    assert.equal(branches.length, 2);
+    assert.ok(nodes(branches[0]).includes(branches[1]));
+    assert.equal(branches[0].attributes.open, '');
+    assert.match(text(branches[0]), /Authorized:.*Last access:/);
+    assert.match(text(branches[1]), /Cannot authorize others/);
+    assert.match(text(branches[1]), /No recorded access/);
+    assert.equal(nodes(branches[1]).filter((node) => node.tag === 'button').length, isGuest ? 0 : 2);
+    assert.equal(nodes(branches[0]).filter((node) => node.tag === 'button').length, isGuest ? 2 : 4);
+  }
 });
 
 test('visitor explorer keeps collection details in folders and supports searching and list view', () => {

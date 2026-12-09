@@ -31,11 +31,15 @@ export const createVisitorHandler = ({ access, stores, storage }) => async (even
       if (signingError || !data?.signedUrl) throw new AccessError('The file link could not be created.', 502);
       return data.signedUrl;
     };
-    const collectionView = async (collection) => ({
+    const previewPath = (item) => item.thumbPath || (item.type === 'file' && !/\.(?:psd|ai|cdr)$/i.test(item.name || '') &&
+      IMAGE.test(item.mime || '') && item.size <= 10 * 1024 * 1024 ? item.path : null);
+    const collectionView = async (collection, deferPreviews = false) => ({
       id: collection.id, groupId: collection.groupId || null, name: collection.name, category: collection.category,
-      description: collection.description, sharedNote: collection.sharedNote,
-      logoUrl: collection.logoPath && safePath(collection, collection.logoPath) ? await sign(collection, collection.logoPath) : null,
-      coverUrl: collection.coverPath && safePath(collection, collection.coverPath) ? await sign(collection, collection.coverPath) : null
+      description: collection.description, sharedNote: collection.sharedNote, updatedAt: collection.updatedAt,
+      logoAvailable: Boolean(collection.logoPath && safePath(collection, collection.logoPath)),
+      coverAvailable: Boolean(collection.coverPath && safePath(collection, collection.coverPath)),
+      logoUrl: !deferPreviews && collection.logoPath && safePath(collection, collection.logoPath) ? await sign(collection, collection.logoPath) : null,
+      coverUrl: !deferPreviews && collection.coverPath && safePath(collection, collection.coverPath) ? await sign(collection, collection.coverPath) : null
     });
 
     if (payload.action === 'collections.list') {
@@ -51,7 +55,7 @@ export const createVisitorHandler = ({ access, stores, storage }) => async (even
         const assets = await mapLimit(assetBlobs, 25, ({ key }) => stores.assets.get(key, { type: 'json' }));
         const files = assets.filter((asset) => asset?.collectionId === collection.id &&
           asset.type === 'file' && asset.status === 'ready');
-        return { ...await collectionView(collection), fileCount: files.length,
+        return { ...await collectionView(collection, payload.deferPreviews === true), fileCount: files.length,
           totalBytes: files.reduce((total, asset) => total + (asset.size || 0), 0) };
       });
       const savedOrder = await stores.settings.get('root-order', { type: 'json' });
@@ -73,17 +77,33 @@ export const createVisitorHandler = ({ access, stores, storage }) => async (even
       const ready = rows.filter((item) => item?.collectionId === collection.id && item.status === 'ready' &&
         ['file', 'folder'].includes(item.type));
       const items = await Promise.all(ready.map(async (item) => {
-        const path = item.thumbPath || (item.type === 'file' && !/\.(?:psd|ai|cdr)$/i.test(item.name || '') && IMAGE.test(item.mime || '') &&
-          item.size <= 10 * 1024 * 1024 ? item.path : null);
+        const path = previewPath(item);
         return {
           id: item.id, parentId: item.parentId, type: item.type, name: item.name, size: item.size,
           mime: item.mime, updatedAt: item.updatedAt, sharedNote: item.sharedNote,
           completeArtworkPackage: item.type === 'file' && /\.zip$/i.test(item.name || '') && item.completeArtworkPackage === true,
-          thumbUrl: path && safePath(collection, path) ? await sign(collection, path) : null
+          thumbAvailable: Boolean(path && safePath(collection, path)),
+          thumbUrl: payload.deferPreviews !== true && path && safePath(collection, path) ? await sign(collection, path) : null
         };
       }));
       await access.log(event, 'collection_visit', session.email, { collectionId: collection.id, collectionName: collection.name });
-      return jsonResponse({ collection: await collectionView(collection), items });
+      return jsonResponse({ collection: await collectionView(collection, payload.deferPreviews === true), items });
+    }
+
+    if (payload.action === 'preview.sign') {
+      const collection = await collectionFor(payload.collectionId);
+      let path;
+      if (payload.kind === 'cover' || payload.kind === 'logo') path = collection[`${payload.kind}Path`];
+      else if (payload.kind === 'thumb') {
+        if (typeof payload.assetId !== 'string' || !ID.test(payload.assetId)) throw new AccessError('Preview not found.', 404);
+        const item = await stores.assets.get(`${collection.id}/${payload.assetId}`, { type: 'json' });
+        if (!item || item.collectionId !== collection.id || item.status !== 'ready' || item.type !== 'file') {
+          throw new AccessError('Preview not found.', 404);
+        }
+        path = previewPath(item);
+      } else throw new AccessError('Invalid preview type.', 400);
+      if (!safePath(collection, path)) throw new AccessError('Preview not found.', 404);
+      return jsonResponse({ url: await sign(collection, path), expiresIn: SIGN_SECONDS });
     }
 
     if (payload.action === 'folder.download') {

@@ -151,9 +151,12 @@ input:focus, select:focus, textarea:focus, .paste:focus, button:focus-visible { 
 .tile.sel { border-color: var(--blue); box-shadow: 0 0 0 2px rgba(30, 69, 133, .2); }
 .tile .pv { aspect-ratio: 4 / 3; background: #f3f5f9; display: grid; place-items: center; overflow: hidden; }
 .tile .pv img { width: 100%; height: 100%; object-fit: contain; }
-.asset-thumb { display: grid; place-items: center; width: 100%; height: 100%; min-width: 0; border: 0; padding: 0; background: transparent; }
+.asset-thumb { display: grid; place-items: center; position: relative; width: 100%; height: 100%; min-width: 0; border: 0; padding: 0; background: transparent; }
 .asset-thumb.small { width: 48px; height: 40px; flex: none; }
 .asset-thumb img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.thumbnail-placeholder { position: absolute; inset: 0; display: grid; place-items: center; color: #b6c1d1; pointer-events: none; }
+.thumbnail-placeholder svg { width: 28px; height: 28px; }
+.thumbnail-placeholder[hidden], .collection-image img[hidden], .asset-thumb img[hidden], .group-cover img[hidden] { display: none; }
 .item-name { border: 0; background: transparent; padding: 0; text-align: left; font-weight: inherit; overflow-wrap: anywhere; }
 .guest-tile .item-name { width: 100%; }
 .asset-lightbox { height: min(70vh, 680px); overflow: auto; display: flex; align-items: safe center; justify-content: safe center; padding: 16px; background: #f3f5f9; }
@@ -261,7 +264,17 @@ table.list .nm span { overflow: hidden; text-overflow: ellipsis; white-space: no
 .settings h3 { margin: 0; }
 .hint { color: var(--muted); font-size: 12.5px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.access-list { display: grid; }
+.access-list { display: grid; gap: 10px; min-width: 0; }
+.access-branch { min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.access-summary { display: flex; align-items: center; gap: 10px; padding: 12px; cursor: pointer; overflow-wrap: anywhere; }
+.access-summary::before { content: '▸'; flex: none; color: var(--blue); }
+.access-branch[open] > .access-summary::before { content: '▾'; }
+.access-summary::-webkit-details-marker { display: none; }
+.access-summary::marker { content: ''; }
+.access-status { margin-left: auto; color: var(--muted); font-size: 12px; text-align: right; }
+.access-details { display: grid; gap: 6px; padding: 0 12px 12px; }
+.access-details .actions { margin-top: 4px; }
+.access-children { display: grid; gap: 8px; margin: 0 12px 12px 18px; padding-left: 12px; border-left: 2px solid #dfe6f2; }
 .access-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 14px; border-bottom: 1px solid var(--line); }
 .access-row:last-child { border-bottom: 0; }
 .access-row .grow { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
@@ -321,6 +334,7 @@ table.list .nm span { overflow: hidden; text-overflow: ellipsis; white-space: no
 .card { border-radius: 16px; }
 .card-cover { aspect-ratio: 16 / 11; background: #fff; display: flex; align-items: center; gap: 4px; padding: 22px 18px 6px; }
 .card-cover.collection-images { display: grid; grid-auto-rows: minmax(0, 1fr); gap: 4px; padding: 22px 12px 6px; }
+.card-cover.collection-images > .ph { display: grid; place-items: center; }
 .card-cover.group-cover { display: grid; place-items: center; padding: 0; }
 .card-body { padding: 4px 20px 18px; }
 .card-body h3 { font-size: 18px; }

@@ -109,6 +109,68 @@ const guard = (fn) => async (...args) => {
   }
 };
 
+const previewUrls = new Map();
+let previewGeneration = 0;
+const clearPreviewUrls = () => { previewGeneration += 1; previewUrls.clear(); };
+async function signedPreview(isGuest, collectionId, kind, item, force = false) {
+  const revision = kind === 'thumb' ? (item.thumbPath || item.updatedAt || '') :
+    (item[`${kind}Path`] || item.updatedAt || '');
+  const key = JSON.stringify([isGuest, collectionId, kind, kind === 'thumb' ? item.id : '', revision]);
+  const cached = previewUrls.get(key);
+  if (cached?.pending) return cached.pending;
+  if (!force && cached && cached.expiresAt > Date.now()) return cached.url;
+  const started = Date.now();
+  const generation = previewGeneration;
+  const pending = (async () => {
+    const request = isGuest ? visitorApi : api;
+    const result = await request('preview.sign', { collectionId, kind, ...(kind === 'thumb' ? { assetId: item.id } : {}) });
+    if (!result.url || !Number.isFinite(result.expiresIn) || result.expiresIn <= 0) throw new Error('Invalid preview link.');
+    if (generation === previewGeneration) {
+      previewUrls.set(key, { url: result.url, expiresAt: started + Math.max(0, result.expiresIn - 30) * 1000 });
+    }
+    return result.url;
+  })();
+  previewUrls.set(key, { pending });
+  try { return await pending; }
+  catch (error) { if (previewUrls.get(key)?.pending === pending) previewUrls.delete(key); throw error; }
+}
+
+function thumbnailImage(container, resolve, initialUrl = null, fallback = 'image') {
+  const placeholder = h('span', { class: 'thumbnail-placeholder', 'aria-hidden': 'true' }, icon(fallback));
+  const image = h('img', { src: initialUrl, alt: '', loading: 'eager', hidden: !initialUrl });
+  let retried = false;
+  image.addEventListener('load', () => { image.hidden = false; placeholder.hidden = true; });
+  const load = async (force = false) => {
+    try {
+      const url = await resolve(force);
+      if (!url) throw new Error('Preview is unavailable.');
+      image.src = url;
+    } catch (error) {
+      if (!retried && !force) { retried = true; await load(true); return; }
+      console.warn('Thumbnail could not be loaded:', error.message);
+      image.hidden = true;
+      placeholder.hidden = false;
+    }
+  };
+  image.addEventListener('error', () => {
+    image.hidden = true;
+    placeholder.hidden = false;
+    if (!retried) { retried = true; load(true); }
+    else console.warn('Thumbnail could not be displayed after retry.');
+  });
+  container.append(placeholder, image);
+  if (!initialUrl) {
+    if (typeof IntersectionObserver === 'function') {
+      const observer = new IntersectionObserver((entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) { observer.disconnect(); load(); }
+        else if (entries.every((entry) => !entry.target.isConnected)) observer.disconnect();
+      }, { rootMargin: '150px' });
+      observer.observe(container);
+    } else load();
+  }
+  return image;
+}
+
 /* ---------- File helpers ---------- */
 const extOf = (name) => (name.includes('.') ? name.split('.').pop().toLowerCase() : '');
 const FILE_KINDS = {
@@ -436,6 +498,7 @@ let sideUsageEl;
 
 /* ---------- Auth ---------- */
 function showLogin(step = 'email', loginEmail = localStorage.getItem('dam-email') || '') {
+  clearPreviewUrls();
   document.body.classList.remove('has-shell');
   let email = loginEmail;
   const error = h('div', { class: 'err' });
@@ -547,7 +610,7 @@ function go(view) {
 }
 
 const refreshCollections = async () => {
-  const data = await api('bootstrap');
+  const data = await api('bootstrap', { deferPreviews: true });
   state.collections = data.collections;
   state.groups = data.groups;
   state.rootOrder = data.rootOrder || [];
@@ -765,18 +828,24 @@ function navigationBar(steps) {
 
 function collectionImages(collection, refresh, className) {
   const images = [['coverUrl', 'Cover Image'], ['logoUrl', 'Logo / Artwork Preview']]
-    .filter(([field]) => collection[field]);
+    .filter(([field]) => collection[field] || collection[field.replace('Url', 'Available')]);
   return h('div', { class: className }, images.length ? images.map(([field, label]) => {
-    const image = guestImage(collection[field], () => refresh(field));
-    image.alt = label;
-    return h('button', { type: 'button', class: `collection-image ${field === 'coverUrl' ? 'cover-image' : 'artwork-image'}`, 'aria-label': `Enlarge ${label}`,
-      onClick: () => {
-        const enlarged = guestImage(image.src, () => refresh(field));
+    const button = h('button', { type: 'button', class: `collection-image ${field === 'coverUrl' ? 'cover-image' : 'artwork-image'}`, 'aria-label': `Enlarge ${label}`,
+      onClick: guard(async () => {
+        const url = collection[field.replace('Url', 'Available')] === undefined ? image.src : await refresh(field);
+        const enlarged = guestImage(url, () => refresh(field, true));
         enlarged.alt = `${collection.name} — ${label}`;
         const dialog = openModal({ title: label, wide: true,
           body: h('div', { class: 'lightbox' }, enlarged),
           footer: h('div', { class: 'modal-f' }, h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close')) });
-      } }, image);
+      }) });
+    const image = thumbnailImage(button, async (force) => {
+      const url = await refresh(field, force);
+      collection[field] = url;
+      return url;
+    }, collection[field.replace('Url', 'Available')] === undefined ? collection[field] : null);
+    image.alt = label;
+    return button;
   }) : h('div', { class: 'ph' }, icon('image')));
 }
 
@@ -793,9 +862,10 @@ function collectionSidebar(collection, refresh, edit) {
       edit ? h('button', { class: 'btn', onClick: edit }, icon('edit'), 'Edit Collection') : null));
 }
 
-const refreshAdminImage = async (id, field) => {
-  await refreshCollections();
-  return state.collections.find((collection) => collection.id === id)?.[field];
+const refreshAdminImage = async (id, field, force = false) => {
+  const collection = state.collections.find((entry) => entry.id === id) || state.collection;
+  if (!collection || collection.id !== id) throw new Error('Collection is no longer available.');
+  return signedPreview(false, id, field === 'coverUrl' ? 'cover' : 'logo', collection, force);
 };
 
 function orderedRootEntries(groups, collections, order) {
@@ -924,8 +994,10 @@ function parseHexColor(value) {
 
 function groupCover(group) {
   const color = parseHexColor(group.backgroundColor || '') || '#ffffff';
-  return h('div', { class: 'card-cover group-cover', style: `background:${color}` },
-    group.image ? h('img', { src: group.image, alt: '', loading: 'lazy' }) : h('div', { class: 'ph' }, icon('image')));
+  const cover = h('div', { class: 'card-cover group-cover', style: `background:${color}` });
+  if (group.image) thumbnailImage(cover, async () => group.image, group.image);
+  else cover.append(h('div', { class: 'ph' }, icon('image')));
+  return cover;
 }
 
 function openGroupModal(group = null) {
@@ -1021,7 +1093,7 @@ async function deleteGroup(group) {
 }
 
 function collectionCard(collection, canReorder, showLocation = false) {
-  const cover = collectionImages(collection, (field) => refreshAdminImage(collection.id, field), 'card-cover collection-images');
+  const cover = collectionImages(collection, (field, force) => refreshAdminImage(collection.id, field, force), 'card-cover collection-images');
 
   const menu = h('div', { class: 'card-menu' });
   const toggle = h('button', { class: 'icon-btn', 'aria-label': 'Collection options', onClick: (event) => {
@@ -1170,8 +1242,13 @@ function wireReorder(card, type = 'collection') {
   }));
 }
 
-function openCollectionModal(collection = null) {
+const openCollectionModal = guard(async (collection = null) => {
   const editing = Boolean(collection);
+  if (editing) {
+    await Promise.all(['cover', 'logo'].map(async (kind) => {
+      if (collection[`${kind}Available`]) collection[`${kind}Url`] = await refreshAdminImage(collection.id, `${kind}Url`);
+    }));
+  }
   const createId = editing ? undefined : crypto.randomUUID();
   const previewIds = { cover: crypto.randomUUID(), logo: crypto.randomUUID() };
   const field = (label, control) => h('label', { class: 'field' }, h('span', {}, label), control);
@@ -1240,7 +1317,7 @@ function openCollectionModal(collection = null) {
       throw error;
     }
   }));
-}
+});
 
 async function deleteCollection(collection) {
   const ok = await confirmBox({
@@ -1272,7 +1349,7 @@ async function openExplorer(collection) {
 }
 
 async function loadItems() {
-  const data = await api('asset.list', { collectionId: state.collection.id });
+  const data = await api('asset.list', { collectionId: state.collection.id, deferPreviews: true });
   state.items = data.items;
   state.collection = { ...state.collection, ...data.collection };
   for (const item of data.items) scheduleAutomaticPreview(data.collection.id, item);
@@ -1400,7 +1477,7 @@ function renderExplorer() {
   const explorerContent = h('div', {},
     navigationBar(steps),
     h('div', { class: 'explorer-layout' },
-      collectionSidebar(collection, (field) => refreshAdminImage(collection.id, field), () => openCollectionModal(collection)),
+      collectionSidebar(collection, (field, force) => refreshAdminImage(collection.id, field, force), () => openCollectionModal(collection)),
       workspace));
   mainEl.replaceChildren(...explorerCollectionSearch(state, false, explorerContent));
   renderItems();
@@ -1439,7 +1516,7 @@ function renderItems() {
         return h('tr', {},
           h('td', {}, check),
           h('td', {}, h('div', { class: 'nm' },
-            item.thumbUrl ? assetThumbnail(item, false, true) : fileBadge(item, true),
+            item.thumbUrl || item.thumbAvailable ? assetThumbnail(item, false, true) : fileBadge(item, true),
             h('button', { class: 'item-name', onClick: () => open(item) }, item.name))),
           h('td', {}, item.type === 'folder' ? '—' : fmtBytes(item.size)),
           h('td', {}, fmtDate(item.updatedAt)),
@@ -1456,7 +1533,7 @@ function renderItems() {
       disabled: (item.parentId || null) !== state.parentId, 'aria-label': `Select ${item.name}` });
     check.addEventListener('click', (event) => event.stopPropagation());
     check.addEventListener('change', () => toggle(item.id, check.checked));
-    const preview = h('div', { class: 'pv' }, item.thumbUrl ? assetThumbnail(item) : fileBadge(item));
+    const preview = h('div', { class: 'pv' }, item.thumbUrl || item.thumbAvailable ? assetThumbnail(item) : fileBadge(item));
     return h('div', { class: `tile${state.selected.has(item.id) ? ' sel' : ''}`, onClick: () => open(item) },
       check, item.type === 'folder' ? folderDownloadButton(item, state.collection.id, api) : null,
       preview, h('div', { class: 'nm', title: item.name }, item.name),
@@ -2125,24 +2202,12 @@ const openZipExplorer = guard(async (item, isGuest) => {
 /* ---------- Viewer ---------- */
 async function refreshAssetThumbnail(item, isGuest) {
   const collectionId = isGuest ? guest.collection.id : item.collectionId;
-  const data = isGuest
-    ? await visitorApi('asset.list', { collectionId })
-    : await api('asset.list', { collectionId });
-  if (isGuest && guest.collection?.id === collectionId) guest.items = data.items;
-  return data.items.find((entry) => entry.id === item.id)?.thumbUrl;
+  return signedPreview(isGuest, collectionId, 'thumb', item, true);
 }
 
 function assetThumbnail(item, isGuest = false, small = false) {
-  const image = h('img', { src: item.thumbUrl, alt: '', loading: 'lazy' });
-  let retried = false;
-  image.addEventListener('error', guard(async () => {
-    if (retried) { image.replaceWith(fileBadge(item, small)); return; }
-    retried = true;
-    const url = await refreshAssetThumbnail(item, isGuest);
-    if (url && url !== image.src) image.src = url;
-    else image.replaceWith(fileBadge(item, small));
-  }));
-  return h('button', { type: 'button', class: `asset-thumb${small ? ' small' : ''}`,
+  const collectionId = isGuest ? guest.collection.id : item.collectionId;
+  const button = h('button', { type: 'button', class: `asset-thumb${small ? ' small' : ''}`,
     'aria-label': `Preview ${item.name}`, onClick: (event) => {
       event.stopPropagation();
       if (extOf(item.name) === 'zip') openZipExplorer(item, isGuest);
@@ -2151,10 +2216,20 @@ function assetThumbnail(item, isGuest = false, small = false) {
         else openViewer(item);
       }
       else openAssetLightbox(item, isGuest);
-    } }, image);
+    } });
+  thumbnailImage(button, async (force) => {
+    const url = await signedPreview(isGuest, collectionId, 'thumb', item, force);
+    item.thumbUrl = url;
+    return url;
+  }, item.thumbAvailable === undefined ? item.thumbUrl : null);
+  return button;
 }
 
-function openAssetLightbox(item, isGuest) {
+const openAssetLightbox = guard(async (item, isGuest) => {
+  if (item.thumbAvailable) {
+    const collectionId = isGuest ? guest.collection.id : item.collectionId;
+    item.thumbUrl = await signedPreview(isGuest, collectionId, 'thumb', item);
+  }
   const image = guestImage(item.thumbUrl, () => refreshAssetThumbnail(item, isGuest));
   image.alt = item.name;
   const stage = h('div', { class: 'asset-lightbox' }, image);
@@ -2171,7 +2246,7 @@ function openAssetLightbox(item, isGuest) {
     h('div', { class: 'modal-f zoom-controls' },
       h('label', {}, 'Zoom ', zoom), h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close')),
     () => stage.replaceChildren());
-}
+});
 
 async function regeneratePsdThumbnail(item) {
   const collectionId = state.collection.id;
@@ -2342,6 +2417,10 @@ function createEmbeddedViewer(item, stage, isGuest) {
 
 const openViewer = guard(async (item, showDetails = false, session = null) => {
   if (extOf(item.name) === 'zip' && !showDetails) return openZipExplorer(item, false);
+  if (item.thumbAvailable) {
+    try { item.thumbUrl = await signedPreview(false, item.collectionId, 'thumb', item); }
+    catch (error) { console.warn('Thumbnail could not be loaded:', error.message); toast('Thumbnail could not be loaded.', true); }
+  }
   const stage = h('div', { class: 'stage' }, fileBadge(item));
   const isPsd = extOf(item.name) === 'psd';
   const isAdobe = isPsd || extOf(item.name) === 'ai';
@@ -2726,23 +2805,50 @@ function renderAccess(isGuest = false) {
   const load = guard(async () => {
     const { authorizations, preview } = await accessApi('authorizations.list');
     const rows = authorizations.sort((a, b) => a.email.localeCompare(b.email));
-    const list = h('div', { class: 'access-list' }, rows.length ? rows.map((row) =>
-      h('div', { class: 'access-row' },
-        h('div', { class: 'grow' }, h('b', {}, row.email),
-          h('div', { class: 'hint' }, `${row.effective ? 'Active' : row.active ? 'Inactive (authorization chain)' : 'Revoked'} · ${row.scope === 'full' ? 'Full library' : `${row.collections.length} selected Collections`}${row.canDelegate ? ' · Can authorize others' : ''}`),
-          !isGuest ? h('div', { class: 'hint' }, `Authorized by ${row.authorizer}`) : null),
-        row.active ? h('button', { class: 'btn small', onClick: () => editAuthorization(row) }, 'Edit') : null,
-        row.active ? h('button', { class: 'btn small danger', onClick: guard(async () => {
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const children = new Map();
+    const roots = [];
+    for (const row of rows) {
+      const parent = byId.get(row.parentId);
+      if (parent && parent !== row && parent.email === row.authorizer) {
+        if (!children.has(parent.id)) children.set(parent.id, []);
+        children.get(parent.id).push(row);
+      } else roots.push(row);
+    }
+    const visited = new Set();
+    const branch = (row) => {
+      if (visited.has(row.id)) return null;
+      visited.add(row.id);
+      const status = row.effective ? 'Active' : row.active ? 'Inactive (authorization chain)' : 'Revoked';
+      const canManage = !isGuest || row.manageable;
+      const descendants = (children.get(row.id) || []).map(branch).filter(Boolean);
+      return h('details', { class: 'access-branch', open: true },
+        h('summary', { class: 'access-summary' }, h('b', {}, row.email), h('span', { class: 'access-status' }, status)),
+        h('div', { class: 'access-details' },
+          h('div', { class: 'hint' }, `${row.scope === 'full' ? 'Full library' : `${row.collections.length} selected Collections`} · ${row.canDelegate ? 'Can authorize others' : 'Cannot authorize others'}`),
+          h('div', { class: 'hint' }, `Authorized: ${row.createdAt ? fmtDate(row.createdAt) : 'Unknown'} · Last access: ${row.lastAccess ? fmtDate(row.lastAccess) : 'No recorded access'}`),
+          !isGuest ? h('div', { class: 'hint' }, `Authorized by ${row.authorizer}`) : null,
+          row.active && canManage ? h('div', { class: 'actions' },
+            h('button', { class: 'btn small', onClick: () => editAuthorization(row) }, 'Edit'),
+            h('button', { class: 'btn small danger', onClick: guard(async () => {
           const ok = await confirmBox({ title: 'Revoke access', message: `Revoke access for ${row.email} and all collaborators authorized through this person?`, okLabel: 'Revoke' });
           if (!ok) return;
           await accessApi('authorizations.revoke', { email: row.email });
           await load();
           toast('Access revoked.');
-        }) }, 'Revoke') : null)) :
+            }) }, 'Revoke')) : null),
+        descendants.length ? h('div', { class: 'access-children' }, descendants) : null);
+    };
+    const branches = roots.map(branch).filter(Boolean);
+    for (const row of rows) {
+      const remaining = branch(row);
+      if (remaining) branches.push(remaining);
+    }
+    const list = h('div', { class: 'access-list' }, branches.length ? branches :
       h('p', { class: 'hint' }, 'No authorizations yet.'));
     content.replaceChildren(...[
       preview ? h('div', { class: 'panel' }, h('b', {}, 'Preview mode'), h('p', { class: 'hint' }, 'Authorization changes are disabled in this preview.')) : null,
-      h('div', { class: 'actions' }, h('button', { class: 'btn primary', onClick: () => editAuthorization() }, icon('plus'), 'Authorize collaborator')),
+      h('div', { class: 'actions' }, h('button', { class: 'btn primary', disabled: preview, onClick: () => editAuthorization() }, icon('plus'), 'Authorize collaborator')),
       h('div', { class: 'panel' }, list)].filter(Boolean));
   });
 
@@ -2837,8 +2943,9 @@ const renderActivity = guard(async () => {
 const startVisitor = async (welcome = false) => {
   const session = await accessApi('session');
   if (!session.authenticated) { showLogin(); return; }
+  clearPreviewUrls();
   guest.session = session;
-  const data = await visitorApi('collections.list');
+  const data = await visitorApi('collections.list', { deferPreviews: true });
   guest.collections = data.collections;
   guest.groups = data.groups;
   guest.rootOrder = data.rootOrder || [];
@@ -2882,14 +2989,10 @@ const guestImage = (src, refresh) => {
   return image;
 };
 
-const refreshGuestImage = async (id, field) => {
-  const data = await visitorApi('collections.list');
-  guest.collections = data.collections;
-  guest.groups = data.groups;
-  guest.rootOrder = data.rootOrder || [];
-  const collection = data.collections.find((entry) => entry.id === id);
-  if (guest.collection?.id === id && collection) guest.collection = { ...guest.collection, ...collection };
-  return collection?.[field];
+const refreshGuestImage = async (id, field, force = false) => {
+  const collection = guest.collections.find((entry) => entry.id === id) || guest.collection;
+  if (!collection || collection.id !== id) throw new Error('Collection is no longer available.');
+  return signedPreview(true, id, field === 'coverUrl' ? 'cover' : 'logo', collection, force);
 };
 
 function guestGroupCard(entry, showLocation = false) {
@@ -2902,7 +3005,7 @@ function guestGroupCard(entry, showLocation = false) {
 }
 
 function guestCollectionCard(collection, showLocation = false) {
-  const cover = collectionImages(collection, (field) => refreshGuestImage(collection.id, field), 'card-cover collection-images');
+  const cover = collectionImages(collection, (field, force) => refreshGuestImage(collection.id, field, force), 'card-cover collection-images');
   return h('article', { class: 'card' }, cover,
     h('div', { class: 'card-body' }, h('h3', { title: collection.name }, collection.name),
       showLocation ? h('p', { class: 'search-location' }, collectionLocation(collection, guest.groups)) : null,
@@ -2938,7 +3041,7 @@ function showGuestCollections() {
 }
 
 const openGuestCollection = guard(async (collection) => {
-  const data = await visitorApi('asset.list', { collectionId: collection.id });
+  const data = await visitorApi('asset.list', { collectionId: collection.id, deferPreviews: true });
   guest.collection = data.collection;
   guest.groupId = guest.groups.some((group) => group.id === collection.groupId) ? collection.groupId : null;
   guest.items = data.items;
@@ -2996,7 +3099,7 @@ function renderGuestExplorer() {
         h('thead', {}, h('tr', {}, h('th', { style: 'width:32px' }), h('th', {}, 'Name'), h('th', {}, 'Size'), h('th', {}, 'Modified'), h('th', {}))),
         h('tbody', {}, rows.map((item) => h('tr', {},
           h('td', {}, check(item)),
-          h('td', {}, h('div', { class: 'nm' }, item.thumbUrl ? assetThumbnail(item, true, true) : fileBadge(item, true),
+          h('td', {}, h('div', { class: 'nm' }, item.thumbUrl || item.thumbAvailable ? assetThumbnail(item, true, true) : fileBadge(item, true),
             h('button', { class: 'item-name', onClick: () => open(item) }, item.name))),
           h('td', {}, item.type === 'folder' ? '—' : fmtBytes(item.size)),
           h('td', {}, fmtDate(item.updatedAt)),
@@ -3008,7 +3111,7 @@ function renderGuestExplorer() {
         h('div', { class: `tile guest-tile${guest.selected.has(item.id) ? ' sel' : ''}` },
           check(item, true),
           item.type === 'folder' ? folderDownloadButton(item, collection.id, visitorApi) : null,
-          h('div', { class: 'pv' }, item.thumbUrl ? assetThumbnail(item, true) :
+          h('div', { class: 'pv' }, item.thumbUrl || item.thumbAvailable ? assetThumbnail(item, true) :
             h('button', { class: 'asset-thumb', 'aria-label': `Open ${item.name}`, onClick: () => open(item) }, fileBadge(item))),
           h('button', { class: 'nm item-name', title: item.name, onClick: () => open(item) }, item.name),
           h('div', { class: 'sz' }, item.type === 'folder' ? 'Folder' : fmtBytes(item.size))))));
@@ -3017,7 +3120,7 @@ function renderGuestExplorer() {
   const fileSearch = searchControl(search, (value) => { guest.search = value; guest.selected.clear(); draw(); });
   const explorerContent = h('div', {}, navigationBar(steps),
     h('div', { class: 'explorer-layout' },
-      collectionSidebar(details, (field) => refreshGuestImage(collection.id, field)),
+      collectionSidebar(details, (field, force) => refreshGuestImage(collection.id, field, force)),
       h('div', { class: 'explorer-workspace' },
         guest.parentId === null ? artworkPackages(guest.items, downloadGuestItem) : null,
         h('div', { class: 'panel explorer-files' },
@@ -3036,6 +3139,10 @@ const downloadGuestItem = guard(async (item) => {
 
 const openGuestViewer = guard(async (item, session = null) => {
   if (extOf(item.name) === 'zip' && !session) return openZipExplorer(item, true);
+  if (item.thumbAvailable) {
+    try { item.thumbUrl = await signedPreview(true, guest.collection.id, 'thumb', item); }
+    catch (error) { console.warn('Thumbnail could not be loaded:', error.message); toast('Thumbnail could not be loaded.', true); }
+  }
   const stage = h('div', { class: 'stage' }, fileBadge(item));
   const isAdobe = ['psd', 'ai'].includes(extOf(item.name));
   const isCdr = extOf(item.name) === 'cdr';
