@@ -10,6 +10,11 @@ import {
 
 export const createGuestVerification = async (grant, dependencies = {}) => {
   const now = dependencies.now || Date.now;
+  const createdAt = now();
+  const lifetime = dependencies.lifetimeMs ?? GUEST_VERIFICATION_LIFETIME_MS;
+  const expiresAt = dependencies.lifetimeMs === undefined
+    ? createdAt + lifetime : Math.min(createdAt + lifetime, grant.expiresAt ?? Infinity);
+  if (!Number.isFinite(expiresAt) || expiresAt <= createdAt) throw new Error('Catalog verification expiration is invalid.');
   const token = (dependencies.createToken || createOpaqueToken)();
   const tokenHash = (dependencies.hashToken || hashToken)(token);
   const store = await (dependencies.getVerificationStore || getVerificationStore)();
@@ -17,13 +22,13 @@ export const createGuestVerification = async (grant, dependencies = {}) => {
     grantId: grant.id,
     email: grant.email,
     tokenHash,
-    createdAt: now(),
-    expiresAt: now() + GUEST_VERIFICATION_LIFETIME_MS,
+    createdAt,
+    expiresAt,
     usedAt: null
   };
   await store.setJSON(`verification:${grant.id}:${tokenHash}`, record);
   await store.setJSON(`token:${tokenHash}`, { grantId: grant.id });
-  return { token, tokenHash, grant };
+  return { token, tokenHash, grant, expiresAt };
 };
 
 export const removeGuestVerification = async ({ grant, tokenHash }, dependencies = {}) => {

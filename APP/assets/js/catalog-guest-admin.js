@@ -20,6 +20,7 @@ const extendAccessOptions = document.querySelector('#extendAccessOptions');
 const extendAccessDuration = document.querySelector('#extendAccessDuration');
 const extendAccessDate = document.querySelector('#extendAccessDate');
 const extendAccessDateLabel = document.querySelector('#extendAccessDateLabel');
+const extendNotifyCustomer = document.querySelector('#extendNotifyCustomer');
 const guestActionProgress = document.querySelector('#guestActionProgress');
 const cancelDeleteGuests = document.querySelector('#cancelDeleteGuests');
 const confirmDeleteGuests = document.querySelector('#confirmDeleteGuests');
@@ -165,14 +166,24 @@ const renderGuestEntries = () => {
       }));
     }
     if (entry.canReset) {
-      actionGroup.append(menuButton('Reset Guest Sessions', (trigger) => {
+      actionGroup.append(menuButton('Reset Customer Access', (trigger) => {
         openGuestDialog({
           payload: { action: 'reset-devices', grantId: entry.id, confirmed: true, operationId: crypto.randomUUID() },
-          title: 'Invalidate Guest Sessions?',
-          message: 'Existing guest sessions will stop working. The expiration date will not change. You may also email an access link for this invitation.',
+          title: 'Reset Customer Access?',
+          message: 'This closes existing browser sessions without revoking access or changing the customer’s permission or expiration. You may also email an access link.',
           customerEmail: entry.customerEmail,
-          confirmLabel: 'Invalidate Only',
-          successMessage: 'Guest sessions invalidated.'
+          confirmLabel: 'Reset Only',
+          successMessage: 'Customer access reset.'
+        }, trigger);
+      }));
+      actionGroup.append(menuButton('Resend Access Link', (trigger) => {
+        openGuestDialog({
+          payload: { action: 'resend-access', grantId: entry.id },
+          title: 'Resend Access Link?',
+          message: 'Send a one-use access link without changing the permission or existing sessions.',
+          customerEmail: entry.customerEmail,
+          confirmLabel: 'Send Access Link',
+          successMessage: 'Access link sent.'
         }, trigger);
       }));
     }
@@ -214,7 +225,7 @@ const renderGuestEntries = () => {
       }));
     }
     if (entry.canViewResetHistory || Object.hasOwn(entry, 'resetHistory')) {
-      actionGroup.append(menuButton('View Reset History', trigger => openResetHistory(entry, trigger)));
+      actionGroup.append(menuButton('Reset History', trigger => openResetHistory(entry, trigger)));
     }
     if (actionGroup.children.length) {
       menu.append(summary, actionGroup);
@@ -365,6 +376,7 @@ const openGuestDialog = (action, trigger) => {
   sendRecoveryAfterReset.hidden = action.payload.action !== 'reset-devices';
   extendAccessOptions.hidden = action.payload.action !== 'extend';
   extendAccessDuration.value = '7-days';
+  extendNotifyCustomer.checked = true;
   extendAccessDate.value = '';
   extendAccessDate.hidden = true;
   extendAccessDateLabel.hidden = true;
@@ -388,6 +400,7 @@ const confirmGuestAction = async (sendLink = false) => {
   if (action.payload.action === 'reset-devices') action.payload.sendLink = sendLink;
   if (action.payload.action === 'extend') {
     action.payload.duration = extendAccessDuration.value;
+    action.payload.notifyCustomer = extendNotifyCustomer.checked;
     if (action.payload.duration === 'custom') {
       if (!extendAccessDate.value) {
         guestActionProgress.textContent = 'Enter an expiration date.';
@@ -406,6 +419,7 @@ const confirmGuestAction = async (sendLink = false) => {
   guestActionProgress.textContent = 'Processing...';
   deleteGuestDialog.setAttribute('aria-busy', 'true');
   deleteGuestDialog.focus();
+  let responseReceived = false;
   try {
     const response = await fetch('/api/admin/catalog-guests', {
       method: 'POST',
@@ -414,6 +428,7 @@ const confirmGuestAction = async (sendLink = false) => {
       body: JSON.stringify(action.payload)
     });
     const result = await response.json();
+    responseReceived = true;
     if (!response.ok || (isDeletion && !Number.isInteger(result.deleted))) {
       const count = Number.isInteger(result.deleted) ? `${result.deleted} record(s) deleted. ` : '';
       throw new Error(`${count}${result.error || (isDeletion ? 'Records could not be deleted.' : 'Catalog access could not be updated.')}`);
@@ -424,24 +439,47 @@ const confirmGuestAction = async (sendLink = false) => {
     let emailError = false;
     if (action.payload.action === 'reset-devices') {
       if (result.devicesReset !== true) throw new Error('Reset status could not be confirmed. Refresh the history before retrying.');
-      if (result.emailStatus === 'accepted') message = 'Guest sessions invalidated. Access email accepted by Resend; delivery is not confirmed.';
+      if (result.emailStatus === 'accepted') message = 'Customer access reset. Access email accepted by Resend; delivery is not confirmed.';
       else if (result.emailStatus === 'failed') {
-        message = 'Guest sessions invalidated, but the access email was not sent.';
+        message = 'Customer access reset, but the access email was not sent.';
         emailError = true;
       } else if (result.emailStatus !== 'not_requested') {
-        message = 'Guest sessions invalidated. Email acceptance is pending or unknown; check the reset history before retrying.';
+        message = 'Customer access reset. Email acceptance is pending or unknown; check the reset history before retrying.';
         emailError = true;
       }
     }
-    guestPage = 1;
-    await loadGuestEntries(message, true);
-    if (emailError) setGuestAccessStatus(message, true);
+    if (action.payload.action === 'extend' || action.payload.action === 'resend-access') {
+      const extended = action.payload.action === 'extend';
+      if (extended && result.extended !== true) throw new Error('Extension status could not be confirmed. Refresh before retrying.');
+      if (!extended || action.payload.notifyCustomer) {
+        const prefix = extended ? 'Catalog access extended.' : 'Access link request completed.';
+        if (result.emailStatus === 'accepted') {
+          message = `${prefix} Customer email accepted by Resend; delivery is not confirmed.`;
+        } else {
+          message = `${prefix} Customer email ${result.emailStatus === 'failed' ? 'was not sent' : 'status is unknown'}.`;
+          emailError = true;
+        }
+        if (result.copyStatus !== 'accepted') {
+          message += ` ${result.copyStatus === 'failed' ? 'One or more administrative copies could not be sent' : 'Administrative copy status is unknown'}.`;
+          emailError = true;
+        }
+      }
+    }
+    if (action.payload.action === 'resend-access') {
+      setGuestAccessStatus(message, emailError);
+    } else {
+      guestPage = 1;
+      await loadGuestEntries(message, true);
+      if (emailError) setGuestAccessStatus(message, true);
+    }
   } catch (error) {
     deleteGuestDialog.close();
     pendingAction = null;
     if (isDeletion) await loadGuestEntries('', true);
     if (action.payload.action === 'reset-devices') {
-      setGuestAccessStatus(`Session invalidation outcome could not be confirmed. Refresh the history before retrying.${error.message ? ` ${error.message}` : ''}`, true);
+      setGuestAccessStatus(`Reset outcome could not be confirmed. Refresh the history before retrying.${error.message ? ` ${error.message}` : ''}`, true);
+    } else if (action.payload.action === 'extend' && !responseReceived) {
+      setGuestAccessStatus('Extension outcome could not be confirmed. Refresh before retrying.', true);
     } else {
       setGuestAccessStatus(error.message || (isDeletion ? 'Records could not be deleted.' : 'Catalog access could not be updated.'), true);
     }

@@ -112,6 +112,7 @@ test('Manage Access opens extension controls and sends the selected custom date'
   assert.equal(menu.children[0].textContent, 'Manage Access');
   menuActions(element('#guestAccessList').children[0])[0].listeners.click();
   assert.equal(element('#extendAccessOptions').hidden, false);
+  assert.equal(element('#extendNotifyCustomer').checked, true);
   element('#extendAccessDuration').value = 'custom';
   element('#extendAccessDuration').listeners.change();
   assert.equal(element('#extendAccessDate').hidden, false);
@@ -121,7 +122,54 @@ test('Manage Access opens extension controls and sends the selected custom date'
   element('#extendAccessDate').value = '2027-01-31';
   await element('#confirmDeleteGuests').listeners.click();
   assert.equal(requests.length, 1);
-  assert.deepEqual(requests[0], { action: 'extend', grantId: 'grant', duration: 'custom', date: '2027-01-31' });
+  assert.deepEqual(requests[0], { action: 'extend', grantId: 'grant', duration: 'custom', date: '2027-01-31', notifyCustomer: true });
+});
+
+test('extension and resend report notification failures without misreporting access changes', async () => {
+  const elements = new Map();
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, createElement());
+    return elements.get(selector);
+  };
+  const requests = [];
+  let connectionLost = false;
+  const entry = { id: 'grant', customerEmail: 'buyer@example.com', recordType: 'grant', status: 'active', canExtend: true, canReset: true };
+  const script = readFileSync(new URL('../../assets/js/catalog-guest-admin.js', import.meta.url), 'utf8')
+    .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
+  const context = {
+    document: { querySelector: element, querySelectorAll: () => [], createElement },
+    fetch: async (_url, options) => {
+      if (options.method === 'GET') return { ok: true, json: async () => ({ entries: [entry] }) };
+      const request = JSON.parse(options.body);
+      requests.push(request);
+      if (connectionLost) throw new Error('Connection lost.');
+      return { ok: true, json: async () => request.action === 'extend'
+        ? { extended: true, emailStatus: request.notifyCustomer ? 'failed' : 'not_requested', copyStatus: 'accepted' }
+        : { emailStatus: 'accepted', copyStatus: 'failed' } };
+    }
+  };
+  runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
+  await context.initialize();
+  const action = label => menuActions(element('#guestAccessList').children[0]).find(button => button.textContent === label);
+  action('Extend Access').listeners.click();
+  element('#extendNotifyCustomer').checked = false;
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.equal(requests[0].notifyCustomer, false);
+  assert.equal(element('#guestAccessStatus').textContent, 'Catalog access extended.');
+  action('Extend Access').listeners.click();
+  assert.equal(element('#extendNotifyCustomer').checked, true);
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.equal(requests[1].notifyCustomer, true);
+  assert.match(element('#guestAccessStatus').textContent, /access extended.*customer email was not sent/i);
+  assert.equal(element('#guestAccessStatus').classList.contains('is-error'), true);
+  action('Resend Access Link').listeners.click();
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.equal(requests[2].action, 'resend-access');
+  assert.match(element('#guestAccessStatus').textContent, /accepted by Resend.*administrative copies could not be sent/i);
+  connectionLost = true;
+  action('Extend Access').listeners.click();
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.match(element('#guestAccessStatus').textContent, /outcome could not be confirmed.*refresh before retrying/i);
 });
 
 test('reset history is fetched only when requested', async () => {
@@ -149,7 +197,7 @@ test('reset history is fetched only when requested', async () => {
   await context.initialize();
   assert.equal(requests.length, 1);
   await menuActions(element('#guestAccessList').children[0])
-    .find(button => button.textContent === 'View Reset History').listeners.click();
+    .find(button => button.textContent === 'Reset History').listeners.click();
   assert.equal(requests.length, 2);
   assert.match(requests[1], /history=grant-1/);
   assert.match(element('#resetHistoryList').children[0].children[1].textContent, /admin@primelinedist\.com/);
@@ -216,7 +264,7 @@ test('delete confirmation shows the unfiltered eligible count and prevents doubl
 
 test('all guest actions use accessible confirmations, preserve payloads and prevent duplicate submissions', async () => {
   const cases = [
-    { label: 'Reset Guest Sessions', title: 'Invalidate Guest Sessions?', confirm: 'Invalidate Only', action: 'reset-devices', destructive: false },
+    { label: 'Reset Customer Access', title: 'Reset Customer Access?', confirm: 'Reset Only', action: 'reset-devices', destructive: false },
     { label: 'Revoke access', title: 'Revoke Access?', confirm: 'Confirm Revoke', action: 'revoke', destructive: true },
     { label: 'Reissue invitation', title: 'Reissue Invitation?', confirm: 'Confirm Reissue', action: 'reissue', destructive: false },
     { label: 'Delete Record', title: 'Delete Invitation?', confirm: 'Confirm Delete', action: 'delete', destructive: true }
@@ -358,13 +406,13 @@ test('reset history is sortable and shows recorded statuses without inventing le
   await sort.listeners.click();
   const rows = () => element('#guestAccessList').children;
   assert.deepEqual(rows().map(row => row.children[0].textContent), ['one@example.com', 'two@example.com', 'legacy@example.com']);
-  menuActions(rows()[1]).find(button => button.textContent === 'View Reset History').listeners.click();
+  menuActions(rows()[1]).find(button => button.textContent === 'Reset History').listeners.click();
   assert.equal(element('#resetHistoryDialog').open, true);
   const history = element('#resetHistoryList').children;
   assert.match(history[0].children[1].textContent, /Previous devices: Not recorded.*Accepted by Resend \(delivery not confirmed\)/);
   assert.match(history[1].children[1].textContent, /Previous devices: 1.*Email Not Requested/);
   element('#closeResetHistory').listeners.click();
-  menuActions(rows()[2]).find(button => button.textContent === 'View Reset History').listeners.click();
+  menuActions(rows()[2]).find(button => button.textContent === 'Reset History').listeners.click();
   assert.equal(element('#resetHistoryList').children[0].textContent, 'No history available.');
   element('#resetHistoryDialog').listeners.keydown({ key: 'Escape', preventDefault() {} });
   assert.equal(element('#resetHistoryDialog').open, false);
@@ -373,8 +421,8 @@ test('reset history is sortable and shows recorded statuses without inventing le
 test('reset and send reports provider outcomes without claiming delivery', async () => {
   for (const [status, message] of [
     ['accepted', /accepted by Resend; delivery is not confirmed/i],
-    ['failed', /sessions invalidated, but the access email was not sent/i],
-    ['unknown', /sessions invalidated.*pending or unknown/i]
+    ['failed', /access reset, but the access email was not sent/i],
+    ['unknown', /access reset.*pending or unknown/i]
   ]) {
     const elements = new Map();
     const element = selector => {
@@ -396,7 +444,7 @@ test('reset and send reports provider outcomes without claiming delivery', async
     };
     runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
     await context.initialize();
-    menuActions(element('#guestAccessList').children[0]).find(button => button.textContent === 'Reset Guest Sessions').listeners.click();
+    menuActions(element('#guestAccessList').children[0]).find(button => button.textContent === 'Reset Customer Access').listeners.click();
     assert.equal(element('#sendRecoveryAfterReset').hidden, false);
     await element('#sendRecoveryAfterReset').listeners.click();
     assert.equal(requests.length, 1);

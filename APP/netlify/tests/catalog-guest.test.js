@@ -194,6 +194,194 @@ test('super admin extends an existing grant without changing its link, session o
   assert.equal((await createCatalogGuestPdfHandler(state.dependencies)(makeEvent('GET', undefined, cookies))).statusCode, 200);
 });
 
+test('notified extension preserves access and sends a 72-hour single-use link with private-free copies', async () => {
+  const state = fixture();
+  const originalToken = await inviteCustomer(state);
+  const redeem = createCatalogGuestRedeemHandler(state.dependencies);
+  const initial = await redeem(makeEvent('POST', { purpose: 'invite', token: originalToken }));
+  const cookies = initial.multiValueHeaders['Set-Cookie'].map(value => value.split(';')[0]).join('; ');
+  const pointer = await state.stores.invitations.get(`token:${hashToken(originalToken)}`, { type: 'json' });
+  const invitation = await state.stores.invitations.get(`invitation:${pointer.invitationId}`, { type: 'json' });
+  const before = await state.stores.grants.get(`grant:${invitation.grantId}`, { type: 'json' });
+  const messages = [];
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies,
+    authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } }),
+    sendAdminAccessEmail: async message => { messages.push(message); return { status: 'accepted' }; }
+  });
+  const result = responseBody(await admin(makeEvent('POST', {
+    action: 'extend', grantId: before.id, duration: '7-days', notifyCustomer: true
+  })));
+  assert.equal(result.extended, true);
+  assert.equal(result.emailStatus, 'accepted');
+  assert.equal(result.copyStatus, 'accepted');
+  assert.deepEqual(messages.map(message => message.to).sort(),
+    [before.email, before.sharedBy, ADMIN_EMAIL].sort());
+  const customer = messages.find(message => message.to === before.email);
+  assert.match(customer.subject, /extended/);
+  const token = emailToken(customer, 'verify');
+  assert.match(customer.text, /expires/i);
+  for (const copy of messages.filter(message => message.to !== before.email)) {
+    assert.doesNotMatch(copy.text + copy.html, /#verify=/);
+  }
+  const verification = await state.stores.verifications.get(`verification:${before.id}:${hashToken(token)}`, { type: 'json' });
+  assert.equal(verification.expiresAt, state.now + 72 * 60 * 60 * 1000);
+  const after = await state.stores.grants.get(`grant:${before.id}`, { type: 'json' });
+  assert.equal(after.sharedBy, before.sharedBy);
+  assert.equal(after.invitationId, before.invitationId);
+  assert.equal(after.deviceVersion, before.deviceVersion);
+  assert.equal((await createCatalogGuestPdfHandler(state.dependencies)(makeEvent('GET', undefined, cookies))).statusCode, 200);
+  state.setNow(state.now + 48 * 60 * 60 * 1000);
+  assert.equal((await redeem(makeEvent('POST', { purpose: 'verify', token }))).statusCode, 200);
+  assert.equal((await redeem(makeEvent('POST', { purpose: 'verify', token }))).statusCode, 409);
+  assert.equal((await redeem(makeEvent('POST', { purpose: 'invite', token: originalToken }))).statusCode, 200);
+  assert.equal((await state.stores.grants.list({ prefix: 'grant:' })).blobs.length, 1);
+  assert.equal((await state.stores.invitations.list({ prefix: 'invitation:' })).blobs.length, 1);
+});
+
+test('reactivation can be silent or send a permanent-access notice and reports email failures separately', async () => {
+  for (const notifyCustomer of [false, true]) {
+    const state = fixture();
+    const id = randomUUID();
+    await state.stores.grants.setJSON(`grant:${id}`, {
+      id, invitationId: randomUUID(), email: 'buyer@example.com', sharedBy: 'sales@primelinedist.com',
+      status: 'active', duration: '7-days', expiresAt: state.now - 1
+    });
+    const messages = [];
+    const admin = createCatalogGuestAdminHandler({
+      ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } }),
+      sendAdminAccessEmail: async message => {
+        messages.push(message);
+        return { status: message.to === 'buyer@example.com' ? 'failed' : 'accepted' };
+      }
+    });
+    const response = await admin(makeEvent('POST', { action: 'extend', grantId: id, duration: 'permanent', notifyCustomer }));
+    const result = responseBody(response);
+    assert.equal(response.statusCode, 200);
+    assert.equal(result.extended, true);
+    assert.equal(result.expiresAt, null);
+    assert.equal(result.emailStatus, notifyCustomer ? 'failed' : 'not_requested');
+    assert.equal(messages.length, notifyCustomer ? 3 : 0);
+    if (notifyCustomer) {
+      assert.match(messages[0].subject, /reactivated/);
+      assert.match(messages[0].text, /Permanent access/);
+      assert.equal((await state.stores.verifications.list({ prefix: 'verification:' })).blobs.length, 0);
+    }
+    assert.equal((await state.stores.grants.get(`grant:${id}`, { type: 'json' })).expiresAt, null);
+  }
+});
+
+test('resend preserves grant and sessions, caps link validity, and rejects inactive access', async () => {
+  const state = fixture();
+  const originalToken = await inviteCustomer(state);
+  const redeem = createCatalogGuestRedeemHandler(state.dependencies);
+  const initial = await redeem(makeEvent('POST', { purpose: 'invite', token: originalToken }));
+  const cookies = initial.multiValueHeaders['Set-Cookie'].map(value => value.split(';')[0]).join('; ');
+  const pointer = await state.stores.invitations.get(`token:${hashToken(originalToken)}`, { type: 'json' });
+  const invitation = await state.stores.invitations.get(`invitation:${pointer.invitationId}`, { type: 'json' });
+  const before = await state.stores.grants.get(`grant:${invitation.grantId}`, { type: 'json' });
+  before.expiresAt = state.now + 60 * 60 * 1000;
+  await state.stores.grants.setJSON(`grant:${before.id}`, before);
+  const messages = [];
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } }),
+    sendAdminAccessEmail: async message => {
+      messages.push(message);
+      return { status: message.to === before.sharedBy ? 'failed' : 'accepted' };
+    }
+  });
+  const event = makeEvent('POST', { action: 'resend-access', grantId: before.id });
+  const response = responseBody(await admin(event));
+  assert.equal(response.emailStatus, 'accepted');
+  assert.equal(response.copyStatus, 'failed');
+  const token = emailToken(messages.find(message => message.to === before.email), 'verify');
+  const record = await state.stores.verifications.get(`verification:${before.id}:${hashToken(token)}`, { type: 'json' });
+  assert.equal(record.expiresAt, before.expiresAt);
+  assert.deepEqual(await state.stores.grants.get(`grant:${before.id}`, { type: 'json' }), before);
+  assert.equal((await createCatalogGuestPdfHandler(state.dependencies)(makeEvent('GET', undefined, cookies))).statusCode, 200);
+  assert.equal((await state.stores.invitations.list({ prefix: 'invitation:' })).blobs.length, 1);
+  assert.equal((await state.stores.grants.list({ prefix: 'grant:' })).blobs.length, 1);
+  state.setNow(before.expiresAt);
+  assert.equal((await redeem(makeEvent('POST', { purpose: 'verify', token }))).statusCode, 401);
+  assert.equal((await admin(event)).statusCode, 409);
+  const other = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: 'other@primelinedist.com' } })
+  });
+  assert.equal((await other(event)).statusCode, 403);
+});
+
+test('resent links expire after 72 hours and ambiguous delivery does not invalidate the link', async () => {
+  const state = fixture();
+  const id = randomUUID();
+  await state.stores.grants.setJSON(`grant:${id}`, {
+    id, invitationId: randomUUID(), email: 'buyer@example.com', sharedBy: 'sales@primelinedist.com',
+    status: 'active', duration: 'permanent', expiresAt: null
+  });
+  const messages = [];
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } }),
+    sendAdminAccessEmail: async message => {
+      messages.push(message);
+      return { status: message.to === 'buyer@example.com' ? 'unknown' : 'accepted' };
+    }
+  });
+  const result = responseBody(await admin(makeEvent('POST', { action: 'resend-access', grantId: id })));
+  assert.equal(result.emailStatus, 'unknown');
+  assert.equal(result.copyStatus, 'accepted');
+  const token = emailToken(messages[0], 'verify');
+  assert.ok(await state.stores.verifications.get(`token:${hashToken(token)}`, { type: 'json' }));
+  state.setNow(state.now + 72 * 60 * 60 * 1000);
+  assert.equal((await createCatalogGuestRedeemHandler(state.dependencies)(
+    makeEvent('POST', { purpose: 'verify', token })
+  )).statusCode, 401);
+});
+
+test('resend reports a missing salesperson copy without suppressing the customer email', async () => {
+  const state = fixture();
+  const id = randomUUID();
+  await state.stores.grants.setJSON(`grant:${id}`, {
+    id, invitationId: randomUUID(), email: 'buyer@example.com',
+    status: 'active', duration: 'permanent', expiresAt: null
+  });
+  const messages = [];
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } }),
+    sendAdminAccessEmail: async message => { messages.push(message); return { status: 'accepted' }; }
+  });
+  const result = responseBody(await admin(makeEvent('POST', { action: 'resend-access', grantId: id })));
+  assert.equal(result.emailStatus, 'accepted');
+  assert.equal(result.copyStatus, 'failed');
+  assert.deepEqual(messages.map(message => message.to).sort(), ['buyer@example.com', ADMIN_EMAIL].sort());
+});
+
+test('resend does not send a customer link if access is revoked during link preparation', async () => {
+  const state = fixture();
+  const id = randomUUID();
+  const grant = {
+    id, invitationId: randomUUID(), email: 'buyer@example.com', sharedBy: 'sales@primelinedist.com',
+    status: 'active', duration: 'permanent', expiresAt: null
+  };
+  await state.stores.grants.setJSON(`grant:${id}`, grant);
+  const originalGet = state.stores.grants.get.bind(state.stores.grants);
+  let reads = 0;
+  state.stores.grants.get = async (key, options) => {
+    if (key === `grant:${id}` && ++reads === 3) {
+      await state.stores.grants.setJSON(key, { ...grant, revokedAt: state.now });
+    }
+    return originalGet(key, options);
+  };
+  const messages = [];
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } }),
+    sendAdminAccessEmail: async message => { messages.push(message); return { status: 'accepted' }; }
+  });
+  const result = responseBody(await admin(makeEvent('POST', { action: 'resend-access', grantId: id })));
+  assert.equal(result.emailStatus, 'failed');
+  assert.equal(messages.some(message => message.to === grant.email), false);
+  assert.equal((await state.stores.verifications.list({ prefix: 'verification:' })).blobs.length, 0);
+  assert.equal((await state.stores.verifications.list({ prefix: 'token:' })).blobs.length, 0);
+});
+
 test('extension reactivates expired grants from now and never shortens or restores revoked access', async () => {
   const state = fixture();
   const grantId = randomUUID();

@@ -8,12 +8,14 @@ import {
   GUEST_DURATIONS,
   createId,
   createGuestInvitationRecord,
+  escapeHtml,
   getEmployeeProfile,
   getEmployeeProfileStore,
   getGrantStore,
   getGrantExpiresAt,
   getInvitationStore,
   getActiveGrant,
+  getPublicBaseUrl,
   isGuestDuration,
   jsonResponse,
   listStoreRecords,
@@ -25,6 +27,83 @@ import {
 } from '../shared/catalog-guest-access.js';
 import { createGuestVerification, removeGuestVerification, sendVerificationEmail } from '../shared/catalog-guest-verification.js';
 import { getGuestAdminIndexStore, invalidateGuestAdminIndex, loadGuestAdminIndex, tryInvalidateGuestAdminIndex } from '../shared/catalog-guest-admin-index.js';
+
+const sendAdminAccessEmails = async (selected, kind, grantStore, dependencies, now) => {
+  const operationId = createId();
+  const send = dependencies.sendAdminAccessEmail || sendGuestEmailWithResult;
+  const sameGrant = grant => getActiveGrant(grant, now()) && grant.id === selected.id &&
+    grant.email === selected.email && grant.invitationId === selected.invitationId &&
+    grant.sharedBy === selected.sharedBy && grant.expiresAt === selected.expiresAt;
+  let emailStatus = 'failed';
+  let link;
+  try {
+    if (!normalizeEmail(selected.email) || !sameGrant(await grantStore.get(`grant:${selected.id}`, { type: 'json' }))) {
+      throw new Error('The selected catalog access is no longer available.');
+    }
+    link = await createGuestVerification(selected, { ...dependencies, now, lifetimeMs: 72 * 60 * 60 * 1000 });
+    if (!sameGrant(await grantStore.get(`grant:${selected.id}`, { type: 'json' }))) {
+      await removeGuestVerification(link, dependencies);
+      link = null;
+      throw new Error('The selected catalog access changed before email sending.');
+    }
+    const url = `${(dependencies.getPublicBaseUrl || getPublicBaseUrl)()}/catalog-pdf/guest/#verify=${encodeURIComponent(link.token)}`;
+    const expiration = selected.expiresAt === null ? 'Permanent access (no expiration)' :
+      `Access expires ${new Date(selected.expiresAt).toUTCString()}`;
+    const heading = kind === 'reactivated' ? 'Your catalog access has been reactivated' :
+      kind === 'extended' ? 'Your catalog access has been extended' : 'Your catalog access link';
+    const linkExpiration = new Date(link.expiresAt).toUTCString();
+    const message = {
+      to: selected.email,
+      subject: `Prime Line | ${heading}`,
+      text: `${heading}.\n\n${expiration}.\n\nOpen your catalog: ${url}\n\nThis link can be used once and expires ${linkExpiration}.`,
+      html: `<div style="background:#f7f6f2;padding:32px 18px;font-family:Arial,Helvetica,sans-serif;color:#17284d;"><div style="max-width:520px;margin:auto;background:#fff;padding:32px;text-align:center;"><div style="color:#c4933b;font-size:11px;letter-spacing:3px;">PRIME LINE CATALOG</div><h2 style="font-family:Georgia,serif;">${escapeHtml(heading)}</h2><p>${escapeHtml(expiration)}.</p><p><a href="${url}" style="display:inline-block;padding:14px 22px;background:#17284d;color:#fff;text-decoration:none;">Open your catalog</a></p><p style="color:#737984;font-size:13px;">This link can be used once and expires ${escapeHtml(linkExpiration)}.</p></div></div>`
+    };
+    emailStatus = 'unknown';
+    const delivery = await send(message, `catalog-access/${operationId}/customer`);
+    if (!['accepted', 'failed', 'unknown'].includes(delivery?.status)) throw new Error('Email status is unavailable.');
+    emailStatus = delivery.status;
+    if (emailStatus === 'failed') {
+      await removeGuestVerification(link, dependencies);
+      link = null;
+    }
+  } catch (error) {
+    console.error('Catalog access email could not be completed.', error);
+    if (link && emailStatus === 'failed') {
+      try {
+        await removeGuestVerification(link, dependencies);
+      } catch (cleanupError) {
+        console.error('Catalog access verification could not be removed.', cleanupError);
+      }
+    }
+  }
+
+  const salesperson = normalizeEmail(selected.sharedBy);
+  const recipients = [...new Set([ADMIN_EMAIL, salesperson].filter(Boolean))]
+    .filter(recipient => recipient !== normalizeEmail(selected.email));
+  const outcome = emailStatus === 'accepted' ? 'accepted by Resend; delivery is not confirmed' :
+    emailStatus === 'failed' ? 'not sent' : 'unknown';
+  const description = kind === 'reactivated' ? 'reactivated' : kind === 'extended' ? 'extended' : 'link requested';
+  const copyText = `Catalog access ${description} for ${selected.email}.\nCustomer email status: ${outcome}.\nExpiration: ${selected.expiresAt === null ? 'Permanent' : new Date(selected.expiresAt).toUTCString()}.\nThe private access link is not included in this copy.`;
+  const results = await Promise.all(recipients.map(async (recipient, index) => {
+    try {
+      const delivery = await send({
+        to: recipient,
+        subject: `Prime Line | Catalog access ${description} for ${selected.email}`,
+        text: copyText,
+        html: `<div style="font-family:Arial,Helvetica,sans-serif;color:#17284d;"><p>${escapeHtml(copyText).replaceAll('\n', '<br>')}</p></div>`
+      }, `catalog-access/${operationId}/copy-${index}`);
+      if (['accepted', 'failed', 'unknown'].includes(delivery?.status)) return delivery.status;
+      console.error('Catalog access copy email status is unavailable.');
+      return 'unknown';
+    } catch (error) {
+      console.error('Catalog access copy email could not be completed.', error);
+      return 'unknown';
+    }
+  }));
+  const copyStatus = !salesperson || results.includes('failed') ? 'failed' :
+    results.includes('unknown') ? 'unknown' : 'accepted';
+  return { emailStatus, copyStatus };
+};
 
 const resetHistory = (grant) => {
   if (!Array.isArray(grant.deviceResetAudit)) return null;
@@ -421,8 +500,21 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
 
     if (!isSameOrigin(event)) return jsonResponse({ error: 'Request could not be completed.' }, 403);
     const payload = (dependencies.parseBody || parseBody)(event, 5 * 1024 * 1024);
-    if (!payload || !['revoke', 'reissue', 'reset-devices', 'extend', 'delete', 'delete-expired'].includes(payload.action)) {
+    if (!payload || !['revoke', 'reissue', 'reset-devices', 'extend', 'resend-access', 'delete', 'delete-expired'].includes(payload.action)) {
       return jsonResponse({ error: 'Invalid request.' }, 400);
+    }
+
+    if (payload.action === 'resend-access') {
+      if (authorization.session?.email !== ADMIN_EMAIL) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
+      if (typeof payload.grantId !== 'string' || !/^[0-9a-f-]{36}$/i.test(payload.grantId)) {
+        return jsonResponse({ error: 'Invalid grant.' }, 400);
+      }
+      const grantStore = await getGrants();
+      const grant = await grantStore.get(`grant:${payload.grantId}`, { type: 'json' });
+      if (!grant || grant.id !== payload.grantId || !getActiveGrant(grant, now())) {
+        return jsonResponse({ error: 'Only active catalog access can be sent.' }, 409);
+      }
+      return jsonResponse(await sendAdminAccessEmails(grant, 'resent', grantStore, dependencies, now));
     }
 
     await invalidateGuestAdminIndex(dependencies);
@@ -432,7 +524,8 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           return jsonResponse({ error: 'Super Admin access is required.' }, 403);
         }
         if (typeof payload.grantId !== 'string' || !/^[0-9a-f-]{36}$/i.test(payload.grantId) ||
-            !['7-days', '1-month', '3-months', '6-months', 'custom', 'permanent'].includes(payload.duration)) {
+            !['7-days', '1-month', '3-months', '6-months', 'custom', 'permanent'].includes(payload.duration) ||
+            (payload.notifyCustomer !== undefined && typeof payload.notifyCustomer !== 'boolean')) {
           return jsonResponse({ error: 'Invalid access extension.' }, 400);
         }
         let customExpiration;
@@ -450,11 +543,12 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           if (grant.status === 'deleted' || grant.status === 'revoked' || grant.revokedAt) return { inactive: true };
           if (grant.expiresAt === null) return { permanent: true };
           if (!Number.isFinite(grant.expiresAt)) return { invalid: true };
-          const base = Math.max(grant.expiresAt, now());
+          const currentTime = now();
+          const base = Math.max(grant.expiresAt, currentTime);
           const expiresAt = payload.duration === 'custom' ? customExpiration : getGrantExpiresAt(payload.duration, base);
           if (expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= base ||
               !Number.isFinite(new Date(expiresAt).getTime()))) return { invalid: true };
-          return { grant: {
+          return { reactivated: grant.expiresAt <= currentTime, grant: {
             ...grant,
             expiresAt,
             lastExtendedAt: now(),
@@ -466,7 +560,16 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         if (result.inactive) return jsonResponse({ error: 'Revoked or deleted access cannot be extended.' }, 409);
         if (result.permanent) return jsonResponse({ error: 'This access is already permanent.' }, 409);
         if (result.invalid) return jsonResponse({ error: 'The expiration must be later than the current access.' }, 400);
-        return jsonResponse({ extended: true, expiresAt: result.grant.expiresAt });
+        let notification = { emailStatus: 'not_requested', copyStatus: 'not_requested' };
+        if (payload.notifyCustomer) {
+          try {
+            notification = await sendAdminAccessEmails(result.grant, result.reactivated ? 'reactivated' : 'extended', grantStore, dependencies, now);
+          } catch (error) {
+            console.error('Catalog access was extended, but its email outcome is unknown.', error);
+            notification = { emailStatus: 'unknown', copyStatus: 'unknown' };
+          }
+        }
+        return jsonResponse({ extended: true, expiresAt: result.grant.expiresAt, ...notification });
       }
 
       if (payload.action === 'delete' || payload.action === 'delete-expired') {
