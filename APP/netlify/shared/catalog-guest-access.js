@@ -19,6 +19,7 @@ export const GUEST_DURATIONS = Object.freeze({
   '7-days': '7 Days',
   '1-month': '1 Month',
   '3-months': '3 Months',
+  '6-months': '6 Months',
   permanent: 'Permanent'
 });
 

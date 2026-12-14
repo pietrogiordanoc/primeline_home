@@ -337,7 +337,7 @@ const indexRowsAt = (rows, now, isSuperAdmin) => rows.map((row) => {
 
 const queryAdminRows = (rows, query) => {
   const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
-  const order = new Map([['24 Hours', 1], ['7 Days', 2], ['1 Month', 3], ['3 Months', 4], ['Extended', 5], ['Permanent', 6]]);
+  const order = new Map([['24 Hours', 1], ['7 Days', 2], ['1 Month', 3], ['3 Months', 4], ['6 Months', 5], ['Extended', 6], ['Permanent', 7]]);
   const search = (query.search || '').trim().toLowerCase();
   const status = query.status || '';
   const sharedBy = (query.sharedBy || '').trim().toLowerCase();
@@ -427,11 +427,12 @@ const verifyConditionalWrites = async (store) => {
   }
 };
 
-const deleteIndividualInvitation = async (invitationStore, grantStore, grants, id, administrator, now) => {
+const deleteIndividualInvitation = async (invitationStore, grantStore, grants, id, administrator, now, expectedEtag) => {
   const key = `invitation:${id}`;
   const initial = await invitationStore.getWithMetadata(key, { type: 'json' });
   const invitation = initial?.data;
   if (!invitation || invitation.status === 'deleted') return false;
+  if (expectedEtag && initial.etag !== expectedEtag) return false;
   if (invitation.id !== id || typeof invitation.grantId !== 'string' ||
       !/^[0-9a-f-]{36}$/i.test(invitation.grantId)) {
     throw new Error('Guest invitation linkage is invalid.');
@@ -449,6 +450,7 @@ const deleteIndividualInvitation = async (invitationStore, grantStore, grants, i
       throw new Error('Guest grant linkage is invalid.');
     }
     if (current?.data.status === 'deleted') {
+      if (expectedEtag) return false;
       secured = true;
       break;
     }
@@ -466,6 +468,7 @@ const deleteIndividualInvitation = async (invitationStore, grantStore, grants, i
     for (let attempt = 0; attempt < 10; attempt++) {
       const current = await invitationStore.getWithMetadata(key, { type: 'json' });
       if (!current || current.data?.status === 'deleted') return false;
+      if (expectedEtag && current.etag !== expectedEtag) return false;
       if (!current.etag || current.data?.id !== id || current.data?.grantId !== invitation.grantId) {
         throw new Error('Guest invitation linkage changed during deletion.');
       }
@@ -478,9 +481,9 @@ const deleteIndividualInvitation = async (invitationStore, grantStore, grants, i
   }
 };
 
-const deleteGuestRecord = async (invitationStore, grantStore, grants, type, id, bulk, administrator, now, cutoff, avoidRevoked = false, markWatermark = true) => {
+const deleteGuestRecord = async (invitationStore, grantStore, grants, type, id, bulk, administrator, now, cutoff, avoidRevoked = false, markWatermark = true, expectedEtag) => {
   if (!bulk && type === 'invitation') {
-    return deleteIndividualInvitation(invitationStore, grantStore, grants, id, administrator, now);
+    return deleteIndividualInvitation(invitationStore, grantStore, grants, id, administrator, now, expectedEtag);
   }
   const store = type === 'grant' ? grantStore : invitationStore;
   const key = `${type}:${id}`;
@@ -955,62 +958,111 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
 
       const invitationStore = await getInvitations();
       if (payload.action === 'reissue') {
+        if (payload.duration !== undefined && authorization.session?.email !== ADMIN_EMAIL) {
+          return jsonResponse({ error: 'Super Admin access is required to change the duration.' }, 403);
+        }
         if (typeof payload.invitationId !== 'string' || !/^[0-9a-f-]{36}$/i.test(payload.invitationId)) {
           return jsonResponse({ error: 'Invalid invitation.' }, 400);
         }
         const key = `invitation:${payload.invitationId}`;
         const previousRecord = await invitationStore.getWithMetadata(key, { type: 'json' });
         const previous = previousRecord?.data;
-        if (!previous || ['reissued', 'deleted'].includes(previous.status) || previous.usedAt) {
+        if (!previous || previous.status !== 'pending' || previous.usedAt) {
           return jsonResponse({ error: 'This invitation cannot be reissued.' }, 409);
         }
+        if (previous.id !== payload.invitationId || typeof previous.grantId !== 'string' ||
+            !/^[0-9a-f-]{36}$/i.test(previous.grantId) || !normalizeEmail(previous.customerEmail)) {
+          return jsonResponse({ error: 'This invitation has invalid access details. Contact support.' }, 409);
+        }
         if (!previousRecord.etag) throw new Error('Guest invitation metadata is unavailable.');
+        const duration = payload.duration === undefined ? previous.duration : payload.duration;
+        if (!isGuestDuration(duration) || (duration === '24-hours' && previous.duration !== '24-hours')) {
+          return jsonResponse({ error: 'Select a valid access duration.' }, 400);
+        }
         const owner = normalizeEmail(previous.sharedBy);
         if (!owner) return jsonResponse({ error: 'The original salesperson is unavailable. Contact support.' }, 409);
         const customerEmail = normalizeEmail(previous.customerEmail);
+        const grantStore = await getGrants();
         const [otherInvitations, grants] = await Promise.all([
           listStoreRecords(invitationStore, 'invitation:'),
-          listStoreRecords(await getGrants(), 'grant:')
+          listStoreRecords(grantStore, 'grant:')
         ]);
         if (grants.some(grant => normalizeEmail(grant.email) === customerEmail && getActiveGrant(grant, now())) ||
+            grants.some(grant => grant.id === previous.grantId) ||
+            grants.some(grant => grant.status !== 'deleted' && grant.invitationId === previous.id) ||
             otherInvitations.some(invitation => invitation.id !== previous.id &&
               normalizeEmail(invitation.customerEmail) === customerEmail &&
               ['pending', 'activating'].includes(invitation.status) && invitation.expiresAt > now())) {
           return jsonResponse({ error: 'Another valid catalog invitation or permission already exists.' }, 409);
         }
-        previous.status = 'reissued';
-        previous.reissuedAt = now();
-        const changed = await invitationStore.setJSON(key, previous, { onlyIfMatch: previousRecord.etag });
-        if (!changed.modified) return jsonResponse({ error: 'This invitation was changed. Please refresh and try again.' }, 409);
-        if (previous.tokenHash) await invitationStore.delete(`token:${previous.tokenHash}`);
-
         const created = createGuestInvitationRecord({
           customerEmail: previous.customerEmail,
-          duration: previous.duration,
+          duration,
           sharedBy: owner,
           sharedByName: previous.sharedByName,
           now: now()
         });
-        created.invitation.tokenHash = created.tokenHash;
-        await invitationStore.setJSON(`invitation:${created.invitation.id}`, created.invitation);
-        await invitationStore.setJSON(`token:${created.tokenHash}`, { invitationId: created.invitation.id });
-        if (!(await (dependencies.sendInvitation || sendCatalogInvitationEmail)(
-          created.invitation,
-          created.token,
-          dependencies
-        ))) {
-          await invitationStore.delete(`token:${created.tokenHash}`);
-          await invitationStore.delete(`invitation:${created.invitation.id}`);
-          previous.status = 'pending';
-          previous.tokenHash = null;
-          previous.expiresAt = now();
-          if (!changed.etag) {
-            console.error('Catalog invitation metadata was unavailable after failed reissue.');
-          } else {
-            const restored = await invitationStore.setJSON(key, previous, { onlyIfMatch: changed.etag });
-            if (!restored.modified) console.error('Catalog invitation changed before failed reissue could be restored.');
+        const discardReplacement = async () => {
+          const replacement = await invitationStore.get(`invitation:${created.invitation.id}`, { type: 'json' });
+          if (!replacement) return;
+          if (replacement.grantId !== created.invitation.grantId ||
+              (replacement.status !== 'deleted' && replacement.tokenHash !== created.tokenHash)) {
+            throw new Error('Replacement invitation linkage changed; manual review is required.');
           }
-          return jsonResponse({ error: 'The invitation email could not be sent.' }, 502);
+          if (replacement.status !== 'deleted') {
+            const removed = await deleteGuestRecord(invitationStore, grantStore, grants, 'invitation',
+              replacement.id, false, authorization.session.email, now, now());
+            if (!removed) throw new Error('Replacement invitation could not be invalidated.');
+          }
+          await retryGuestArtifactCleanup(invitationStore, grantStore, 'invitation', created.invitation.id,
+            authorization.session.email, now, dependencies);
+        };
+        try {
+          const saved = await invitationStore.setJSON(`invitation:${created.invitation.id}`, created.invitation, { onlyIfNew: true });
+          if (!saved?.modified) throw new Error('Replacement invitation already exists.');
+          const tokenSaved = await invitationStore.setJSON(`token:${created.tokenHash}`,
+            { invitationId: created.invitation.id }, { onlyIfNew: true });
+          if (!tokenSaved?.modified) throw new Error('Replacement invitation token already exists.');
+        } catch (error) {
+          await discardReplacement();
+          throw error;
+        }
+        let sent;
+        try {
+          sent = await (dependencies.sendInvitation || sendCatalogInvitationEmail)(
+            created.invitation, created.token, dependencies
+          );
+        } catch (error) {
+          console.error('Replacement invitation email outcome is unknown.', error);
+          await discardReplacement();
+          return jsonResponse({ error: 'The invitation email could not be confirmed. The previous invitation was not changed.' }, 502);
+        }
+        if (!sent) {
+          await discardReplacement();
+          return jsonResponse({ error: 'The invitation email could not be confirmed. The previous invitation was not changed by reissue.' }, 502);
+        }
+        const replacement = await invitationStore.get(`invitation:${created.invitation.id}`, { type: 'json' });
+        if (!replacement || replacement.status !== 'pending' || replacement.usedAt) {
+          return jsonResponse({ error: 'The invitation was sent, but its access was changed. Refresh before retrying.' }, 409);
+        }
+        let removed;
+        try {
+          removed = await deleteGuestRecord(invitationStore, grantStore, grants, 'invitation', previous.id,
+            false, authorization.session.email, now, now(), false, true, previousRecord.etag);
+        } catch (error) {
+          console.error('The replacement invitation was sent, but the previous invitation cleanup failed.', error);
+          return jsonResponse({ invited: true, cleanupFailed: true });
+        }
+        if (!removed) {
+          await discardReplacement();
+          return jsonResponse({ error: 'The invitation was sent but cancelled because the previous record changed. Refresh before retrying.' }, 409);
+        }
+        try {
+          await retryGuestArtifactCleanup(invitationStore, grantStore, 'invitation', previous.id,
+            authorization.session.email, now, dependencies);
+        } catch (error) {
+          console.error('The replacement invitation was sent, but the previous invitation cleanup failed.', error);
+          return jsonResponse({ invited: true, cleanupFailed: true });
         }
         return jsonResponse({ invited: true });
       }

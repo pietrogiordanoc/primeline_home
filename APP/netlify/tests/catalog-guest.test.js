@@ -2839,6 +2839,193 @@ test('Admin guest operations require authorization and can reissue an expired in
   assert.equal(denied.statusCode, 401);
 });
 
+test('Super Admin can reissue with each duration while retaining salesperson and removing obsolete artifacts', async () => {
+  for (const duration of ['7-days', '1-month', '3-months', '6-months', 'permanent']) {
+    const state = fixture();
+    const oldToken = await inviteCustomer(state, '3-months');
+    const pointer = await state.stores.invitations.get(`token:${hashToken(oldToken)}`, { type: 'json' });
+    const oldInvitation = await state.stores.invitations.get(`invitation:${pointer.invitationId}`, { type: 'json' });
+    const verification = await createGuestVerification({
+      id: oldInvitation.grantId, email: oldInvitation.customerEmail, expiresAt: state.now + 60_000
+    }, state.dependencies);
+    const obsoleteSession = randomUUID();
+    await state.stores.sessions.setJSON(`session:${obsoleteSession}`, { id: obsoleteSession, grantId: oldInvitation.grantId });
+    const admin = createCatalogGuestAdminHandler({
+      ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
+    });
+    const response = await admin(makeEvent('POST', { action: 'reissue', invitationId: oldInvitation.id, duration }));
+    assert.equal(response.statusCode, 200, duration);
+    assert.equal(responseBody(response).invited, true);
+    const newInvitation = state.emails.at(-1).invitation;
+    assert.equal(newInvitation.duration, duration);
+    assert.equal(newInvitation.sharedBy, 'sales@primelinedist.com');
+    assert.equal(newInvitation.sharedByName, 'Taylor Morgan');
+    assert.equal(await state.stores.invitations.get(`token:${hashToken(oldToken)}`, { type: 'json' }), null);
+    assert.equal(await state.stores.verifications.get(`token:${verification.tokenHash}`, { type: 'json' }), null);
+    assert.equal(await state.stores.sessions.get(`session:${obsoleteSession}`, { type: 'json' }), null);
+    assert.equal((await state.stores.invitations.get(`invitation:${oldInvitation.id}`, { type: 'json' })).status, 'deleted');
+    const token = emailToken(state.emails.at(-1), 'invite');
+    assert.equal((await createCatalogGuestRedeemHandler(state.dependencies)(makeEvent('POST', { token, purpose: 'invite' }))).statusCode, 200);
+    const grant = await state.stores.grants.get(`grant:${newInvitation.grantId}`, { type: 'json' });
+    assert.equal(grant.expiresAt, getGrantExpiresAt(duration, state.now));
+  }
+});
+
+test('reissue validates duration and allows only Super Admin to change it, preserving legacy defaults', async () => {
+  const state = fixture();
+  const token = await inviteCustomer(state, '24-hours');
+  const pointer = await state.stores.invitations.get(`token:${hashToken(token)}`, { type: 'json' });
+  const superAdmin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
+  });
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: 'other@primelinedist.com' } })
+  });
+  assert.equal((await admin(makeEvent('POST', {
+    action: 'reissue', invitationId: pointer.invitationId, duration: 'permanent'
+  }))).statusCode, 403);
+  assert.equal((await superAdmin(makeEvent('POST', {
+    action: 'reissue', invitationId: pointer.invitationId, duration: 'invalid'
+  }))).statusCode, 400);
+  assert.equal(state.emails.length, 1);
+  assert.equal((await admin(makeEvent('POST', {
+    action: 'reissue', invitationId: pointer.invitationId
+  }))).statusCode, 200);
+  assert.equal(state.emails.at(-1).invitation.duration, '24-hours');
+  const current = state.emails.at(-1).invitation;
+  assert.equal((await superAdmin(makeEvent('POST', {
+    action: 'reissue', invitationId: current.id, duration: '24-hours'
+  }))).statusCode, 200);
+  assert.equal(state.emails.at(-1).invitation.duration, '24-hours');
+});
+
+test('failed reissue email preserves the original valid invitation', async () => {
+  const state = fixture();
+  const token = await inviteCustomer(state);
+  const pointer = await state.stores.invitations.get(`token:${hashToken(token)}`, { type: 'json' });
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } }),
+    sendInvitation: async () => false
+  });
+  const response = await admin(makeEvent('POST', {
+    action: 'reissue', invitationId: pointer.invitationId, duration: '6-months'
+  }));
+  assert.equal(response.statusCode, 502);
+  assert.equal((await state.stores.invitations.get(`invitation:${pointer.invitationId}`, { type: 'json' })).status, 'pending');
+  assert.ok(await state.stores.invitations.get(`token:${hashToken(token)}`, { type: 'json' }));
+  assert.equal((await createCatalogGuestRedeemHandler(state.dependencies)(makeEvent('POST', { token, purpose: 'invite' }))).statusCode, 200);
+  assert.equal([...state.stores.invitations.data.keys()].filter(key => key.startsWith('token:')).length, 1);
+});
+
+test('reissue reports cleanup failure separately and permits retry', async () => {
+  const state = fixture();
+  const token = await inviteCustomer(state);
+  const pointer = await state.stores.invitations.get(`token:${hashToken(token)}`, { type: 'json' });
+  const deleteBlob = state.stores.invitations.delete.bind(state.stores.invitations);
+  let fail = true;
+  state.stores.invitations.delete = async key => {
+    if (fail && key === `token:${hashToken(token)}`) { fail = false; throw new Error('Temporary token failure.'); }
+    return deleteBlob(key);
+  };
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
+  });
+  const response = await admin(makeEvent('POST', {
+    action: 'reissue', invitationId: pointer.invitationId, duration: '1-month'
+  }));
+  assert.deepEqual(responseBody(response), { invited: true, cleanupFailed: true });
+  const newToken = emailToken(state.emails.at(-1), 'invite');
+  assert.equal((await createCatalogGuestRedeemHandler(state.dependencies)(makeEvent('POST', { token: newToken, purpose: 'invite' }))).statusCode, 200);
+  assert.equal((await admin(makeEvent('POST', {
+    action: 'retry-cleanup', recordType: 'invitation', id: pointer.invitationId
+  }))).statusCode, 200);
+  assert.equal(await state.stores.invitations.get(`token:${hashToken(token)}`, { type: 'json' }), null);
+});
+
+test('a concurrent deletion cancels a replacement invitation sent during reissue', async () => {
+  const state = fixture();
+  const token = await inviteCustomer(state);
+  const pointer = await state.stores.invitations.get(`token:${hashToken(token)}`, { type: 'json' });
+  let release, entered, replacementToken;
+  const waiting = new Promise(resolve => { entered = resolve; });
+  const blocked = new Promise(resolve => { release = resolve; });
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } }),
+    sendInvitation: async (_invitation, value) => { replacementToken = value; entered(); await blocked; return true; }
+  });
+  const pending = admin(makeEvent('POST', {
+    action: 'reissue', invitationId: pointer.invitationId, duration: 'permanent'
+  }));
+  await waiting;
+  const deleted = await admin(makeEvent('POST', {
+    action: 'delete', recordType: 'invitation', id: pointer.invitationId
+  }));
+  assert.equal(responseBody(deleted).deleted, 1);
+  release();
+  const result = await pending;
+  assert.equal(result.statusCode, 409);
+  assert.match(responseBody(result).error, /sent but cancelled/i);
+  assert.equal((await createCatalogGuestRedeemHandler(state.dependencies)(makeEvent('POST', {
+    token: replacementToken, purpose: 'invite'
+  }))).statusCode, 401);
+});
+
+test('reissue does not overwrite an invitation changed during cleanup', async () => {
+  const state = fixture();
+  const token = await inviteCustomer(state);
+  const pointer = await state.stores.invitations.get(`token:${hashToken(token)}`, { type: 'json' });
+  const key = `invitation:${pointer.invitationId}`;
+  const invitation = await state.stores.invitations.get(key, { type: 'json' });
+  const setJSON = state.stores.grants.setJSON.bind(state.stores.grants);
+  let changed = false;
+  state.stores.grants.setJSON = async (target, value, options) => {
+    if (!changed && target === `grant:${invitation.grantId}` && value.status === 'deleted') {
+      changed = true;
+      await state.stores.invitations.setJSON(key, { ...invitation, sharedByName: 'Updated Name' });
+    }
+    return setJSON(target, value, options);
+  };
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
+  });
+  const response = await admin(makeEvent('POST', {
+    action: 'reissue', invitationId: invitation.id, duration: '1-month'
+  }));
+  assert.equal(response.statusCode, 409);
+  assert.equal((await state.stores.invitations.get(key, { type: 'json' })).sharedByName, 'Updated Name');
+  const replacement = emailToken(state.emails.at(-1), 'invite');
+  assert.equal((await createCatalogGuestRedeemHandler(state.dependencies)(makeEvent('POST', {
+    token: replacement, purpose: 'invite'
+  }))).statusCode, 401);
+});
+
+test('replacement activation waits for reissue cleanup and keeps the selected duration', async () => {
+  const state = fixture();
+  const token = await inviteCustomer(state);
+  const pointer = await state.stores.invitations.get(`token:${hashToken(token)}`, { type: 'json' });
+  let release, entered, replacementToken;
+  const waiting = new Promise(resolve => { entered = resolve; });
+  const blocked = new Promise(resolve => { release = resolve; });
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } }),
+    sendInvitation: async (_invitation, value) => { replacementToken = value; entered(); await blocked; return true; }
+  });
+  const reissue = admin(makeEvent('POST', {
+    action: 'reissue', invitationId: pointer.invitationId, duration: '6-months'
+  }));
+  await waiting;
+  const redeem = createCatalogGuestRedeemHandler(state.dependencies);
+  const activation = redeem(makeEvent('POST', { token: replacementToken, purpose: 'invite' }));
+  release();
+  assert.equal((await reissue).statusCode, 200);
+  assert.equal((await activation).statusCode, 200);
+  const newPointer = await state.stores.invitations.get(`token:${hashToken(replacementToken)}`, { type: 'json' });
+  const invitation = await state.stores.invitations.get(`invitation:${newPointer.invitationId}`, { type: 'json' });
+  const grant = await state.stores.grants.get(`grant:${invitation.grantId}`, { type: 'json' });
+  assert.equal(grant.expiresAt, getGrantExpiresAt('6-months', state.now));
+  assert.equal((await redeem(makeEvent('POST', { token, purpose: 'invite' }))).statusCode, 401);
+});
+
 test('individual deletion requires Super Admin and invalidates only the revoked invitation', async () => {
   const state = fixture();
   const token = await inviteCustomer(state);

@@ -240,6 +240,18 @@
           <input id="extendAccessDate" type="date" hidden>
           <label class="guest-extension-notify"><input id="extendNotifyCustomer" type="checkbox" checked> Notify customer by email</label>
         </div>
+        <div class="guest-extension-options" id="reissueDurationOptions" hidden>
+          <label for="reissueDuration">Access duration</label>
+          <select id="reissueDuration">
+            <option value="" disabled>Select a duration</option>
+            <option value="24-hours" id="reissueLegacyDuration" hidden>24 Hours (current)</option>
+            <option value="7-days">7 Days</option>
+            <option value="1-month">1 Month</option>
+            <option value="3-months">3 Months</option>
+            <option value="6-months">6 Months</option>
+            <option value="permanent">Permanent</option>
+          </select>
+        </div>
         <div class="guest-extension-options" id="recoverCustomerLockOptions" hidden>
           <label for="recoverCustomerLockEmail">Customer email</label>
           <input id="recoverCustomerLockEmail" type="email" maxlength="254" autocomplete="off">

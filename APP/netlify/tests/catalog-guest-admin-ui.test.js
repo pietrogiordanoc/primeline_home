@@ -217,6 +217,40 @@ test('Manage Access opens extension controls and sends the selected custom date'
   assert.deepEqual(requests[0], { action: 'extend', grantId: 'grant', duration: 'custom', date: '2027-01-31', notifyCustomer: true });
 });
 
+test('reissue preselects the original duration and submits changes for Super Admin', async () => {
+  const elements = new Map();
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, createElement());
+    return elements.get(selector);
+  };
+  const entry = {
+    id: 'invitation', invitationId: 'invitation', recordType: 'invitation',
+    customerEmail: 'buyer@example.com', duration: '24 Hours', canReissue: true
+  };
+  const posts = [];
+  const script = readFileSync(new URL('../../assets/js/catalog-guest-admin.js', import.meta.url), 'utf8')
+    .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
+  const context = {
+    document: { querySelector: element, querySelectorAll: () => [], createElement },
+    fetch: async (_url, options) => {
+      if (options.method === 'GET') return { ok: true, json: async () => ({ entries: [entry], isSuperAdmin: true }) };
+      posts.push(JSON.parse(options.body));
+      return { ok: true, json: async () => ({ invited: true, cleanupFailed: true }) };
+    }
+  };
+  runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
+  await context.initialize();
+  menuActions(element('#guestAccessList').children[0]).find(button => button.textContent === 'Reissue invitation').listeners.click();
+  assert.equal(element('#reissueDurationOptions').hidden, false);
+  assert.equal(element('#reissueLegacyDuration').hidden, false);
+  assert.equal(element('#reissueDuration').value, '24-hours');
+  element('#reissueDuration').value = '6-months';
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.deepEqual(posts[0], { action: 'reissue', invitationId: 'invitation', duration: '6-months' });
+  assert.match(element('#guestAccessStatus').textContent, /invitation was sent.*cleanup was incomplete/i);
+  assert.equal(element('#guestAccessStatus').classList.contains('is-error'), true);
+});
+
 test('extension and resend report notification failures without misreporting access changes', async () => {
   const elements = new Map();
   const element = selector => {
@@ -369,7 +403,7 @@ test('all guest actions use accessible confirmations, preserve payloads and prev
     };
     const entry = {
       id: 'grant-1', invitationId: 'invitation-1', recordType: 'grant', customerEmail: 'buyer@example.com',
-      status: 'active', canRevoke: true, canReset: true, canReissue: true, canDelete: true
+      status: 'active', duration: '3 Months', canRevoke: true, canReset: true, canReissue: true, canDelete: true
     };
     const requests = [];
     let resolvePost;
@@ -379,11 +413,12 @@ test('all guest actions use accessible confirmations, preserve payloads and prev
       document: { querySelector: element, querySelectorAll: () => [], createElement },
       crypto: { randomUUID },
       fetch: async (_url, options) => {
-        if (options.method === 'GET') return { ok: true, json: async () => ({ entries: [entry], asOf: 10 }) };
+        if (options.method === 'GET') return { ok: true, json: async () => ({ entries: [entry], asOf: 10, isSuperAdmin: true }) };
         requests.push(JSON.parse(options.body));
         await new Promise(resolve => { resolvePost = resolve; });
         return { ok: true, json: async () => scenario.action === 'delete' ? { deleted: 1 }
-          : scenario.action === 'reset-devices' ? { devicesReset: true, emailStatus: 'not_requested' } : {} };
+          : scenario.action === 'reset-devices' ? { devicesReset: true, emailStatus: 'not_requested' }
+          : scenario.action === 'reissue' ? { invited: true } : {} };
       }
     };
     runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
@@ -423,7 +458,10 @@ test('all guest actions use accessible confirmations, preserve payloads and prev
     assert.equal(requests.length, 1);
     assert.equal(requests[0].action, scenario.action);
     if (scenario.action === 'reset-devices') assert.equal(requests[0].confirmed, true);
-    if (scenario.action === 'reissue') assert.equal(requests[0].invitationId, 'invitation-1');
+    if (scenario.action === 'reissue') {
+      assert.equal(requests[0].invitationId, 'invitation-1');
+      assert.equal(requests[0].duration, '3-months');
+    }
     if (scenario.action === 'delete') {
       assert.equal(requests[0].recordType, 'grant');
       assert.equal(requests[0].id, 'grant-1');

@@ -23,6 +23,9 @@ const extendAccessDuration = document.querySelector('#extendAccessDuration');
 const extendAccessDate = document.querySelector('#extendAccessDate');
 const extendAccessDateLabel = document.querySelector('#extendAccessDateLabel');
 const extendNotifyCustomer = document.querySelector('#extendNotifyCustomer');
+const reissueDurationOptions = document.querySelector('#reissueDurationOptions');
+const reissueDuration = document.querySelector('#reissueDuration');
+const reissueLegacyDuration = document.querySelector('#reissueLegacyDuration');
 const recoverCustomerLockOptions = document.querySelector('#recoverCustomerLockOptions');
 const recoverCustomerLockEmail = document.querySelector('#recoverCustomerLockEmail');
 const guestActionProgress = document.querySelector('#guestActionProgress');
@@ -60,6 +63,7 @@ let submitting = false;
 let cleanupSubmitting = false;
 let cleanupSequence = 0;
 let cleanupPlan = null;
+let isSuperAdmin = false;
 
 const setGuestAccessStatus = (message, isError = false) => {
   guestAccessStatus.textContent = message;
@@ -220,6 +224,8 @@ const renderGuestEntries = () => {
           title: 'Reissue Invitation?',
           message: 'This sends a new private invitation and invalidates the previous invitation link.',
           customerEmail: entry.customerEmail,
+          originalDuration: entry.duration,
+          allowDurationChange: isSuperAdmin,
           confirmLabel: 'Confirm Reissue',
           successMessage: 'A new invitation was sent.'
         }, trigger);
@@ -360,6 +366,7 @@ const loadGuestEntries = async (successMessage = '', refresh = false) => {
       : result.entries.filter(entry => entry.canBulkDelete).length;
     cleanUpDuplicates.hidden = result.isSuperAdmin !== true;
     recoverCustomerLock.hidden = result.isSuperAdmin !== true;
+    isSuperAdmin = result.isSuperAdmin === true;
     refreshSharedByOptions(Array.isArray(result.salespeople) ? result.salespeople : result.entries.map(entry => entry.sharedBy));
     renderGuestEntries();
     setGuestAccessStatus(successMessage);
@@ -373,6 +380,7 @@ const loadGuestEntries = async (successMessage = '', refresh = false) => {
     bulkEligibleCount = 0;
     cleanUpDuplicates.hidden = true;
     recoverCustomerLock.hidden = true;
+    isSuperAdmin = false;
     renderGuestEntries();
     setGuestAccessStatus(`${successMessage ? `${successMessage} ` : ''}${error.message || 'Catalog guest access could not be loaded.'}`, true);
   } finally {
@@ -392,6 +400,13 @@ const openGuestDialog = (action, trigger) => {
   confirmDeleteGuests.classList.toggle('is-danger', Boolean(action.destructive));
   sendRecoveryAfterReset.hidden = action.payload.action !== 'reset-devices';
   extendAccessOptions.hidden = action.payload.action !== 'extend';
+  reissueDurationOptions.hidden = action.payload.action !== 'reissue' || !action.allowDurationChange;
+  const durations = {
+    '24 Hours': '24-hours', '7 Days': '7-days', '1 Month': '1-month',
+    '3 Months': '3-months', '6 Months': '6-months', Permanent: 'permanent'
+  };
+  reissueLegacyDuration.hidden = action.originalDuration !== '24 Hours';
+  reissueDuration.value = durations[action.originalDuration] || '';
   recoverCustomerLockOptions.hidden = action.payload.action !== 'recover-customer-lock';
   recoverCustomerLockEmail.value = '';
   extendAccessDuration.value = '7-days';
@@ -438,6 +453,14 @@ const confirmGuestAction = async (sendLink = false) => {
     }
     action.payload.customerEmail = email;
   }
+  if (action.payload.action === 'reissue' && action.allowDurationChange) {
+    if (!reissueDuration.value) {
+      guestActionProgress.textContent = 'Select an access duration.';
+      reissueDuration.focus();
+      return;
+    }
+    action.payload.duration = reissueDuration.value;
+  }
   const isDeletion = action.payload.action === 'delete' || action.payload.action === 'delete-expired';
   submitting = true;
   confirmDeleteGuests.disabled = true;
@@ -465,6 +488,13 @@ const confirmGuestAction = async (sendLink = false) => {
     pendingAction = null;
     let message = isDeletion ? `${result.deleted} record(s) deleted.` : action.successMessage;
     let emailError = false;
+    if (action.payload.action === 'reissue') {
+      if (result.invited !== true) throw new Error('Invitation status could not be confirmed. Refresh before retrying.');
+      if (result.cleanupFailed) {
+        message = 'A new invitation was sent, but previous invitation cleanup was incomplete. Review the records or Clean Up Duplicates.';
+        emailError = true;
+      }
+    }
     if (action.payload.action === 'recover-customer-lock') {
       if (typeof result.recovered !== 'boolean') throw new Error('Lock recovery status could not be confirmed.');
       message = result.recovered ? 'Interrupted customer lock recovered.' : 'No interrupted customer lock was found.';
