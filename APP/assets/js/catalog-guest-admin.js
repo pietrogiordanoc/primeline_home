@@ -462,6 +462,7 @@ const confirmGuestAction = async (sendLink = false) => {
     action.payload.duration = reissueDuration.value;
   }
   const isDeletion = action.payload.action === 'delete' || action.payload.action === 'delete-expired';
+  const isBulkDeletion = action.payload.action === 'delete-expired';
   submitting = true;
   confirmDeleteGuests.disabled = true;
   sendRecoveryAfterReset.disabled = true;
@@ -480,7 +481,12 @@ const confirmGuestAction = async (sendLink = false) => {
     });
     const result = await response.json();
     responseReceived = true;
-    if (!response.ok || (isDeletion && !Number.isInteger(result.deleted))) {
+    const bulkSummaryValid = isBulkDeletion &&
+      [result.deleted, result.skipped, result.failed, ...['protected', 'changed', 'unprocessed', 'cleanup', 'storage']
+        .map(reason => result.reasons?.[reason])]
+        .every(count => Number.isSafeInteger(count) && count >= 0);
+    if ((!response.ok && !bulkSummaryValid) ||
+        (isDeletion && !Number.isInteger(result.deleted)) || (isBulkDeletion && !bulkSummaryValid)) {
       const count = Number.isInteger(result.deleted) ? `${result.deleted} record(s) deleted. ` : '';
       throw new Error(`${count}${result.error || (isDeletion ? 'Records could not be deleted.' : 'Catalog access could not be updated.')}`);
     }
@@ -488,6 +494,16 @@ const confirmGuestAction = async (sendLink = false) => {
     pendingAction = null;
     let message = isDeletion ? `${result.deleted} record(s) deleted.` : action.successMessage;
     let emailError = false;
+    if (isBulkDeletion) {
+      message = `${result.deleted} deleted, ${result.skipped} skipped, ${result.failed} failed.`;
+      if (result.reasons.protected) message += ` ${result.reasons.protected} skipped due to access or record-safety rules.`;
+      if (result.reasons.changed) message += ` ${result.reasons.changed} skipped because the record changed or is no longer eligible.`;
+      if (result.reasons.unprocessed) message += ` ${result.reasons.unprocessed} not processed after a failure.`;
+      if (result.reasons.cleanup) message += ` ${result.reasons.cleanup} access record(s) invalidated, but Blob cleanup is incomplete; retry using Clean Up Duplicates.`;
+      if (result.reasons.storage) message += ` ${result.reasons.storage} deletion outcome(s) could not be confirmed due to a storage error; refresh and check Clean Up Duplicates before retrying.`;
+      if (!response.ok && result.failed === 0 && result.error) message += ` ${result.error}`;
+      emailError = !response.ok || result.failed > 0;
+    }
     if (action.payload.action === 'reissue') {
       if (result.invited !== true) throw new Error('Invitation status could not be confirmed. Refresh before retrying.');
       if (result.cleanupFailed) {
@@ -532,7 +548,7 @@ const confirmGuestAction = async (sendLink = false) => {
     } else {
       guestPage = 1;
       await loadGuestEntries(message, true);
-      if (emailError) setGuestAccessStatus(message, true);
+      if (emailError) guestAccessStatus.classList.toggle('is-error', true);
     }
   } catch (error) {
     deleteGuestDialog.close();

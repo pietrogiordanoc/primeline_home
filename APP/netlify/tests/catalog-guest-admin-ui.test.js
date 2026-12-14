@@ -341,18 +341,23 @@ test('delete confirmation shows the unfiltered eligible count and prevents doubl
   ];
   let resolveDelete;
   let posts = 0;
+  const requests = [];
   const script = readFileSync(new URL('../../assets/js/catalog-guest-admin.js', import.meta.url), 'utf8')
     .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
   const context = {
     document: { querySelector: element, querySelectorAll: () => [], createElement },
-    fetch: async (_url, options) => {
+    fetch: async (url, options) => {
+      requests.push(url);
       if (options.method === 'GET') return { ok: true, json: async () => ({
         entries, asOf: 1700000000000, snapshotId: '11111111-1111-4111-8111-111111111111'
       }) };
       posts++;
       await new Promise(resolve => { resolveDelete = resolve; });
       entries = entries.filter(entry => entry.id !== 'expired');
-      return { ok: true, json: async () => ({ deleted: 1 }) };
+      return { ok: true, json: async () => ({
+        deleted: 1, skipped: 1, failed: 0,
+        reasons: { protected: 1, changed: 0, unprocessed: 0, cleanup: 0, storage: 0 }
+      }) };
     }
   };
   runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
@@ -371,7 +376,10 @@ test('delete confirmation shows the unfiltered eligible count and prevents doubl
   resolveDelete();
   await first;
   assert.equal(element('#deleteGuestDialog').open, false);
-  assert.equal(element('#guestAccessStatus').textContent, '1 record(s) deleted.');
+  assert.match(element('#guestAccessStatus').textContent, /1 deleted, 1 skipped, 0 failed/);
+  assert.match(element('#guestAccessStatus').textContent, /record-safety rules/);
+  assert.match(requests.at(-1), /refresh=1/);
+  assert.equal(element('#guestAccessCount').textContent, '1 matching record(s).');
   await element('#reloadGuestAccess').listeners.click({ type: 'click' });
   assert.equal(element('#guestAccessStatus').textContent, '');
   assert.equal(element('#guestAccessList').children.length, 1);
@@ -386,6 +394,49 @@ test('delete confirmation shows the unfiltered eligible count and prevents doubl
   element('#cancelDeleteGuests').listeners.click();
   assert.equal(element('#deleteGuestDialog').open, false);
   assert.equal(posts, 1);
+});
+
+test('partial bulk deletion reports cleanup failure and refreshes the listing and count', async () => {
+  const elements = new Map();
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, createElement());
+    return elements.get(selector);
+  };
+  let entries = [
+    { id: 'one', status: 'expired', canBulkDelete: true, recordType: 'invitation' },
+    { id: 'two', status: 'expired', canBulkDelete: true, recordType: 'invitation' },
+    { id: 'three', status: 'expired', canBulkDelete: true, recordType: 'invitation' }
+  ];
+  const requests = [];
+  const script = readFileSync(new URL('../../assets/js/catalog-guest-admin.js', import.meta.url), 'utf8')
+    .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
+  const context = {
+    document: { querySelector: element, querySelectorAll: () => [], createElement },
+    fetch: async (url, options) => {
+      requests.push(url);
+      if (options.method === 'GET') return { ok: true, json: async () => ({
+        entries, total: entries.length, asOf: 1700000000000,
+        snapshotId: '11111111-1111-4111-8111-111111111111'
+      }) };
+      entries = entries.filter(entry => entry.id === 'three');
+      return { ok: false, json: async () => ({
+        deleted: 1, skipped: 1, failed: 1,
+        reasons: { protected: 0, changed: 0, unprocessed: 1, cleanup: 1, storage: 0 },
+        error: 'Access was invalidated, but invitation cleanup failed.'
+      }) };
+    }
+  };
+  runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
+  await context.initialize();
+  element('#deleteExpiredGuests').listeners.click();
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.match(element('#guestAccessStatus').textContent, /1 deleted, 1 skipped, 1 failed/);
+  assert.match(element('#guestAccessStatus').textContent, /not processed after a failure/);
+  assert.match(element('#guestAccessStatus').textContent, /invalidated.*cleanup is incomplete.*Clean Up Duplicates/);
+  assert.equal(element('#guestAccessStatus').classList.contains('is-error'), true);
+  assert.match(requests.at(-1), /refresh=1/);
+  assert.equal(element('#guestAccessCount').textContent, '1 matching record(s).');
+  assert.equal(element('#guestAccessList').children.length, 1);
 });
 
 test('all guest actions use accessible confirmations, preserve payloads and prevent duplicate submissions', async () => {

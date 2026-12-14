@@ -351,18 +351,22 @@ export const listStoreRecords = async (store, prefix) => {
   return records;
 };
 
-export const removeDeletedGuestArtifacts = async (invitation, grantId, dependencies = {}) => {
-  if (!/^[0-9a-f-]{36}$/i.test(grantId || '')) throw new Error('Guest grant identifier is invalid.');
-  const [invitationStore, sessionStore, verificationStore] = await Promise.all([
-    (dependencies.getInvitationStore || getInvitationStore)(),
-    (dependencies.getGuestSessionStore || getGuestSessionStore)(),
-    (dependencies.getVerificationStore || getVerificationStore)()
-  ]);
+export const removeDeletedGuestInvitationToken = async (invitation, dependencies = {}) => {
+  const invitationStore = await (dependencies.getInvitationStore || getInvitationStore)();
   if (invitation?.tokenHash && /^[0-9a-f]{64}$/.test(invitation.tokenHash)) {
     const key = `token:${invitation.tokenHash}`;
     const pointer = await invitationStore.get(key, { type: 'json' });
     if (pointer?.invitationId === invitation.id) await invitationStore.delete(key);
   }
+};
+
+export const removeDeletedGuestArtifacts = async (invitation, grantId, dependencies = {}) => {
+  if (!/^[0-9a-f-]{36}$/i.test(grantId || '')) throw new Error('Guest grant identifier is invalid.');
+  await removeDeletedGuestInvitationToken(invitation, dependencies);
+  const [sessionStore, verificationStore] = await Promise.all([
+    (dependencies.getGuestSessionStore || getGuestSessionStore)(),
+    (dependencies.getVerificationStore || getVerificationStore)()
+  ]);
   const [sessions, verifications] = await Promise.all([
     listStoreRecords(sessionStore, 'session:'),
     listStoreRecords(verificationStore, `verification:${grantId}:`)
