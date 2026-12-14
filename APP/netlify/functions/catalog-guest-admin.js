@@ -137,6 +137,8 @@ const getStatusForGrant = (grant, now) => {
 const isExpired = (record, now) =>
   Number.isFinite(record.expiresAt) && record.expiresAt <= now;
 
+const isAwaitingResponse = record => Number.isFinite(record.awaitingResponseAt);
+
 const isBulkDeletable = (record, now) =>
   isGuestDuration(record.duration) && record.duration !== 'permanent' &&
   isExpired(record, now);
@@ -186,7 +188,7 @@ const duplicateCleanupPlan = async (invitationStore, grantStore, now) => {
       !['pending', 'activating'].includes(grant.status) && getActiveGrant(grant, now));
     const expired = group.grants.filter(grant =>
       !['deleted', 'revoked', 'pending', 'activating'].includes(grant.status) &&
-      !grant.revokedAt && isBulkDeletable(grant, now))
+      !grant.revokedAt && !isAwaitingResponse(grant) && isBulkDeletable(grant, now))
       .sort((a, b) => b.expiresAt - a.expiresAt || String(a.id).localeCompare(String(b.id)));
     for (const grant of active ? expired : expired.slice(1)) {
       if (!/^[0-9a-f-]{36}$/i.test(grant.id || '')) continue;
@@ -196,7 +198,8 @@ const duplicateCleanupPlan = async (invitationStore, grantStore, now) => {
       if (group.grants.some(other => other.id !== grant.id && other.invitationId === grant.invitationId)) continue;
       candidates.push({ email, recordType: 'grant', id: grant.id, expiresAt: grant.expiresAt, active });
     }
-    const pending = group.pending.filter(invitation => Number.isFinite(invitation.expiresAt) && invitation.expiresAt <= now)
+    const pending = group.pending.filter(invitation =>
+      !isAwaitingResponse(invitation) && Number.isFinite(invitation.expiresAt) && invitation.expiresAt <= now)
       .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0) || String(a.id).localeCompare(String(b.id)));
     const keepNewest = !group.grants.length && !group.pending.some(invitation => invitation.expiresAt > now);
     for (const invitation of keepNewest ? pending.slice(1) : pending) {
@@ -223,8 +226,10 @@ const duplicateCleanupPlan = async (invitationStore, grantStore, now) => {
 };
 
 const buildAdminRows = async (invitationStore, grantStore, now, isSuperAdmin) => {
-  const invitations = await listStoreRecords(invitationStore, 'invitation:');
-  const grants = await listStoreRecords(grantStore, 'grant:');
+  const [invitations, grants] = await Promise.all([
+    listStoreRecords(invitationStore, 'invitation:', 10),
+    listStoreRecords(grantStore, 'grant:', 10)
+  ]);
   const invitationsById = new Map(invitations.map(invitation => [invitation.id, invitation]));
   const grantIds = new Set(grants.map(grant => grant.id));
   const grantCounts = new Map();
@@ -236,8 +241,16 @@ const buildAdminRows = async (invitationStore, grantStore, now, isSuperAdmin) =>
     linkedInvitationIds.add(grant.invitationId);
     if (grant.status === 'deleted') return [];
     const invitation = invitationsById.get(grant.invitationId);
-    const safeLink = (!invitation || (invitation.grantId === grant.id && invitation.usedAt &&
-      invitation.duration !== 'permanent')) && grantCounts.get(grant.invitationId) === 1;
+    const safeLink = !grant.invitationId ||
+      ((/^[0-9a-f-]{36}$/i.test(grant.invitationId)) &&
+       (!invitation || (invitation.grantId === grant.id && invitation.usedAt)) &&
+       grantCounts.get(grant.invitationId) === 1);
+    const bulkBlockReason = isAwaitingResponse(grant) ? 'Marked as Awaiting Response.' :
+      !/^[0-9a-f-]{36}$/i.test(grant.id || '') ? 'The grant identifier is invalid.' :
+      ['pending', 'activating'].includes(grant.status) ? 'The grant is pending or being activated.' :
+      !isGuestDuration(grant.duration) ? 'The grant duration is invalid.' :
+      grant.duration === 'permanent' ? 'The grant is marked permanent and requires manual review.' :
+      !safeLink ? 'The invitation linkage is inconsistent or shared with another grant.' : null;
     const history = isSuperAdmin ? resetHistory(grant) : null;
     return [{
       id: grant.id,
@@ -249,6 +262,9 @@ const buildAdminRows = async (invitationStore, grantStore, now, isSuperAdmin) =>
       duration: grant.lastExtendedAt && grant.expiresAt !== null
         ? 'Extended' : GUEST_DURATIONS[grant.duration] || grant.duration,
       expiresAt: grant.expiresAt,
+      awaitingResponseAt: grant.awaitingResponseAt,
+      awaitingEligible: !['pending', 'activating'].includes(grant.status),
+      bulkBlockReason,
       status: getStatusForGrant(grant, now),
       canRevoke: getStatusForGrant(grant, now) === 'active',
       canReset: Boolean(isSuperAdmin && getStatusForGrant(grant, now) === 'active'),
@@ -257,8 +273,8 @@ const buildAdminRows = async (invitationStore, grantStore, now, isSuperAdmin) =>
       ...(isSuperAdmin ? { resetCount: history?.length ?? null, resetHistory: history } : {}),
       canReissue: false,
       canDelete: isSuperAdmin,
-      canBulkDelete: Boolean(isSuperAdmin && safeLink && isBulkDeletable(grant, now)),
-      bulkSafe: Boolean(safeLink && isGuestDuration(grant.duration) && grant.duration !== 'permanent'),
+      canBulkDelete: Boolean(isSuperAdmin && !bulkBlockReason && isBulkDeletable(grant, now)),
+      bulkSafe: !bulkBlockReason,
       recordType: 'grant'
     }];
   });
@@ -266,10 +282,14 @@ const buildAdminRows = async (invitationStore, grantStore, now, isSuperAdmin) =>
   invitations
     .filter((invitation) => invitation.status !== 'deleted' && !linkedInvitationIds.has(invitation.id))
     .forEach((invitation) => {
-      const safeInvitation = !invitation.usedAt &&
-        ['pending', 'revoked', 'reissued'].includes(invitation.status) &&
-        (!invitation.grantId || /^[0-9a-f-]{36}$/i.test(invitation.grantId)) &&
-        (!invitation.grantId || !grantIds.has(invitation.grantId));
+      const bulkBlockReason = isAwaitingResponse(invitation) ? 'Marked as Awaiting Response.' :
+        !/^[0-9a-f-]{36}$/i.test(invitation.id || '') ? 'The invitation identifier is invalid.' :
+        invitation.usedAt || !['pending', 'revoked', 'reissued'].includes(invitation.status)
+          ? 'The invitation was used or is being activated.' :
+        invitation.grantId && !/^[0-9a-f-]{36}$/i.test(invitation.grantId)
+          ? 'The linked grant identifier is invalid.' :
+        invitation.grantId && grantIds.has(invitation.grantId) ? 'A linked grant exists and requires review.' : null;
+      const safeInvitation = !bulkBlockReason;
       if (invitation.status === 'reissued') {
         rows.push({
           id: invitation.id,
@@ -279,6 +299,9 @@ const buildAdminRows = async (invitationStore, grantStore, now, isSuperAdmin) =>
           createdAt: Number.isFinite(invitation.createdAt) ? invitation.createdAt : null,
           duration: GUEST_DURATIONS[invitation.duration] || invitation.duration,
           expiresAt: invitation.expiresAt,
+          awaitingResponseAt: invitation.awaitingResponseAt,
+          awaitingEligible: false,
+          bulkBlockReason,
           status: 'revoked',
           canRevoke: false,
           ...(isSuperAdmin ? { resetCount: null, resetHistory: null } : {}),
@@ -301,6 +324,9 @@ const buildAdminRows = async (invitationStore, grantStore, now, isSuperAdmin) =>
         createdAt: Number.isFinite(invitation.createdAt) ? invitation.createdAt : null,
         duration: GUEST_DURATIONS[invitation.duration] || invitation.duration,
         expiresAt: invitation.expiresAt,
+        awaitingResponseAt: invitation.awaitingResponseAt,
+        awaitingEligible: invitation.status === 'pending' && !invitation.usedAt,
+        bulkBlockReason,
         status: invitation.status === 'revoked' ? 'revoked' : expired ? 'expired' : 'pending',
         canRevoke: false,
         ...(isSuperAdmin ? { resetCount: null, resetHistory: null } : {}),
@@ -320,9 +346,12 @@ const buildAdminRows = async (invitationStore, grantStore, now, isSuperAdmin) =>
 };
 
 const indexRowsAt = (rows, now, isSuperAdmin) => rows.map((row) => {
-  const { bulkSafe, resetCount, ...entry } = row;
+  const { bulkSafe, awaitingEligible, resetCount, ...entry } = row;
   if ((entry.status === 'active' || entry.status === 'pending') &&
       Number.isFinite(entry.expiresAt) && entry.expiresAt <= now) entry.status = 'expired';
+  if (isSuperAdmin && entry.status === 'expired' && Number.isFinite(entry.awaitingResponseAt)) {
+    entry.status = 'awaiting-response';
+  }
   if (entry.recordType === 'grant') {
     entry.canRevoke = entry.status === 'active';
     entry.canReset = Boolean(isSuperAdmin && entry.status === 'active');
@@ -331,13 +360,19 @@ const indexRowsAt = (rows, now, isSuperAdmin) => rows.map((row) => {
   entry.canDelete = isSuperAdmin;
   entry.canBulkDelete = Boolean(isSuperAdmin && bulkSafe && Number.isFinite(entry.expiresAt) && entry.expiresAt <= now);
   if (isSuperAdmin) {
+    entry.canMarkAwaiting = Boolean(awaitingEligible && entry.status === 'expired' &&
+      (entry.recordType === 'grant' ? entry.canExtend : entry.canReissue));
+    entry.canClearAwaiting = Number.isFinite(entry.awaitingResponseAt);
     entry.resetCount = resetCount ?? null;
     entry.canViewResetHistory = true;
+  } else {
+    delete entry.awaitingResponseAt;
+    delete entry.bulkBlockReason;
   }
   return entry;
 });
 
-const queryAdminRows = (rows, query) => {
+const queryAdminRows = (rows, query, now, isSuperAdmin) => {
   const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
   const order = new Map([['24 Hours', 1], ['7 Days', 2], ['1 Month', 3], ['3 Months', 4], ['6 Months', 5], ['Extended', 6], ['Permanent', 7]]);
   const search = (query.search || '').trim().toLowerCase();
@@ -346,7 +381,7 @@ const queryAdminRows = (rows, query) => {
   const sort = query.sort || 'createdAt';
   const direction = query.direction || 'descending';
   const page = query.page === undefined ? 1 : Number(query.page);
-  if (search.length > 254 || !['', 'active', 'expired', 'pending', 'revoked'].includes(status) ||
+  if (search.length > 254 || !['', 'active', 'expired', 'awaiting-response', 'pending', 'revoked'].includes(status) ||
       (sharedBy && !normalizeEmail(sharedBy)) ||
       !['createdAt', 'customerEmail', 'sharedBy', 'duration', 'expiresAt', 'status', 'resetCount'].includes(sort) ||
       !['ascending', 'descending'].includes(direction) || !Number.isSafeInteger(page) || page < 1) return null;
@@ -379,7 +414,8 @@ const queryAdminRows = (rows, query) => {
     total: matching.length,
     pages: Math.ceil(matching.length / 25),
     salespeople,
-    bulkEligibleCount: rows.filter(row => row.canBulkDelete).length
+    bulkEligibleCount: rows.filter(row => row.canBulkDelete).length,
+    bulkReviewCount: isSuperAdmin ? rows.filter(row => isExpired(row, now)).length : 0
   };
 };
 
@@ -483,8 +519,16 @@ const deleteIndividualInvitation = async (invitationStore, grantStore, grants, i
   }
 };
 
-const deleteGuestRecord = async (invitationStore, grantStore, grants, type, id, bulk, administrator, now, cutoff, avoidRevoked = false, markWatermark = true, expectedEtag) => {
+const deleteGuestRecord = async (invitationStore, grantStore, grants, type, id, bulk, administrator, now, cutoff, avoidRevoked = false, markWatermark = true, expectedEtag, skipInfo) => {
+  const skip = reason => {
+    if (skipInfo) skipInfo.reason = reason;
+    return false;
+  };
   if (!bulk && type === 'invitation') {
+    if (avoidRevoked) {
+      const current = await invitationStore.get(`invitation:${id}`, { type: 'json' });
+      if (current && isAwaitingResponse(current)) return skip('Marked as Awaiting Response.');
+    }
     return deleteIndividualInvitation(invitationStore, grantStore, grants, id, administrator, now, expectedEtag);
   }
   const store = type === 'grant' ? grantStore : invitationStore;
@@ -492,31 +536,40 @@ const deleteGuestRecord = async (invitationStore, grantStore, grants, type, id, 
   for (let attempt = 0; attempt < 10; attempt++) {
     const current = await store.getWithMetadata(key, { type: 'json' });
     const record = current?.data;
-    if (!record || record.status === 'deleted') return false;
+    if (!record || record.status === 'deleted') return skip('The record was already deleted or no longer exists.');
     if (record.id !== id) {
-      if (bulk) return false;
+      if (bulk) return skip('The record identifier is invalid.');
       throw new Error('Guest record identifier is invalid.');
     }
     if (!current.etag) throw new Error('Guest record metadata is unavailable.');
-    if (avoidRevoked && (record.status === 'revoked' || record.revokedAt)) return false;
+    if ((bulk || avoidRevoked) && isAwaitingResponse(record)) return skip('Marked as Awaiting Response.');
+    if (avoidRevoked && (record.status === 'revoked' || record.revokedAt)) return skip('The record is revoked.');
     if (bulk && !(type === 'invitation' ? isExpired(record, Math.min(now(), cutoff)) :
-      isBulkDeletable(record, Math.min(now(), cutoff)))) return false;
+      isBulkDeletable(record, Math.min(now(), cutoff)))) {
+      return skip('Access was renewed, is not expired, or has an invalid or permanent duration.');
+    }
 
     if (type === 'invitation') {
-      if (record.usedAt || !['pending', 'revoked', 'reissued'].includes(record.status)) return false;
-      if (record.grantId && !/^[0-9a-f-]{36}$/i.test(record.grantId)) return false;
-      if (grants.some(grant => grant.invitationId === id)) return false;
-      if (record.grantId && await grantStore.get(`grant:${record.grantId}`, { type: 'json' })) return false;
+      if (record.usedAt || !['pending', 'revoked', 'reissued'].includes(record.status)) {
+        return skip('The invitation was used or is being activated.');
+      }
+      if (record.grantId && !/^[0-9a-f-]{36}$/i.test(record.grantId)) return skip('The linked grant identifier is invalid.');
+      if (grants.some(grant => grant.invitationId === id)) return skip('A linked grant exists and requires review.');
+      if (record.grantId && await grantStore.get(`grant:${record.grantId}`, { type: 'json' })) {
+        return skip('A linked grant exists and requires review.');
+      }
+    } else if (bulk && ['pending', 'activating'].includes(record.status)) {
+      return skip('The grant is pending or being activated.');
     } else if (record.invitationId) {
       const invitation = await invitationStore.get(`invitation:${record.invitationId}`, { type: 'json' });
       if (invitation && (invitation.id !== record.invitationId || invitation.grantId !== record.id ||
-          (bulk && (!invitation.usedAt || invitation.duration === 'permanent')))) {
-        if (bulk) return false;
+          (bulk && !invitation.usedAt))) {
+        if (bulk) return skip('The invitation linkage is inconsistent or the invitation was not used.');
         throw new Error('Guest invitation linkage is invalid.');
       }
       if (grants.some(grant => grant.status !== 'deleted' &&
           grant.invitationId === record.invitationId && grant.id !== record.id)) {
-        if (bulk) return false;
+        if (bulk) return skip('Multiple grants share this invitation and require review.');
         throw new Error('Guest invitation has conflicting grants.');
       }
     }
@@ -616,6 +669,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
   const getGrants = dependencies.getGrantStore || getGrantStore;
   const now = dependencies.now || Date.now;
   let releaseCustomerLock;
+  let consultationEmail;
   try {
     if (method === 'GET') {
       const [invitationStore, grantStore] = await Promise.all([getInvitations(), getGrants()]);
@@ -639,6 +693,33 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         }
         return jsonResponse({ resetHistory: resetHistory(grant) });
       }
+      if (query.expiredPreview === '1') {
+        if (authorization.session?.email !== ADMIN_EMAIL) {
+          return jsonResponse({ error: 'Super Admin access is required.' }, 403);
+        }
+        const asOf = Number(query.asOf);
+        if (!query.asOf || !Number.isFinite(asOf) || asOf > now() ||
+            typeof query.snapshotId !== 'string' || !/^[0-9a-f-]{36}$/i.test(query.snapshotId)) {
+          return jsonResponse({ error: 'Refresh the records before deleting expired access.' }, 400);
+        }
+        const indexStore = await (dependencies.getGuestAdminIndexStore || getGuestAdminIndexStore)();
+        const [snapshot, revision] = await Promise.all([
+          indexStore.get('snapshot', { type: 'json' }),
+          indexStore.get('revision', { type: 'json' })
+        ]);
+        if (snapshot?.id !== query.snapshotId || snapshot.version !== INDEX_VERSION ||
+            snapshot.revision !== revision?.revision || !Array.isArray(snapshot.rows)) {
+          return jsonResponse({ error: 'The records changed. Refresh before deleting expired access.' }, 409);
+        }
+        const expired = indexRowsAt(snapshot.rows, asOf, true).filter(row => isExpired(row, asOf));
+        return jsonResponse({
+          candidates: expired.filter(row => row.canBulkDelete).map(({ id, recordType, customerEmail }) =>
+            ({ id, recordType, customerEmail })),
+          skipped: expired.filter(row => !row.canBulkDelete).map(({ id, recordType, customerEmail, bulkBlockReason }) =>
+            ({ id: typeof id === 'string' ? id : 'unavailable', recordType, customerEmail,
+              reason: bulkBlockReason || 'The record is protected by access safety rules.' }))
+        });
+      }
       const snapshot = await loadGuestAdminIndex(
         async time => (await buildAdminRows(invitationStore, grantStore, time, true))
           .map(({ resetHistory: _history, ...row }) => row),
@@ -647,7 +728,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
       );
       const asOf = now();
       const rows = indexRowsAt(snapshot.rows, asOf, authorization.session?.email === ADMIN_EMAIL);
-      const result = queryAdminRows(rows, query);
+      const result = queryAdminRows(rows, query, asOf, authorization.session?.email === ADMIN_EMAIL);
       if (!result) return jsonResponse({ error: 'Invalid catalog access query.' }, 400);
       const nextExpiration = rows.reduce((next, row) =>
         ['active', 'pending'].includes(row.status) && Number.isFinite(row.expiresAt) && row.expiresAt > asOf
@@ -659,7 +740,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
 
     if (!isSameOrigin(event)) return jsonResponse({ error: 'Request could not be completed.' }, 403);
     const payload = (dependencies.parseBody || parseBody)(event, 5 * 1024 * 1024);
-    if (!payload || !['revoke', 'reissue', 'reset-devices', 'extend', 'resend-access', 'delete', 'delete-expired', 'cleanup-duplicates', 'retry-cleanup', 'recover-customer-lock'].includes(payload.action)) {
+    if (!payload || !['revoke', 'reissue', 'reset-devices', 'extend', 'resend-access', 'delete', 'delete-expired', 'cleanup-duplicates', 'retry-cleanup', 'recover-customer-lock', 'mark-awaiting-response', 'clear-awaiting-response'].includes(payload.action)) {
       return jsonResponse({ error: 'Invalid request.' }, 400);
     }
 
@@ -683,25 +764,66 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
       return jsonResponse(await sendAdminAccessEmails(grant, 'resent', grantStore, dependencies, now));
     }
 
-    if (payload.action === 'extend' || payload.action === 'reissue') {
-      const id = payload.action === 'extend' ? payload.grantId : payload.invitationId;
+    const consultation = ['mark-awaiting-response', 'clear-awaiting-response'].includes(payload.action);
+    if (consultation && (authorization.session?.email !== ADMIN_EMAIL ||
+        !['grant', 'invitation'].includes(payload.recordType) ||
+        typeof payload.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(payload.id))) {
+      return jsonResponse({ error: authorization.session?.email !== ADMIN_EMAIL
+        ? 'Super Admin access is required.' : 'Invalid record.' }, authorization.session?.email !== ADMIN_EMAIL ? 403 : 400);
+    }
+    if (payload.action === 'extend' || payload.action === 'reissue' || consultation) {
+      const type = consultation ? payload.recordType : payload.action === 'extend' ? 'grant' : 'invitation';
+      const id = consultation ? payload.id : payload.action === 'extend' ? payload.grantId : payload.invitationId;
       if (typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id)) {
-        const store = payload.action === 'extend' ? await getGrants() : await getInvitations();
-        const record = await store.get(`${payload.action === 'extend' ? 'grant' : 'invitation'}:${id}`, { type: 'json' });
+        const store = type === 'grant' ? await getGrants() : await getInvitations();
+        const record = await store.get(`${type}:${id}`, { type: 'json' });
+        if (consultation && (!record || record.status === 'deleted')) return jsonResponse({ error: 'Record was not found.' }, 404);
         if (record && record.status !== 'deleted') {
-          const email = normalizeEmail(payload.action === 'extend' ? record.email : record.customerEmail);
-          if (!email && payload.action === 'reissue') {
+          const email = normalizeEmail(type === 'grant' ? record.email : record.customerEmail);
+          if (!email && (payload.action === 'reissue' || consultation)) {
             return jsonResponse({ error: 'Customer email is unavailable. Contact support.' }, 409);
           }
           if (email) {
             releaseCustomerLock = await acquireGuestCustomerLock(email, { ...dependencies, boundedCustomerLock: true });
             if (!releaseCustomerLock) return jsonResponse({ error: 'Catalog access is being updated. Please try again.' }, 409);
+            if (consultation) consultationEmail = email;
           }
         }
       }
     }
     await invalidateGuestAdminIndex(dependencies);
     try {
+      if (consultation) {
+        const store = payload.recordType === 'grant' ? await getGrants() : await getInvitations();
+        const key = `${payload.recordType}:${payload.id}`;
+        for (let attempt = 0; attempt < 10; attempt++) {
+          const current = await store.getWithMetadata(key, { type: 'json' });
+          const record = current?.data;
+          if (!record || record.status === 'deleted') return jsonResponse({ error: 'Record was not found.' }, 404);
+          if (record.id !== payload.id || !current.etag) throw new Error('Guest record metadata is invalid.');
+          if (normalizeEmail(payload.recordType === 'grant' ? record.email : record.customerEmail) !== consultationEmail) {
+            return jsonResponse({ error: 'The customer associated with this record changed. Refresh and retry.' }, 409);
+          }
+          if (payload.action === 'mark-awaiting-response' &&
+              (!isExpired(record, now()) || record.revokedAt || record.status === 'revoked' ||
+               (payload.recordType === 'grant' && ['pending', 'activating'].includes(record.status)) ||
+               (payload.recordType === 'invitation' && (record.status !== 'pending' || record.usedAt)))) {
+            return jsonResponse({ error: 'Only expired access or unused expired invitations can be marked.' }, 409);
+          }
+          if (payload.action === 'mark-awaiting-response' && isAwaitingResponse(record)) {
+            return jsonResponse({ error: 'This record is already awaiting a response.' }, 409);
+          }
+          if (payload.action === 'clear-awaiting-response' && !isAwaitingResponse(record)) {
+            return jsonResponse({ error: 'This record is not awaiting a response.' }, 409);
+          }
+          const { awaitingResponseAt: _previous, ...remaining } = record;
+          const updated = payload.action === 'mark-awaiting-response'
+            ? { ...remaining, awaitingResponseAt: now() } : remaining;
+          const changed = await store.setJSON(key, updated, { onlyIfMatch: current.etag });
+          if (changed.modified) return jsonResponse({ awaitingResponseAt: updated.awaitingResponseAt ?? null });
+        }
+        throw new Error('Guest consultation status conflicted repeatedly.');
+      }
       if (payload.action === 'retry-cleanup') {
         if (authorization.session?.email !== ADMIN_EMAIL) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
         if (!['grant', 'invitation'].includes(payload.recordType) ||
@@ -784,8 +906,9 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           const expiresAt = payload.duration === 'custom' ? customExpiration : getGrantExpiresAt(payload.duration, base);
           if (expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= base ||
               !Number.isFinite(new Date(expiresAt).getTime()))) return { invalid: true };
+          const { awaitingResponseAt: _awaitingResponseAt, ...remaining } = grant;
           return { reactivated: grant.expiresAt <= currentTime, grant: {
-            ...grant,
+            ...remaining,
             expiresAt,
             lastExtendedAt: now(),
             lastExtendedBy: authorization.session.email,
@@ -819,7 +942,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         }
         const [invitationStore, grantStore] = await Promise.all([getInvitations(), getGrants()]);
         const bulk = payload.action === 'delete-expired';
-        const invalidRecords = payload.all !== true && (!Array.isArray(payload.records) ||
+        const invalidRecords = payload.all !== true && (!Array.isArray(payload.records) || payload.records.length !== 1 ||
           payload.records.some(record => !record || !['grant', 'invitation'].includes(record.recordType) ||
             typeof record.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(record.id)));
         if (bulk && (!Number.isFinite(payload.asOf) || payload.asOf > now() ||
@@ -839,6 +962,9 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           protectedCount = rows.filter(row => isExpired(row, payload.asOf) && !row.canBulkDelete).length;
           candidates = rows
             .filter(row => row.canBulkDelete).map(({ recordType, id }) => ({ recordType, id }));
+          if (candidates.length > 1) {
+            return jsonResponse({ error: 'Refresh the administration page to delete records safely one at a time.' }, 409);
+          }
         } else {
           candidates = bulk
             ? [...new Map(payload.records.map(record => [`${record.recordType}:${record.id}`, record])).values()]
@@ -847,13 +973,14 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         let deleted = 0;
         const summary = {
           deleted: 0, skipped: protectedCount, failed: 0,
-          reasons: { protected: protectedCount, changed: 0, unprocessed: 0, cleanup: 0, storage: 0 }
+          reasons: { protected: protectedCount, changed: 0, unprocessed: 0, cleanup: 0, storage: 0 },
+          details: []
         };
         let grants;
         try {
           await verifyConditionalWrites(invitationStore);
           await verifyConditionalWrites(grantStore);
-          grants = await listStoreRecords(grantStore, 'grant:');
+          grants = bulk ? [] : await listStoreRecords(grantStore, 'grant:');
         } catch (error) {
           if (!bulk) throw error;
           console.error('Catalog guest deletion storage checks failed:', error);
@@ -862,11 +989,32 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           return jsonResponse({ ...summary, error: 'Storage checks failed; no records were deleted.' }, 503);
         }
         for (const [index, candidate] of candidates.entries()) {
+          let release;
           try {
             const original = await (candidate.recordType === 'grant' ? grantStore : invitationStore)
               .get(`${candidate.recordType}:${candidate.id}`, { type: 'json' });
             const grantId = candidate.recordType === 'grant' ? candidate.id : original?.grantId;
-            if (await deleteGuestRecord(invitationStore, grantStore, grants, candidate.recordType, candidate.id, bulk, authorization.session.email, now, payload.asOf)) {
+            const email = normalizeEmail(candidate.recordType === 'grant' ? original?.email : original?.customerEmail);
+            if (bulk && email) {
+              release = await acquireGuestCustomerLock(email, { ...dependencies, boundedCustomerLock: true });
+              if (!release) {
+                summary.skipped++;
+                summary.reasons.changed++;
+                summary.details.push({ ...candidate, reason: 'Customer access is being updated or its lock requires recovery. Retry or use Recover Customer Lock.' });
+                continue;
+              }
+              const latest = await (candidate.recordType === 'grant' ? grantStore : invitationStore)
+                .get(`${candidate.recordType}:${candidate.id}`, { type: 'json' });
+              if (latest && normalizeEmail(candidate.recordType === 'grant' ? latest.email : latest.customerEmail) !== email) {
+                summary.skipped++;
+                summary.reasons.changed++;
+                summary.details.push({ ...candidate, reason: 'The customer associated with this record changed. Refresh and review it.' });
+                continue;
+              }
+            }
+            if (bulk) grants = await listStoreRecords(grantStore, 'grant:', 10);
+            const skipInfo = {};
+            if (await deleteGuestRecord(invitationStore, grantStore, grants, candidate.recordType, candidate.id, bulk, authorization.session.email, now, payload.asOf, false, true, undefined, skipInfo)) {
               if (!bulk) deleted++;
               try {
                 if (grantId || (bulk && candidate.recordType === 'invitation')) {
@@ -880,6 +1028,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
             } else if (bulk) {
               summary.skipped++;
               summary.reasons.changed++;
+              summary.details.push({ ...candidate, reason: skipInfo.reason || 'The record changed and requires review.' });
             }
           } catch (error) {
             console.error('Catalog guest deletion failed:', error);
@@ -889,12 +1038,17 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
             if (bulk) {
               summary.failed++;
               summary.reasons[error.cleanupFailed || error.recordDeleted ? 'cleanup' : 'storage']++;
+              summary.details.push({ ...candidate, reason: error.cleanupFailed || error.recordDeleted
+                ? 'Access was invalidated, but Blob cleanup is incomplete. Retry using Clean Up Duplicates.'
+                : 'Deletion outcome could not be confirmed due to a storage error. Refresh and check Clean Up Duplicates.' });
               summary.reasons.unprocessed = candidates.length - index - 1;
               summary.skipped += summary.reasons.unprocessed;
               return jsonResponse({ ...summary, error: message }, 503);
             }
             if (error.recordDeleted) deleted++;
             return jsonResponse({ deleted, error: message }, 503);
+          } finally {
+            if (release) await release();
           }
         }
         return jsonResponse(bulk ? summary : { deleted });

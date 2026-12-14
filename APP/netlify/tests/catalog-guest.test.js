@@ -1225,9 +1225,15 @@ test('bulk deletion includes eligible records beyond the current page and preser
   const list = responseBody(await admin(makeEvent('GET')));
   assert.equal(list.entries.length, 25);
   assert.equal(list.bulkEligibleCount, 30);
-  const result = await admin(makeEvent('POST', { action: 'delete-expired', asOf: list.asOf, all: true, snapshotId: list.snapshotId }));
-  assert.equal(result.statusCode, 200);
-  assert.equal(responseBody(result).deleted, 30);
+  const preview = responseBody(await admin({
+    ...makeEvent('GET'), queryStringParameters: { expiredPreview: '1', snapshotId: list.snapshotId, asOf: String(list.asOf) }
+  }));
+  assert.equal(preview.candidates.length, 30);
+  for (const { id, recordType } of preview.candidates) {
+    const result = await admin(makeEvent('POST', { action: 'delete-expired', asOf: list.asOf, records: [{ id, recordType }] }));
+    assert.equal(result.statusCode, 200);
+    assert.equal(responseBody(result).deleted, 1);
+  }
   const after = responseBody(await admin(makeEvent('GET')));
   assert.equal(after.total, 1);
   assert.equal(after.entries[0].customerEmail, 'buyer30@example.com');
@@ -1250,7 +1256,35 @@ test('bulk deletion refuses a confirmation whose indexed snapshot has changed', 
     action: 'delete-expired', asOf: before.asOf, all: true, snapshotId: before.snapshotId
   }));
   assert.equal(result.statusCode, 409);
+  assert.equal((await admin({ ...makeEvent('GET'), queryStringParameters: {
+    expiredPreview: '1', snapshotId: before.snapshotId, asOf: String(before.asOf)
+  } })).statusCode, 409);
   assert.equal((await state.stores.invitations.get(`invitation:${id}`, { type: 'json' })).status, 'pending');
+});
+
+test('bulk preview rejects invalidated snapshots and reports malformed expired records', async () => {
+  const state = fixture();
+  const id = randomUUID();
+  await state.stores.invitations.setJSON(`invitation:${id}`, {
+    id, grantId: randomUUID(), customerEmail: 'valid@example.com',
+    duration: '7-days', status: 'pending', expiresAt: state.now - 1
+  });
+  await state.stores.invitations.setJSON('invitation:malformed', {
+    customerEmail: 'malformed@example.com', duration: '7-days', status: 'pending', expiresAt: state.now - 1
+  });
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
+  });
+  const list = responseBody(await admin(makeEvent('GET')));
+  const request = () => admin({ ...makeEvent('GET'), queryStringParameters: {
+    expiredPreview: '1', snapshotId: list.snapshotId, asOf: String(list.asOf)
+  } });
+  const preview = responseBody(await request());
+  assert.equal(preview.candidates.length, 1);
+  assert.equal(preview.skipped[0].id, 'unavailable');
+  assert.match(preview.skipped[0].reason, /identifier is invalid/);
+  await state.stores.index.setJSON('revision', { revision: randomUUID() });
+  assert.equal((await request()).statusCode, 409);
 });
 
 test('admin index is invalidated when an invitation is created or activated', async () => {
@@ -3224,10 +3258,11 @@ test('bulk deletion removes expired unused permanent invitations while preservin
   });
   const rows = responseBody(await admin(makeEvent('GET'))).entries;
   assert.equal(rows.filter(row => row.canBulkDelete).length, 3);
-  assert.equal(responseBody(await admin(makeEvent('POST', {
-    action: 'delete-expired', asOf: state.now,
-    records: rows.filter(row => row.canBulkDelete).map(({ recordType, id }) => ({ recordType, id }))
-  }))).deleted, 3);
+  for (const { recordType, id } of rows.filter(row => row.canBulkDelete)) {
+    assert.equal(responseBody(await admin(makeEvent('POST', {
+      action: 'delete-expired', asOf: state.now, records: [{ recordType, id }]
+    }))).deleted, 1);
+  }
   assert.equal((await state.stores.invitations.get(`invitation:${expired}`, { type: 'json' })).status, 'deleted');
   assert.equal((await state.stores.invitations.get(`invitation:${permanent}`, { type: 'json' })).status, 'deleted');
   assert.equal((await state.stores.invitations.get(`invitation:${invitationId}`, { type: 'json' })).status, 'deleted');
@@ -3287,7 +3322,7 @@ test('bulk deletion rebuilds the old index, removes expired invitation artifacts
   assert.equal(result.statusCode, 200);
   assert.deepEqual(responseBody(result), {
     deleted: 1, skipped: 1, failed: 0,
-    reasons: { protected: 1, changed: 0, unprocessed: 0, cleanup: 0, storage: 0 }
+    reasons: { protected: 1, changed: 0, unprocessed: 0, cleanup: 0, storage: 0 }, details: []
   });
   const marker = await state.stores.invitations.get(`invitation:${expiredInvitation.id}`, { type: 'json' });
   assert.equal(marker.status, 'deleted');
@@ -3332,19 +3367,22 @@ test('bulk cleanup reports an incomplete deletion and can retry the remaining ar
     if (key === `token:${hashToken(records[1].token)}`) throw new Error('simulated Blob failure');
     return remove(key);
   };
-  const result = await admin(makeEvent('POST', {
-    action: 'delete-expired', asOf: list.asOf, all: true, snapshotId: list.snapshotId
+  const post = id => admin(makeEvent('POST', {
+    action: 'delete-expired', asOf: list.asOf, records: [{ recordType: 'invitation', id }]
   }));
+  assert.equal(responseBody(await post(records[0].id)).deleted, 1);
+  const result = await post(records[1].id);
   assert.equal(result.statusCode, 503);
   const summary = responseBody(result);
-  assert.equal(summary.deleted, 1);
-  assert.equal(summary.skipped, 1);
+  assert.equal(summary.deleted, 0);
+  assert.equal(summary.skipped, 0);
   assert.equal(summary.failed, 1);
   assert.equal(summary.reasons.cleanup, 1);
-  assert.equal(summary.reasons.unprocessed, 1);
+  assert.match(summary.details[0].reason, /Blob cleanup is incomplete/);
   assert.equal((await state.stores.invitations.get(`invitation:${records[1].id}`, { type: 'json' })).cleanupPending, true);
   assert.equal((await state.stores.invitations.get(`invitation:${records[2].id}`, { type: 'json' })).status, 'pending');
-  assert.equal(responseBody(await admin(makeEvent('GET'))).total, 1);
+  assert.equal(responseBody(await post(records[2].id)).deleted, 1);
+  assert.equal(responseBody(await admin(makeEvent('GET'))).total, 0);
   state.stores.invitations.delete = remove;
   const preview = responseBody(await admin({ ...makeEvent('GET'), queryStringParameters: { cleanupPreview: '1' } }));
   assert.ok(preview.pendingCleanup.some(item => item.id === records[1].id));
@@ -3568,7 +3606,7 @@ test('a concurrent activation cannot resurrect a deleted invitation and duplicat
   assert.equal((await state.stores.invitations.get(key, { type: 'json' })).status, 'deleted');
 });
 
-test('bulk deletion prevents an in-flight activation of an expired permanent invitation', async () => {
+test('bulk deletion skips a locked in-flight activation of a permanent invitation', async () => {
   const state = fixture();
   const token = await createLegacyInvitation(state, 'permanent', 'buyer@example.com', 'sales@primelinedist.com', 'Taylor');
   const pointer = await state.stores.invitations.get(`token:${hashToken(token)}`, { type: 'json' });
@@ -3595,12 +3633,187 @@ test('bulk deletion prevents an in-flight activation of an expired permanent inv
   const result = await admin(makeEvent('POST', {
     action: 'delete-expired', asOf: list.asOf, all: true, snapshotId: list.snapshotId
   }));
-  assert.equal(responseBody(result).deleted, 1);
+  assert.equal(responseBody(result).deleted, 0);
+  assert.match(responseBody(result).details[0].reason, /lock requires recovery/);
   release();
-  assert.equal((await redemption).statusCode, 401);
-  assert.equal((await state.stores.invitations.get(key, { type: 'json' })).status, 'deleted');
-  assert.equal(await state.stores.grants.get(`grant:${invitation.grantId}`, { type: 'json' }), null);
-  assert.equal(await state.stores.invitations.get(`token:${hashToken(token)}`, { type: 'json' }), null);
+  assert.equal((await redemption).statusCode, 200);
+  assert.equal((await state.stores.invitations.get(key, { type: 'json' })).status, 'redeemed');
+  assert.equal((await state.stores.grants.get(`grant:${invitation.grantId}`, { type: 'json' })).status, 'active');
+});
+
+test('awaiting response protects expired access until cleared or extended without changing access', async () => {
+  const state = fixture();
+  const token = await inviteCustomer(state, '7-days');
+  const redeem = createCatalogGuestRedeemHandler(state.dependencies);
+  const initial = await redeem(makeEvent('POST', { purpose: 'invite', token }));
+  const cookies = initial.multiValueHeaders['Set-Cookie'].map(value => value.split(';')[0]).join('; ');
+  const pointer = await state.stores.invitations.get(`token:${hashToken(token)}`, { type: 'json' });
+  const invitation = await state.stores.invitations.get(`invitation:${pointer.invitationId}`, { type: 'json' });
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
+  });
+  const setFlag = action => admin(makeEvent('POST', { action, recordType: 'grant', id: invitation.grantId }));
+  assert.equal((await setFlag('mark-awaiting-response')).statusCode, 409);
+  state.setNow(state.now + 8 * 24 * 60 * 60 * 1000);
+  const before = await state.stores.grants.get(`grant:${invitation.grantId}`, { type: 'json' });
+  assert.equal(responseBody(await setFlag('mark-awaiting-response')).awaitingResponseAt, state.now);
+  const marked = await state.stores.grants.get(`grant:${invitation.grantId}`, { type: 'json' });
+  assert.deepEqual(marked, { ...before, awaitingResponseAt: state.now });
+  assert.equal((await createCatalogGuestSessionHandler(state.dependencies)(makeEvent('GET', undefined, cookies))).statusCode, 401);
+  const list = responseBody(await admin(makeEvent('GET')));
+  const entry = list.entries.find(row => row.id === invitation.grantId);
+  assert.equal(entry.status, 'awaiting-response');
+  assert.equal(entry.canExtend, true);
+  assert.equal(entry.canClearAwaiting, true);
+  assert.equal(entry.canBulkDelete, false);
+  assert.equal(entry.awaitingResponseAt, state.now);
+  assert.equal(responseBody(await admin({
+    ...makeEvent('GET'), queryStringParameters: { status: 'awaiting-response' }
+  })).total, 1);
+  const staff = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: 'staff@primelinedist.com' } })
+  });
+  const staffEntry = responseBody(await staff(makeEvent('GET'))).entries.find(row => row.id === invitation.grantId);
+  assert.equal(staffEntry.status, 'expired');
+  assert.equal(staffEntry.awaitingResponseAt, undefined);
+  const preview = responseBody(await admin({
+    ...makeEvent('GET'), queryStringParameters: { expiredPreview: '1', snapshotId: list.snapshotId, asOf: String(list.asOf) }
+  }));
+  assert.equal(preview.candidates.length, 0);
+  assert.match(preview.skipped[0].reason, /Awaiting Response/);
+  const skipped = responseBody(await admin(makeEvent('POST', {
+    action: 'delete-expired', asOf: state.now, records: [{ recordType: 'grant', id: invitation.grantId }]
+  })));
+  assert.equal(skipped.skipped, 1);
+  assert.match(skipped.details[0].reason, /Awaiting Response/);
+  assert.equal(responseBody(await setFlag('clear-awaiting-response')).awaitingResponseAt, null);
+  assert.equal((await state.stores.grants.get(`grant:${invitation.grantId}`, { type: 'json' })).expiresAt, before.expiresAt);
+  assert.equal(responseBody(await setFlag('mark-awaiting-response')).awaitingResponseAt, state.now);
+  const extended = await admin(makeEvent('POST', {
+    action: 'extend', grantId: invitation.grantId, duration: '7-days', notifyCustomer: false
+  }));
+  assert.equal(responseBody(extended).extended, true);
+  const after = await state.stores.grants.get(`grant:${invitation.grantId}`, { type: 'json' });
+  assert.equal(after.awaitingResponseAt, undefined);
+  assert.ok(after.expiresAt > state.now);
+  assert.equal(after.sharedBy, before.sharedBy);
+  assert.equal((await redeem(makeEvent('POST', { purpose: 'invite', token }))).statusCode, 200);
+});
+
+test('awaiting expired invitations survive automatic cleanup and clear on successful reissue', async () => {
+  const state = fixture();
+  const token = await createLegacyInvitation(state, 'permanent', 'buyer@example.com', 'sales@primelinedist.com', 'Taylor');
+  const pointer = await state.stores.invitations.get(`token:${hashToken(token)}`, { type: 'json' });
+  const invitation = await state.stores.invitations.get(`invitation:${pointer.invitationId}`, { type: 'json' });
+  state.setNow(state.now + GUEST_INVITATION_LIFETIME_MS + 1);
+  let sendInvitation = state.dependencies.sendInvitation;
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, sendInvitation: (...args) => sendInvitation(...args),
+    authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
+  });
+  assert.equal((await admin(makeEvent('POST', {
+    action: 'mark-awaiting-response', recordType: 'invitation', id: invitation.id
+  }))).statusCode, 200);
+  await createLegacyInvitation(state, '7-days', 'buyer@example.com', 'sales@primelinedist.com', 'Taylor');
+  const cleanup = responseBody(await admin({ ...makeEvent('GET'), queryStringParameters: { cleanupPreview: '1' } }));
+  assert.equal(cleanup.candidates.some(item => item.id === invitation.id), false);
+  const share = createCatalogStaffShareHandler(state.dependencies);
+  assert.equal((await share(makeEvent('POST', {
+    customerEmail: 'buyer@example.com', staffFullName: 'Taylor', duration: '7-days'
+  }))).statusCode, 200);
+  assert.equal((await state.stores.invitations.get(`invitation:${invitation.id}`, { type: 'json' })).awaitingResponseAt, state.now);
+  assert.ok(await state.stores.invitations.get(`token:${hashToken(token)}`, { type: 'json' }));
+  const allInvitations = await Promise.all((await state.stores.invitations.list({ prefix: 'invitation:' })).blobs
+    .map(blob => state.stores.invitations.get(blob.key, { type: 'json' })));
+  for (const other of allInvitations.filter(item => item.id !== invitation.id && item.status !== 'deleted')) {
+    await admin(makeEvent('POST', { action: 'delete', recordType: 'invitation', id: other.id }));
+  }
+  const originalSend = sendInvitation;
+  sendInvitation = async () => false;
+  assert.equal((await admin(makeEvent('POST', {
+    action: 'reissue', invitationId: invitation.id, duration: '1-month'
+  }))).statusCode, 502);
+  assert.equal((await state.stores.invitations.get(`invitation:${invitation.id}`, { type: 'json' })).awaitingResponseAt, state.now);
+  sendInvitation = originalSend;
+  assert.equal(responseBody(await admin(makeEvent('POST', {
+    action: 'reissue', invitationId: invitation.id, duration: '1-month'
+  }))).invited, true);
+  const old = await state.stores.invitations.get(`invitation:${invitation.id}`, { type: 'json' });
+  assert.equal(old.status, 'deleted');
+  assert.equal(old.awaitingResponseAt, undefined);
+  const replacementToken = emailToken(state.emails.at(-1), 'invite');
+  const replacementPointer = await state.stores.invitations.get(`token:${hashToken(replacementToken)}`, { type: 'json' });
+  const replacement = await state.stores.invitations.get(`invitation:${replacementPointer.invitationId}`, { type: 'json' });
+  assert.equal(replacement.sharedBy, 'sales@primelinedist.com');
+  assert.equal(replacement.awaitingResponseAt, undefined);
+  assert.equal((await createCatalogGuestRedeemHandler(state.dependencies)(
+    makeEvent('POST', { purpose: 'invite', token: replacementToken })
+  )).statusCode, 200);
+});
+
+test('awaiting response is restricted to Super Admin and never blocks individual deletion', async () => {
+  const state = fixture();
+  const id = randomUUID();
+  await state.stores.invitations.setJSON(`invitation:${id}`, {
+    id, grantId: randomUUID(), customerEmail: 'buyer@example.com',
+    duration: '7-days', status: 'pending', expiresAt: state.now - 1
+  });
+  const handler = email => createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email } })
+  });
+  const mark = { action: 'mark-awaiting-response', recordType: 'invitation', id };
+  assert.equal((await handler('staff@primelinedist.com')(makeEvent('POST', mark))).statusCode, 403);
+  assert.equal((await handler(ADMIN_EMAIL)(makeEvent('POST', mark))).statusCode, 200);
+  assert.equal(responseBody(await handler(ADMIN_EMAIL)(makeEvent('POST', {
+    action: 'delete', recordType: 'invitation', id
+  }))).deleted, 1);
+});
+
+test('duplicate cleanup excludes marked grants while still cleaning eligible duplicates', async () => {
+  const state = fixture();
+  const ids = [randomUUID(), randomUUID(), randomUUID()];
+  for (const [index, id] of ids.entries()) {
+    await state.stores.grants.setJSON(`grant:${id}`, {
+      id, invitationId: randomUUID(), email: 'buyer@example.com',
+      duration: '7-days', status: 'active', expiresAt: state.now - (index + 1)
+    });
+  }
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
+  });
+  assert.equal((await admin(makeEvent('POST', {
+    action: 'mark-awaiting-response', recordType: 'grant', id: ids[2]
+  }))).statusCode, 200);
+  const preview = responseBody(await admin({ ...makeEvent('GET'), queryStringParameters: { cleanupPreview: '1' } }));
+  assert.equal(preview.candidates.length, 1);
+  assert.notEqual(preview.candidates[0].id, ids[2]);
+  const result = await admin(makeEvent('POST', {
+    action: 'cleanup-duplicates', previewId: preview.previewId, customerEmail: 'buyer@example.com'
+  }));
+  assert.equal(responseBody(result).deleted, 1);
+  assert.equal((await state.stores.grants.get(`grant:${ids[2]}`, { type: 'json' })).awaitingResponseAt, state.now);
+  assert.equal((await state.stores.grants.get(`grant:${ids[2]}`, { type: 'json' })).status, 'active');
+});
+
+test('expired grants remain eligible when their original invitation requested permanent access', async () => {
+  const state = fixture();
+  const id = randomUUID();
+  const invitationId = randomUUID();
+  await state.stores.invitations.setJSON(`invitation:${invitationId}`, {
+    id: invitationId, grantId: id, duration: 'permanent', status: 'redeemed',
+    customerEmail: 'buyer@example.com', usedAt: state.now - 100, expiresAt: state.now - 1
+  });
+  await state.stores.grants.setJSON(`grant:${id}`, {
+    id, invitationId, email: 'buyer@example.com', duration: '7-days', status: 'active', expiresAt: state.now - 1
+  });
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
+  });
+  const list = responseBody(await admin(makeEvent('GET')));
+  assert.equal(list.entries[0].canBulkDelete, true);
+  assert.equal(responseBody(await admin(makeEvent('POST', {
+    action: 'delete-expired', asOf: state.now, records: [{ recordType: 'grant', id }]
+  }))).deleted, 1);
 });
 
 test('a failed concurrent reissue cannot restore a deleted invitation', async () => {

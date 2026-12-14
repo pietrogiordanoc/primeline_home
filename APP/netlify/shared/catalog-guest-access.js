@@ -334,7 +334,8 @@ export const createGuestSession = async (
   return { session, cookie: guestSessionCookie(sessionId, maxAge) };
 };
 
-export const listStoreRecords = async (store, prefix) => {
+export const listStoreRecords = async (store, prefix, concurrency = 1) => {
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw new Error('Invalid Blob read concurrency.');
   const result = store.list({ prefix, paginate: true });
   const blobs = [];
   if (result && typeof result[Symbol.asyncIterator] === 'function') {
@@ -344,9 +345,10 @@ export const listStoreRecords = async (store, prefix) => {
     blobs.push(...(page?.blobs || []));
   }
   const records = [];
-  for (const blob of blobs) {
-    const value = await store.get(blob.key, { type: 'json' });
-    if (value) records.push(value);
+  for (let index = 0; index < blobs.length; index += concurrency) {
+    const values = await Promise.all(blobs.slice(index, index + concurrency)
+      .map(blob => store.get(blob.key, { type: 'json' })));
+    records.push(...values.filter(Boolean));
   }
   return records;
 };
@@ -368,8 +370,8 @@ export const removeDeletedGuestArtifacts = async (invitation, grantId, dependenc
     (dependencies.getVerificationStore || getVerificationStore)()
   ]);
   const [sessions, verifications] = await Promise.all([
-    listStoreRecords(sessionStore, 'session:'),
-    listStoreRecords(verificationStore, `verification:${grantId}:`)
+    listStoreRecords(sessionStore, 'session:', 10),
+    listStoreRecords(verificationStore, `verification:${grantId}:`, 10)
   ]);
   for (const session of sessions) {
     if (session.grantId === grantId && UUID_PATTERN.test(session.id || '')) {

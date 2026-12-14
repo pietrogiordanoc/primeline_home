@@ -182,6 +182,48 @@ test('suppresses duplicate expirations while any normalized customer grant remai
   assert.ok(emails[0].key.endsWith(createHash('sha256').update(`later-invitation:${now - 1}`).digest('hex')));
 });
 
+test('awaiting response suppresses customer expiration reminders until the flag is cleared', async () => {
+  const now = Date.UTC(2026, 11, 1);
+  const grants = [
+    { id: 'older', invitationId: 'old-invitation', email: 'buyer@example.com', status: 'active', expiresAt: now - 100, awaitingResponseAt: now - 50 },
+    { id: 'later', invitationId: 'later-invitation', email: 'buyer@example.com', status: 'active', expiresAt: now - 1 }
+  ];
+  const emails = [];
+  const state = makeDependencies({
+    grants, now, sendExpirationEmail: async email => { emails.push(email); return { status: 'accepted' }; }
+  });
+  assert.equal((await notifyExpiredGuestInvitations(state.dependencies)).sent, 0);
+  assert.equal((await notifyExpiredGuestInvitations(state.dependencies)).sent, 0);
+  assert.equal(emails.length, 0);
+  const { awaitingResponseAt, ...cleared } = grants[0];
+  await state.grantStore.setJSON('grant:older', cleared);
+  assert.equal((await notifyExpiredGuestInvitations(state.dependencies)).sent, 1);
+  assert.equal((await notifyExpiredGuestInvitations(state.dependencies)).sent, 0);
+  assert.equal(emails.length, 1);
+});
+
+test('an awaiting expired invitation suppresses reminders after the customer lock is acquired', async () => {
+  const now = Date.UTC(2026, 11, 1);
+  const state = makeDependencies({
+    now,
+    grants: [{ id: 'expired', invitationId: 'used', email: 'buyer@example.com', status: 'active', expiresAt: now - 1 }],
+    invitations: [{ id: 'pending', customerEmail: 'buyer@example.com', status: 'pending', expiresAt: now - 5 }],
+    sendExpirationEmail: async () => { throw new Error('Unexpected email'); }
+  });
+  const initialList = state.dependencies.listRecords;
+  let invitationReads = 0;
+  state.dependencies.listRecords = async (store, prefix) => {
+    if (store === state.invitationStore && ++invitationReads === 2) {
+      await store.setJSON('invitation:pending', {
+        id: 'pending', customerEmail: 'buyer@example.com', status: 'pending',
+        expiresAt: now - 5, awaitingResponseAt: now
+      });
+    }
+    return initialList(store, prefix);
+  };
+  assert.equal((await notifyExpiredGuestInvitations(state.dependencies)).sent, 0);
+});
+
 test('does not report an older expiration as the loss of access after a later revocation', async () => {
   const now = Date.UTC(2026, 11, 1);
   const state = makeDependencies({

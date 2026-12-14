@@ -348,15 +348,18 @@ test('delete confirmation shows the unfiltered eligible count and prevents doubl
     document: { querySelector: element, querySelectorAll: () => [], createElement },
     fetch: async (url, options) => {
       requests.push(url);
+      if (options.method === 'GET' && url.includes('expiredPreview=1')) return { ok: true, json: async () => ({
+        candidates: [entries[0]],
+        skipped: [{ ...entries[1], reason: 'Protected by record-safety rules.' }]
+      }) };
       if (options.method === 'GET') return { ok: true, json: async () => ({
-        entries, asOf: 1700000000000, snapshotId: '11111111-1111-4111-8111-111111111111'
+        entries, isSuperAdmin: true, asOf: 1700000000000, snapshotId: '11111111-1111-4111-8111-111111111111'
       }) };
       posts++;
       await new Promise(resolve => { resolveDelete = resolve; });
       entries = entries.filter(entry => entry.id !== 'expired');
       return { ok: true, json: async () => ({
-        deleted: 1, skipped: 1, failed: 0,
-        reasons: { protected: 1, changed: 0, unprocessed: 0, cleanup: 0, storage: 0 }
+        deleted: 1, skipped: 0, failed: 0
       }) };
     }
   };
@@ -364,20 +367,22 @@ test('delete confirmation shows the unfiltered eligible count and prevents doubl
   await context.initialize();
   element('#guestAccessSearch').value = 'two@example.com';
   element('#guestAccessSearch').listeners.input();
-  element('#deleteExpiredGuests').listeners.click();
+  await element('#deleteExpiredGuests').listeners.click();
   assert.equal(element('#deleteGuestDialog').open, true);
+  assert.match(requests.at(-1), /refresh=1/);
   assert.equal(element('#deleteGuestTitle').textContent, 'Delete Records?');
   assert.match(element('#deleteGuestCount').textContent, /1 eligible record/);
   assert.match(element('#deleteGuestCount').textContent, /regardless of filters/);
   const first = element('#confirmDeleteGuests').listeners.click();
   await element('#confirmDeleteGuests').listeners.click();
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(posts, 1);
   assert.equal(element('#confirmDeleteGuests').disabled, true);
   resolveDelete();
   await first;
   assert.equal(element('#deleteGuestDialog').open, false);
   assert.match(element('#guestAccessStatus').textContent, /1 deleted, 1 skipped, 0 failed/);
-  assert.match(element('#guestAccessStatus').textContent, /record-safety rules/);
+  assert.match(element('#guestBulkResults').children[1].children[0].textContent, /record-safety rules/);
   assert.match(requests.at(-1), /refresh=1/);
   assert.equal(element('#guestAccessCount').textContent, '1 matching record(s).');
   await element('#reloadGuestAccess').listeners.click({ type: 'click' });
@@ -405,8 +410,64 @@ test('partial bulk deletion reports cleanup failure and refreshes the listing an
   let entries = [
     { id: 'one', status: 'expired', canBulkDelete: true, recordType: 'invitation' },
     { id: 'two', status: 'expired', canBulkDelete: true, recordType: 'invitation' },
-    { id: 'three', status: 'expired', canBulkDelete: true, recordType: 'invitation' }
+    { id: 'three', status: 'expired', canBulkDelete: true, recordType: 'invitation' },
+    { id: 'four', status: 'expired', canBulkDelete: true, recordType: 'invitation' }
   ];
+  const requests = [];
+  const posts = [];
+  const script = readFileSync(new URL('../../assets/js/catalog-guest-admin.js', import.meta.url), 'utf8')
+    .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
+  const context = {
+    document: { querySelector: element, querySelectorAll: () => [], createElement },
+    fetch: async (url, options) => {
+      requests.push(url);
+      if (options.method === 'GET' && url.includes('expiredPreview=1')) {
+        return { ok: true, json: async () => ({ candidates: [...entries], skipped: [] }) };
+      }
+      if (options.method === 'GET') return { ok: true, json: async () => ({
+        entries, isSuperAdmin: true, total: entries.length, asOf: 1700000000000,
+        snapshotId: '11111111-1111-4111-8111-111111111111'
+      }) };
+      const id = JSON.parse(options.body).records[0].id;
+      posts.push(id);
+      if (id === 'one' || id === 'three') {
+        entries = entries.filter(entry => entry.id !== id);
+        return { ok: true, json: async () => ({ deleted: 1, skipped: 0, failed: 0 }) };
+      }
+      if (id === 'two') {
+        entries = entries.filter(entry => entry.id !== id);
+        return { ok: false, status: 503, json: async () => ({
+          deleted: 0, skipped: 0, failed: 1,
+          details: [{ reason: 'Access invalidated; Blob cleanup is incomplete. Retry using Clean Up Duplicates.' }]
+        }) };
+      }
+      return { ok: true, json: async () => ({
+        deleted: 0, skipped: 1, failed: 0, details: [{ reason: 'Customer lock requires recovery.' }]
+      }) };
+    }
+  };
+  runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
+  await context.initialize();
+  await element('#deleteExpiredGuests').listeners.click();
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.match(element('#guestAccessStatus').textContent, /2 deleted, 1 skipped, 1 failed/);
+  const issues = element('#guestBulkResults').children[1].children.map(item => item.textContent);
+  assert.match(issues[0], /invalidated.*cleanup is incomplete.*Clean Up Duplicates/);
+  assert.match(issues[1], /lock requires recovery/);
+  assert.deepEqual(posts, ['one', 'two', 'three', 'four']);
+  assert.equal(element('#guestAccessStatus').classList.contains('is-error'), true);
+  assert.match(requests.at(-1), /refresh=1/);
+  assert.equal(element('#guestAccessCount').textContent, '1 matching record(s).');
+  assert.equal(element('#guestAccessList').children.length, 1);
+});
+
+test('awaiting response uses the existing menu, amber status, date and filter', async () => {
+  const elements = new Map();
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, createElement());
+    return elements.get(selector);
+  };
+  let marked = false;
   const requests = [];
   const script = readFileSync(new URL('../../assets/js/catalog-guest-admin.js', import.meta.url), 'utf8')
     .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
@@ -414,29 +475,122 @@ test('partial bulk deletion reports cleanup failure and refreshes the listing an
     document: { querySelector: element, querySelectorAll: () => [], createElement },
     fetch: async (url, options) => {
       requests.push(url);
-      if (options.method === 'GET') return { ok: true, json: async () => ({
-        entries, total: entries.length, asOf: 1700000000000,
-        snapshotId: '11111111-1111-4111-8111-111111111111'
-      }) };
-      entries = entries.filter(entry => entry.id === 'three');
-      return { ok: false, json: async () => ({
-        deleted: 1, skipped: 1, failed: 1,
-        reasons: { protected: 0, changed: 0, unprocessed: 1, cleanup: 1, storage: 0 },
-        error: 'Access was invalidated, but invitation cleanup failed.'
+      if (options.method === 'POST') {
+        const payload = JSON.parse(options.body);
+        marked = payload.action === 'mark-awaiting-response';
+        return { ok: true, json: async () => ({ awaitingResponseAt: marked ? 1700000000000 : null }) };
+      }
+      return { ok: true, json: async () => ({
+        isSuperAdmin: true, asOf: 1700000000100, snapshotId: '11111111-1111-4111-8111-111111111111',
+        bulkEligibleCount: marked ? 0 : 1, bulkReviewCount: 1, entries: [{
+          id: 'expired', invitationId: 'expired', customerEmail: 'buyer@example.com',
+          recordType: 'invitation', status: marked ? 'awaiting-response' : 'expired',
+          canDelete: true, canReissue: true, canMarkAwaiting: !marked, canClearAwaiting: marked,
+          canBulkDelete: !marked, awaitingResponseAt: marked ? 1700000000000 : undefined,
+          bulkBlockReason: marked ? 'Marked as Awaiting Response.' : null
+        }]
       }) };
     }
   };
   runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
   await context.initialize();
-  element('#deleteExpiredGuests').listeners.click();
+  let actions = menuActions(element('#guestAccessList').children[0]);
+  actions.find(button => button.textContent === 'Mark as Awaiting Response').listeners.click();
   await element('#confirmDeleteGuests').listeners.click();
-  assert.match(element('#guestAccessStatus').textContent, /1 deleted, 1 skipped, 1 failed/);
-  assert.match(element('#guestAccessStatus').textContent, /not processed after a failure/);
-  assert.match(element('#guestAccessStatus').textContent, /invalidated.*cleanup is incomplete.*Clean Up Duplicates/);
-  assert.equal(element('#guestAccessStatus').classList.contains('is-error'), true);
-  assert.match(requests.at(-1), /refresh=1/);
-  assert.equal(element('#guestAccessCount').textContent, '1 matching record(s).');
-  assert.equal(element('#guestAccessList').children.length, 1);
+  const row = element('#guestAccessList').children[0];
+  assert.equal(row.children[5].textContent, 'Expired · Awaiting Response');
+  assert.equal(row.children[5].className, 'guest-status-awaiting');
+  assert.match(row.children[5].children[0].textContent, /^Marked /);
+  assert.match(row.children[5].children[1].textContent, /Awaiting Response/);
+  actions = menuActions(row);
+  assert.ok(actions.some(button => button.textContent === 'Reissue invitation'));
+  assert.ok(actions.some(button => button.textContent === 'Delete Record'));
+  assert.ok(actions.some(button => button.textContent === 'Clear Awaiting Response'));
+  assert.equal(element('#deleteExpiredGuests').disabled, false);
+  element('#guestAccessStatusFilter').value = 'awaiting-response';
+  await element('#guestAccessStatusFilter').listeners.change();
+  assert.match(requests.at(-1), /status=awaiting-response/);
+  actions = menuActions(element('#guestAccessList').children[0]);
+  actions.find(button => button.textContent === 'Clear Awaiting Response').listeners.click();
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.equal(element('#guestAccessList').children[0].children[5].textContent, 'Expired');
+});
+
+test('bulk review explains protected records even when none can be deleted', async () => {
+  const elements = new Map();
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, createElement());
+    return elements.get(selector);
+  };
+  let posts = 0;
+  let isSuperAdmin = true;
+  const script = readFileSync(new URL('../../assets/js/catalog-guest-admin.js', import.meta.url), 'utf8')
+    .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
+  const context = {
+    document: { querySelector: element, querySelectorAll: () => [], createElement },
+    fetch: async (url, options) => {
+      if (options.method === 'POST') posts++;
+      if (url.includes('expiredPreview=1')) return { ok: true, json: async () => ({
+        candidates: [], skipped: [{ id: 'expired', recordType: 'grant',
+          customerEmail: 'buyer@example.com', reason: 'Marked as Awaiting Response.' }]
+      }) };
+      return { ok: true, json: async () => ({
+        isSuperAdmin, entries: [], bulkEligibleCount: 0, bulkReviewCount: 1,
+        asOf: 1700000000000, snapshotId: '11111111-1111-4111-8111-111111111111'
+      }) };
+    }
+  };
+  runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
+  await context.initialize();
+  assert.equal(element('#deleteExpiredGuests').disabled, false);
+  await element('#deleteExpiredGuests').listeners.click();
+  assert.match(element('#deleteGuestCount').textContent, /0 eligible/);
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.equal(posts, 0);
+  assert.match(element('#guestAccessStatus').textContent, /0 deleted, 1 skipped, 0 failed/);
+  assert.match(element('#guestBulkResults').children[1].children[0].textContent, /buyer@example.com.*Awaiting Response/);
+  isSuperAdmin = false;
+  await element('#reloadGuestAccess').listeners.click();
+  assert.equal(element('#guestBulkResults').hidden, true);
+  assert.equal(element('#guestBulkResults').children.length, 0);
+});
+
+test('bulk review refreshes an initially empty expired count before confirming', async () => {
+  const elements = new Map();
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, createElement());
+    return elements.get(selector);
+  };
+  let listCalls = 0;
+  let previewUrl = '';
+  const entry = { id: 'expired', recordType: 'invitation', status: 'expired', canBulkDelete: true };
+  const script = readFileSync(new URL('../../assets/js/catalog-guest-admin.js', import.meta.url), 'utf8')
+    .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
+  const context = {
+    document: { querySelector: element, querySelectorAll: () => [], createElement },
+    fetch: async (url, options) => {
+      if (url.includes('expiredPreview=1')) {
+        previewUrl = url;
+        return { ok: true, json: async () => ({ candidates: [entry], skipped: [] }) };
+      }
+      if (options.method === 'POST') return { ok: true, json: async () => ({ deleted: 1, skipped: 0, failed: 0 }) };
+      listCalls++;
+      const expired = listCalls === 2;
+      return { ok: true, json: async () => ({
+        isSuperAdmin: true, entries: expired ? [entry] : [], bulkEligibleCount: expired ? 1 : 0,
+        bulkReviewCount: expired ? 1 : 0, asOf: expired ? 1700000000001 : 1700000000000,
+        snapshotId: expired ? '22222222-2222-4222-8222-222222222222' : '11111111-1111-4111-8111-111111111111'
+      }) };
+    }
+  };
+  runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
+  await context.initialize();
+  assert.equal(element('#deleteExpiredGuests').disabled, false);
+  await element('#deleteExpiredGuests').listeners.click();
+  assert.match(element('#deleteGuestCount').textContent, /1 eligible/);
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.match(previewUrl, /asOf=1700000000001/);
+  assert.match(previewUrl, /snapshotId=22222222-2222-4222-8222-222222222222/);
 });
 
 test('all guest actions use accessible confirmations, preserve payloads and prevent duplicate submissions', async () => {

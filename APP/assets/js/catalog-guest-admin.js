@@ -1,5 +1,6 @@
 const guestAccessList = document.querySelector('#guestAccessList');
 const guestAccessStatus = document.querySelector('#guestAccessStatus');
+const guestBulkResults = document.querySelector('#guestBulkResults');
 const emptyGuestAccess = document.querySelector('#emptyGuestAccess');
 const reloadGuestAccess = document.querySelector('#reloadGuestAccess');
 const guestAccessSearch = document.querySelector('#guestAccessSearch');
@@ -50,6 +51,7 @@ let guestTotal = 0;
 let guestPage = 1;
 let guestPages = 0;
 let bulkEligibleCount = 0;
+let bulkReviewCount = 0;
 let loadSequence = 0;
 const pageCache = new Map();
 let sortKey = 'createdAt';
@@ -60,6 +62,7 @@ let actionTrigger = null;
 let historyTrigger = null;
 let historySequence = 0;
 let submitting = false;
+let preparingBulkReview = false;
 let cleanupSubmitting = false;
 let cleanupSequence = 0;
 let cleanupPlan = null;
@@ -113,7 +116,8 @@ const renderGuestEntries = () => {
   guestAccessPrevious.disabled = guestPage <= 1;
   guestAccessNext.disabled = guestPage >= guestPages;
   guestAccessPage.textContent = guestPages ? `Page ${guestPage} of ${guestPages}` : 'No pages';
-  deleteExpiredGuests.disabled = submitting || guestEntriesAsOf === null || !guestSnapshotId || bulkEligibleCount === 0;
+  deleteExpiredGuests.disabled = submitting || preparingBulkReview ||
+    guestEntriesAsOf === null || !guestSnapshotId || !isSuperAdmin;
   guestSortButtons.forEach((button) => {
     const active = button.dataset.guestSort === sortKey;
     if (active) button.parentElement.setAttribute('aria-sort', sortDirection);
@@ -132,12 +136,27 @@ const renderGuestEntries = () => {
       ['Access Duration', entry.duration],
       ['Created', Number.isFinite(entry.createdAt) ? formatExpiration(entry.createdAt) : '—'],
       ['Expiration', formatExpiration(entry.expiresAt)],
-      ['Status', entry.status ? `${entry.status[0].toUpperCase()}${entry.status.slice(1)}` : '—']
+      ['Status', entry.status === 'awaiting-response' ? 'Expired · Awaiting Response' :
+        entry.status ? `${entry.status[0].toUpperCase()}${entry.status.slice(1)}` : '—']
     ];
     values.forEach(([label, value]) => {
       const cell = document.createElement('td');
       cell.dataset.label = label;
       cell.textContent = value || '—';
+      if (label === 'Status' && entry.status === 'awaiting-response') cell.className = 'guest-status-awaiting';
+      if (label === 'Status' && entry.status === 'awaiting-response' && Number.isFinite(entry.awaitingResponseAt)) {
+        const detail = document.createElement('small');
+        detail.className = 'guest-status-detail';
+        detail.textContent = `Marked ${formatExpiration(entry.awaitingResponseAt)}`;
+        cell.append(detail);
+      }
+      if (label === 'Status' && ['expired', 'awaiting-response'].includes(entry.status) &&
+          !entry.canBulkDelete && entry.bulkBlockReason) {
+        const detail = document.createElement('small');
+        detail.className = 'guest-status-detail';
+        detail.textContent = `Bulk deletion: ${entry.bulkBlockReason}`;
+        cell.append(detail);
+      }
       row.append(cell);
     });
 
@@ -228,6 +247,22 @@ const renderGuestEntries = () => {
           allowDurationChange: isSuperAdmin,
           confirmLabel: 'Confirm Reissue',
           successMessage: 'A new invitation was sent.'
+        }, trigger);
+      }));
+    }
+    if (entry.canMarkAwaiting || entry.canClearAwaiting) {
+      const marking = entry.canMarkAwaiting;
+      actionGroup.append(menuButton(marking ? 'Mark as Awaiting Response' : 'Clear Awaiting Response', trigger => {
+        openGuestDialog({
+          payload: { action: marking ? 'mark-awaiting-response' : 'clear-awaiting-response',
+            recordType: entry.recordType, id: entry.id },
+          title: marking ? 'Mark as Awaiting Response?' : 'Clear Awaiting Response?',
+          message: marking
+            ? 'The access remains expired. Bulk deletion and expiration reminders are paused for this record.'
+            : 'This removes the consultation flag without renewing access.',
+          customerEmail: entry.customerEmail,
+          confirmLabel: marking ? 'Mark Awaiting Response' : 'Clear Awaiting Response',
+          successMessage: marking ? 'Marked as awaiting response.' : 'Awaiting Response cleared.'
         }, trigger);
       }));
     }
@@ -345,6 +380,10 @@ const loadGuestEntries = async (successMessage = '', refresh = false) => {
         credentials: 'same-origin',
         cache: 'no-store'
       });
+      if (response.status === 401 || response.status === 403) {
+        guestBulkResults.replaceChildren();
+        guestBulkResults.hidden = true;
+      }
       result = await response.json();
       if (!response.ok || !Array.isArray(result.entries) || result.entries.length > 25) {
         throw new Error(result.error || 'Catalog guest access could not be loaded.');
@@ -364,9 +403,14 @@ const loadGuestEntries = async (successMessage = '', refresh = false) => {
     guestPages = Number.isSafeInteger(result.pages) ? result.pages : Math.ceil(guestTotal / 25);
     bulkEligibleCount = Number.isSafeInteger(result.bulkEligibleCount) ? result.bulkEligibleCount
       : result.entries.filter(entry => entry.canBulkDelete).length;
+    bulkReviewCount = Number.isSafeInteger(result.bulkReviewCount) ? result.bulkReviewCount : bulkEligibleCount;
     cleanUpDuplicates.hidden = result.isSuperAdmin !== true;
     recoverCustomerLock.hidden = result.isSuperAdmin !== true;
     isSuperAdmin = result.isSuperAdmin === true;
+    if (!isSuperAdmin) {
+      guestBulkResults.replaceChildren();
+      guestBulkResults.hidden = true;
+    }
     refreshSharedByOptions(Array.isArray(result.salespeople) ? result.salespeople : result.entries.map(entry => entry.sharedBy));
     renderGuestEntries();
     setGuestAccessStatus(successMessage);
@@ -378,6 +422,7 @@ const loadGuestEntries = async (successMessage = '', refresh = false) => {
     guestTotal = 0;
     guestPages = 0;
     bulkEligibleCount = 0;
+    bulkReviewCount = 0;
     cleanUpDuplicates.hidden = true;
     recoverCustomerLock.hidden = true;
     isSuperAdmin = false;
@@ -395,7 +440,7 @@ const openGuestDialog = (action, trigger) => {
   deleteGuestTitle.textContent = action.title;
   deleteGuestCustomer.textContent = action.customerEmail ? `Customer: ${action.customerEmail}` : '';
   deleteGuestMessage.textContent = action.message;
-  deleteGuestCount.textContent = action.count ? `${action.count} eligible record(s). All eligible records are included, regardless of filters.` : '';
+  deleteGuestCount.textContent = action.count !== undefined ? `${action.count} eligible record(s). All eligible records are included, regardless of filters.` : '';
   confirmDeleteGuests.textContent = action.confirmLabel;
   confirmDeleteGuests.classList.toggle('is-danger', Boolean(action.destructive));
   sendRecoveryAfterReset.hidden = action.payload.action !== 'reset-devices';
@@ -426,6 +471,74 @@ const cancelGuestDialog = () => {
   if (actionTrigger?.isConnected) actionTrigger.focus();
   else guestAccessStatus.focus();
   actionTrigger = null;
+};
+
+const showBulkDetails = (issues) => {
+  guestBulkResults.replaceChildren();
+  guestBulkResults.hidden = issues.length === 0;
+  if (!issues.length) return;
+  const heading = document.createElement('p');
+  heading.textContent = 'Records requiring review:';
+  const list = document.createElement('ul');
+  issues.forEach(({ customerEmail, recordType, id, reason }) => {
+    const item = document.createElement('li');
+    item.textContent = `${customerEmail || 'Email unavailable'} · ${recordType} ${id}: ${reason}`;
+    list.append(item);
+  });
+  guestBulkResults.append(heading, list);
+};
+
+const deleteExpiredIndividually = async (payload) => {
+  showBulkDetails([]);
+  const query = `expiredPreview=1&snapshotId=${encodeURIComponent(payload.snapshotId)}&asOf=${encodeURIComponent(payload.asOf)}`;
+  const response = await fetch(`/api/admin/catalog-guests?${query}`, {
+    method: 'GET', credentials: 'same-origin', cache: 'no-store'
+  });
+  const preview = await response.json();
+  if (!response.ok || !Array.isArray(preview.candidates) || !Array.isArray(preview.skipped) ||
+      [...preview.candidates, ...preview.skipped].some(item => !item ||
+        typeof item.id !== 'string' || !['grant', 'invitation'].includes(item.recordType)) ||
+      preview.skipped.some(item => typeof item.reason !== 'string')) {
+    throw new Error(preview.error || 'Expired records could not be reviewed.');
+  }
+  const issues = [...preview.skipped];
+  let deleted = 0;
+  let skipped = preview.skipped.length;
+  let failed = 0;
+  for (const [index, item] of preview.candidates.entries()) {
+    guestActionProgress.textContent = `Processing ${index + 1} of ${preview.candidates.length}... Keep this page open.`;
+    try {
+      const request = await fetch('/api/admin/catalog-guests', {
+        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'delete-expired', asOf: payload.asOf,
+          records: [{ recordType: item.recordType, id: item.id }] })
+      });
+      if (request.status === 401 || request.status === 403) {
+        failed++;
+        issues.push({ ...item, reason: 'Administrator authorization is unavailable; refresh and sign in again.' });
+        for (const remaining of preview.candidates.slice(index + 1)) {
+          skipped++;
+          issues.push({ ...remaining, reason: 'Not processed because administrator authorization is unavailable.' });
+        }
+        break;
+      }
+      const result = await request.json();
+      if (request.ok && result.deleted === 1 && result.skipped === 0 && result.failed === 0) {
+        deleted++;
+      } else {
+        const reason = result.details?.[0]?.reason || result.error ||
+          'The deletion outcome could not be confirmed. Refresh and check Clean Up Duplicates.';
+        if (result.skipped === 1 && result.failed === 0) skipped++;
+        else failed++;
+        issues.push({ ...item, reason });
+      }
+    } catch (error) {
+      failed++;
+      issues.push({ ...item, reason: 'The deletion outcome could not be confirmed. Refresh and check Clean Up Duplicates before retrying.' });
+    }
+  }
+  showBulkDetails(issues);
+  return { deleted, skipped, failed };
 };
 
 const confirmGuestAction = async (sendLink = false) => {
@@ -473,6 +586,15 @@ const confirmGuestAction = async (sendLink = false) => {
   deleteGuestDialog.focus();
   let responseReceived = false;
   try {
+    if (isBulkDeletion) {
+      const result = await deleteExpiredIndividually(action.payload);
+      deleteGuestDialog.close();
+      pendingAction = null;
+      guestPage = 1;
+      await loadGuestEntries(`${result.deleted} deleted, ${result.skipped} skipped, ${result.failed} failed.`, true);
+      if (result.failed) guestAccessStatus.classList.toggle('is-error', true);
+      return;
+    }
     const response = await fetch('/api/admin/catalog-guests', {
       method: 'POST',
       credentials: 'same-origin',
@@ -481,12 +603,7 @@ const confirmGuestAction = async (sendLink = false) => {
     });
     const result = await response.json();
     responseReceived = true;
-    const bulkSummaryValid = isBulkDeletion &&
-      [result.deleted, result.skipped, result.failed, ...['protected', 'changed', 'unprocessed', 'cleanup', 'storage']
-        .map(reason => result.reasons?.[reason])]
-        .every(count => Number.isSafeInteger(count) && count >= 0);
-    if ((!response.ok && !bulkSummaryValid) ||
-        (isDeletion && !Number.isInteger(result.deleted)) || (isBulkDeletion && !bulkSummaryValid)) {
+    if (!response.ok || (isDeletion && !Number.isInteger(result.deleted))) {
       const count = Number.isInteger(result.deleted) ? `${result.deleted} record(s) deleted. ` : '';
       throw new Error(`${count}${result.error || (isDeletion ? 'Records could not be deleted.' : 'Catalog access could not be updated.')}`);
     }
@@ -494,15 +611,11 @@ const confirmGuestAction = async (sendLink = false) => {
     pendingAction = null;
     let message = isDeletion ? `${result.deleted} record(s) deleted.` : action.successMessage;
     let emailError = false;
-    if (isBulkDeletion) {
-      message = `${result.deleted} deleted, ${result.skipped} skipped, ${result.failed} failed.`;
-      if (result.reasons.protected) message += ` ${result.reasons.protected} skipped due to access or record-safety rules.`;
-      if (result.reasons.changed) message += ` ${result.reasons.changed} skipped because the record changed or is no longer eligible.`;
-      if (result.reasons.unprocessed) message += ` ${result.reasons.unprocessed} not processed after a failure.`;
-      if (result.reasons.cleanup) message += ` ${result.reasons.cleanup} access record(s) invalidated, but Blob cleanup is incomplete; retry using Clean Up Duplicates.`;
-      if (result.reasons.storage) message += ` ${result.reasons.storage} deletion outcome(s) could not be confirmed due to a storage error; refresh and check Clean Up Duplicates before retrying.`;
-      if (!response.ok && result.failed === 0 && result.error) message += ` ${result.error}`;
-      emailError = !response.ok || result.failed > 0;
+    if (action.payload.action === 'mark-awaiting-response' && !Number.isFinite(result.awaitingResponseAt)) {
+      throw new Error('Consultation status could not be confirmed. Refresh before retrying.');
+    }
+    if (action.payload.action === 'clear-awaiting-response' && result.awaitingResponseAt !== null) {
+      throw new Error('Consultation status could not be confirmed. Refresh before retrying.');
     }
     if (action.payload.action === 'reissue') {
       if (result.invited !== true) throw new Error('Invitation status could not be confirmed. Refresh before retrying.');
@@ -704,16 +817,28 @@ export const initializeCatalogGuestAdmin = async () => {
       event.preventDefault();
       closeDuplicateCleanup();
     });
-    deleteExpiredGuests.addEventListener('click', () => {
-      if (bulkEligibleCount && guestEntriesAsOf !== null && guestSnapshotId) {
+    deleteExpiredGuests.addEventListener('click', async () => {
+      if (submitting || preparingBulkReview || !isSuperAdmin) return;
+      preparingBulkReview = true;
+      deleteExpiredGuests.disabled = true;
+      try {
+        await loadGuestEntries('', true);
+        if (guestEntriesAsOf === null || !guestSnapshotId) return;
+        if (!bulkReviewCount) {
+          setGuestAccessStatus('No expired records remain to review.');
+          return;
+        }
         openGuestDialog({
           payload: { action: 'delete-expired', asOf: guestEntriesAsOf, all: true, snapshotId: guestSnapshotId },
           title: 'Delete Records?',
-          message: 'Are you sure you want to permanently delete these records? This action cannot be undone.',
+          message: 'Delete eligible expired records one at a time. Keep this page open until processing finishes. This action cannot be undone.',
           count: bulkEligibleCount,
           confirmLabel: 'Confirm Delete',
           destructive: true
         }, deleteExpiredGuests);
+      } finally {
+        preparingBulkReview = false;
+        renderGuestEntries();
       }
     });
     cancelDeleteGuests.addEventListener('click', cancelGuestDialog);

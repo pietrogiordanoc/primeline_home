@@ -176,6 +176,7 @@
                 <option value="active">Active</option>
                 <option value="pending">Pending</option>
                 <option value="expired">Expired</option>
+                <option value="awaiting-response">Expired · Awaiting Response</option>
                 <option value="revoked">Revoked</option>
               </select>
             </label>
@@ -216,6 +217,7 @@
             <button class="admin-secondary-button" id="guestAccessNext" type="button" disabled>Next</button>
           </div>
           <p class="admin-config-status" id="guestAccessStatus" role="status" aria-live="polite" tabindex="-1"></p>
+          <div class="guest-bulk-results" id="guestBulkResults" aria-label="Bulk deletion details" hidden></div>
         </div>
       </section>
     </section>

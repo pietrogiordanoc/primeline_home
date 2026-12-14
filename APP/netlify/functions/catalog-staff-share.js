@@ -34,6 +34,7 @@ const retirePendingInvitation = async (invitationStore, grantStore, invitation, 
   const current = await invitationStore.getWithMetadata(key, { type: 'json' });
   if (!current || current.data?.status === 'deleted') return;
   if (!current.etag || current.data.status !== 'pending' || current.data.usedAt ||
+      Number.isFinite(current.data.awaitingResponseAt) ||
       current.data.grantId !== invitation.grantId) {
     throw new Error('Pending invitation changed during cleanup.');
   }
@@ -55,7 +56,7 @@ const retirePendingInvitation = async (invitationStore, grantStore, invitation, 
 const retirePendingInvitations = async (invitations, invitationStore, grantStore, now, dependencies) => {
   let failed = false;
   for (const invitation of invitations) {
-    if (invitation.status !== 'pending' || invitation.usedAt) continue;
+    if (invitation.status !== 'pending' || invitation.usedAt || Number.isFinite(invitation.awaitingResponseAt)) continue;
     try {
       await retirePendingInvitation(invitationStore, grantStore, invitation, now, dependencies);
     } catch (error) {

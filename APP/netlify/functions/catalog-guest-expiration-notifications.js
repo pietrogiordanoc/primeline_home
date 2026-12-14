@@ -181,8 +181,8 @@ export const notifyExpiredGuestInvitations = async (dependencies = {}) => {
     (dependencies.getExpirationNotificationStore || (() => getStore(NOTIFICATION_STORE)))()
   ]);
   const [invitations, grants] = await Promise.all([
-    (dependencies.listRecords || listStoreRecords)(invitationStore, 'invitation:'),
-    (dependencies.listRecords || listStoreRecords)(grantStore, 'grant:')
+    (dependencies.listRecords || listStoreRecords)(invitationStore, 'invitation:', 10),
+    (dependencies.listRecords || listStoreRecords)(grantStore, 'grant:', 10)
   ]);
   const invitationsById = new Map(invitations.map(invitation => [invitation.id, invitation]));
   const summary = { sent: 0, failed: 0, unknown: 0 };
@@ -203,12 +203,18 @@ export const notifyExpiredGuestInvitations = async (dependencies = {}) => {
       continue;
     }
     try {
-      const latestGrants = (await (dependencies.listRecords || listStoreRecords)(grantStore, 'grant:'))
+      const latestGrants = (await (dependencies.listRecords || listStoreRecords)(grantStore, 'grant:', 10))
         .filter(item => normalizeEmail(item.email) === email && item.status !== 'deleted');
       const currentTime = now();
       const grant = findExpiration(latestGrants, currentTime);
       if (!grant) continue;
-      const invitation = invitationsById.get(grant.invitationId);
+      const latestInvitations = (await (dependencies.listRecords || listStoreRecords)(invitationStore, 'invitation:', 10))
+        .filter(item => normalizeEmail(item.customerEmail) === email && item.status !== 'deleted');
+      if ([...latestGrants, ...latestInvitations].some(item =>
+        Number.isFinite(item.awaitingResponseAt) && !item.revokedAt && item.status !== 'revoked' &&
+        isExpiredTimestamp(item.expiresAt, currentTime))) continue;
+      const invitation = latestInvitations.find(item => item.id === grant.invitationId) ||
+        invitationsById.get(grant.invitationId);
       const history = latestGrants.map(item => {
         const owner = normalizeEmail(item.sharedBy) || 'Not recorded';
         const expiration = item.expiresAt === null ? 'No expiration' :
