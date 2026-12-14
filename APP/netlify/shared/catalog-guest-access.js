@@ -116,6 +116,56 @@ export const claimGuestToken = async (claimKey, getClaimStore = getGuestClaimSto
 export const hashEmail = (email) => hashValue(email);
 export const hashDeviceId = (deviceId) => createHash('sha256').update(deviceId).digest('hex');
 
+const CUSTOMER_LOCK_RECOVERY_WAIT_MS = 10 * 60 * 1000;
+
+export const acquireGuestCustomerLock = async (email, dependencies = {}) => {
+  const normalized = normalizeEmail(email);
+  if (!normalized) throw new Error('A valid customer email is required for catalog coordination.');
+  const store = await (dependencies.getInvitationStore || getInvitationStore)();
+  const key = `customer-share-lock:${hashEmail(normalized)}`;
+  const owner = createId();
+  const bounded = dependencies.boundedCustomerLock === true &&
+    (dependencies.hasBoundedFunctionRuntime || (() => Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME)))();
+  const lock = { owner, createdAt: (dependencies.now || Date.now)(), bounded };
+  let result = await store.setJSON(key, lock, { onlyIfNew: true });
+  if (!result?.modified) {
+    const current = await store.getWithMetadata(key, { type: 'json' });
+    if (current?.data?.state !== 'released' || !current.etag) return null;
+    result = await store.setJSON(key, lock, { onlyIfMatch: current.etag });
+    if (!result?.modified) return null;
+  }
+  return async () => {
+    try {
+      const current = await store.getWithMetadata(key, { type: 'json' });
+      if (current?.data?.owner !== owner || !current.etag) throw new Error('Catalog customer lock ownership changed.');
+      const released = await store.setJSON(key, { state: 'released' }, { onlyIfMatch: current.etag });
+      if (!released?.modified) throw new Error('Catalog customer lock release conflicted.');
+    } catch (error) {
+      console.error('Catalog customer lock could not be released; administrator recovery is required.', error);
+    }
+  };
+};
+
+export const recoverGuestCustomerLock = async (email, dependencies = {}) => {
+  const normalized = normalizeEmail(email);
+  if (!normalized) return { error: 'Enter a valid customer email.', status: 400 };
+  if (!(dependencies.hasBoundedFunctionRuntime || (() => Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME)))()) {
+    return { error: 'Lock recovery is available only in the bounded production function runtime.', status: 503 };
+  }
+  const store = await (dependencies.getInvitationStore || getInvitationStore)();
+  const key = `customer-share-lock:${hashEmail(normalized)}`;
+  const current = await store.getWithMetadata(key, { type: 'json' });
+  if (!current || current.data?.state === 'released') return { recovered: false };
+  if (!current.etag || current.data?.bounded !== true || typeof current.data?.owner !== 'string' ||
+      !Number.isFinite(current.data?.createdAt) ||
+      (dependencies.now || Date.now)() - current.data.createdAt < CUSTOMER_LOCK_RECOVERY_WAIT_MS) {
+    return { error: 'The lock is too recent or cannot be verified. Try again later or contact support.', status: 409 };
+  }
+  const released = await store.setJSON(key, { state: 'released' }, { onlyIfMatch: current.etag });
+  if (!released?.modified) return { error: 'The lock changed. Try again.', status: 409 };
+  return { recovered: true };
+};
+
 export const normalizeStaffFullName = (value) => {
   if (typeof value !== 'string') return '';
   const name = value.trim().replace(/\s+/g, ' ');
@@ -298,6 +348,60 @@ export const listStoreRecords = async (store, prefix) => {
     if (value) records.push(value);
   }
   return records;
+};
+
+export const removeDeletedGuestArtifacts = async (invitation, grantId, dependencies = {}) => {
+  if (!/^[0-9a-f-]{36}$/i.test(grantId || '')) throw new Error('Guest grant identifier is invalid.');
+  const [invitationStore, sessionStore, verificationStore] = await Promise.all([
+    (dependencies.getInvitationStore || getInvitationStore)(),
+    (dependencies.getGuestSessionStore || getGuestSessionStore)(),
+    (dependencies.getVerificationStore || getVerificationStore)()
+  ]);
+  if (invitation?.tokenHash && /^[0-9a-f]{64}$/.test(invitation.tokenHash)) {
+    const key = `token:${invitation.tokenHash}`;
+    const pointer = await invitationStore.get(key, { type: 'json' });
+    if (pointer?.invitationId === invitation.id) await invitationStore.delete(key);
+  }
+  const [sessions, verifications] = await Promise.all([
+    listStoreRecords(sessionStore, 'session:'),
+    listStoreRecords(verificationStore, `verification:${grantId}:`)
+  ]);
+  for (const session of sessions) {
+    if (session.grantId === grantId && UUID_PATTERN.test(session.id || '')) {
+      const key = `session:${session.id}`;
+      const current = await sessionStore.get(key, { type: 'json' });
+      if (current?.grantId === grantId) await sessionStore.delete(key);
+    }
+  }
+  for (const verification of verifications) {
+    if (verification.grantId !== grantId || !/^[0-9a-f]{64}$/.test(verification.tokenHash || '')) continue;
+    const tokenKey = `token:${verification.tokenHash}`;
+    const pointer = await verificationStore.get(tokenKey, { type: 'json' });
+    if (pointer?.grantId === grantId) await verificationStore.delete(tokenKey);
+    await verificationStore.delete(`verification:${grantId}:${verification.tokenHash}`);
+  }
+};
+
+export const completeGuestArtifactCleanup = async (invitationId, grantId, dependencies = {}) => {
+  const [invitationStore, grantStore] = await Promise.all([
+    (dependencies.getInvitationStore || getInvitationStore)(),
+    (dependencies.getGrantStore || getGrantStore)()
+  ]);
+  for (const [store, key] of [
+    [invitationStore, `invitation:${invitationId}`],
+    [grantStore, `grant:${grantId}`]
+  ]) {
+    if (key.endsWith(':undefined') || key.endsWith(':null')) continue;
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const current = await store.getWithMetadata(key, { type: 'json' });
+      if (!current || !current.data?.cleanupPending) break;
+      if (current.data.status !== 'deleted' || !current.etag) throw new Error('Guest cleanup marker is invalid.');
+      const { cleanupPending, cleanupWatermark, tokenHash, ...marker } = current.data;
+      const updated = await store.setJSON(key, marker, { onlyIfMatch: current.etag });
+      if (updated?.modified) break;
+      if (attempt === 9) throw new Error('Guest cleanup marker conflicted repeatedly.');
+    }
+  }
 };
 
 export const checkGuestRateLimit = async (key, maxRequests, windowMs, now = Date.now) => {

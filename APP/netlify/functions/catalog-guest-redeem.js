@@ -4,6 +4,7 @@ import { tryInvalidateGuestAdminIndex } from '../shared/catalog-guest-admin-inde
 import {
   GUEST_DURATIONS,
   GUEST_DEVICE_COOKIE_MAX_AGE_SECONDS,
+  acquireGuestCustomerLock,
   authorizeGuestDevice,
   createId,
   getActiveGrant,
@@ -41,8 +42,24 @@ const redeemInvitation = async (token, event, dependencies, now) => {
   let grant = await grantStore.get(`grant:${invitation.grantId}`, { type: 'json' });
   const mayActivate = (invitation.status === 'pending' && !invitation.usedAt) ||
     (invitation.status === 'activating' && invitation.usedAt);
-  if (mayActivate) await tryInvalidateGuestAdminIndex(dependencies);
+  let releaseLock;
+  if (mayActivate) {
+    for (let attempt = 0; attempt < 20 && !releaseLock; attempt++) {
+      releaseLock = await acquireGuestCustomerLock(invitation.customerEmail, { ...dependencies, boundedCustomerLock: true });
+      if (!releaseLock && attempt < 19) await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    if (!releaseLock) return jsonResponse({ error: 'Catalog access is being updated. Please try again.' }, 409);
+  }
   try {
+    if (mayActivate) {
+      invitationRecord = await invitationStore.getWithMetadata(invitationKey, { type: 'json' });
+      invitation = invitationRecord?.data;
+      if (!invitation || invitation.tokenHash !== hash || !isGuestDuration(invitation.duration)) {
+        return jsonResponse({ error: 'This invitation is invalid or has expired.' }, 401);
+      }
+      grant = await grantStore.get(`grant:${invitation.grantId}`, { type: 'json' });
+      await tryInvalidateGuestAdminIndex(dependencies);
+    }
     if (invitation.status === 'pending' && !invitation.usedAt) {
       if (!Number.isFinite(invitation.expiresAt) || invitation.expiresAt <= now()) {
         return jsonResponse({ error: 'This invitation is invalid or has expired.' }, 401);
@@ -98,6 +115,7 @@ const redeemInvitation = async (token, event, dependencies, now) => {
     }
   } finally {
     if (mayActivate) await tryInvalidateGuestAdminIndex(dependencies);
+    if (releaseLock) await releaseLock();
   }
 
   const device = await (dependencies.authorizeDevice || authorizeGuestDevice)(grant.id, event, {

@@ -11,6 +11,8 @@ const guestAccessPrevious = document.querySelector('#guestAccessPrevious');
 const guestAccessNext = document.querySelector('#guestAccessNext');
 const guestAccessPage = document.querySelector('#guestAccessPage');
 const deleteExpiredGuests = document.querySelector('#deleteExpiredGuests');
+const cleanUpDuplicates = document.querySelector('#cleanUpDuplicates');
+const recoverCustomerLock = document.querySelector('#recoverCustomerLock');
 const deleteGuestDialog = document.querySelector('#deleteGuestDialog');
 const deleteGuestTitle = document.querySelector('#deleteGuestTitle');
 const deleteGuestCustomer = document.querySelector('#deleteGuestCustomer');
@@ -21,6 +23,8 @@ const extendAccessDuration = document.querySelector('#extendAccessDuration');
 const extendAccessDate = document.querySelector('#extendAccessDate');
 const extendAccessDateLabel = document.querySelector('#extendAccessDateLabel');
 const extendNotifyCustomer = document.querySelector('#extendNotifyCustomer');
+const recoverCustomerLockOptions = document.querySelector('#recoverCustomerLockOptions');
+const recoverCustomerLockEmail = document.querySelector('#recoverCustomerLockEmail');
 const guestActionProgress = document.querySelector('#guestActionProgress');
 const cancelDeleteGuests = document.querySelector('#cancelDeleteGuests');
 const confirmDeleteGuests = document.querySelector('#confirmDeleteGuests');
@@ -29,6 +33,12 @@ const resetHistoryDialog = document.querySelector('#resetHistoryDialog');
 const resetHistoryCustomer = document.querySelector('#resetHistoryCustomer');
 const resetHistoryList = document.querySelector('#resetHistoryList');
 const closeResetHistory = document.querySelector('#closeResetHistory');
+const duplicateCleanupDialog = document.querySelector('#duplicateCleanupDialog');
+const duplicateCleanupSummary = document.querySelector('#duplicateCleanupSummary');
+const duplicateCleanupPreview = document.querySelector('#duplicateCleanupPreview');
+const duplicateCleanupProgress = document.querySelector('#duplicateCleanupProgress');
+const cancelDuplicateCleanup = document.querySelector('#cancelDuplicateCleanup');
+const confirmDuplicateCleanup = document.querySelector('#confirmDuplicateCleanup');
 const guestSortButtons = document.querySelectorAll('[data-guest-sort]');
 let guestEntries = [];
 let guestEntriesAsOf = null;
@@ -47,6 +57,9 @@ let actionTrigger = null;
 let historyTrigger = null;
 let historySequence = 0;
 let submitting = false;
+let cleanupSubmitting = false;
+let cleanupSequence = 0;
+let cleanupPlan = null;
 
 const setGuestAccessStatus = (message, isError = false) => {
   guestAccessStatus.textContent = message;
@@ -345,6 +358,8 @@ const loadGuestEntries = async (successMessage = '', refresh = false) => {
     guestPages = Number.isSafeInteger(result.pages) ? result.pages : Math.ceil(guestTotal / 25);
     bulkEligibleCount = Number.isSafeInteger(result.bulkEligibleCount) ? result.bulkEligibleCount
       : result.entries.filter(entry => entry.canBulkDelete).length;
+    cleanUpDuplicates.hidden = result.isSuperAdmin !== true;
+    recoverCustomerLock.hidden = result.isSuperAdmin !== true;
     refreshSharedByOptions(Array.isArray(result.salespeople) ? result.salespeople : result.entries.map(entry => entry.sharedBy));
     renderGuestEntries();
     setGuestAccessStatus(successMessage);
@@ -356,6 +371,8 @@ const loadGuestEntries = async (successMessage = '', refresh = false) => {
     guestTotal = 0;
     guestPages = 0;
     bulkEligibleCount = 0;
+    cleanUpDuplicates.hidden = true;
+    recoverCustomerLock.hidden = true;
     renderGuestEntries();
     setGuestAccessStatus(`${successMessage ? `${successMessage} ` : ''}${error.message || 'Catalog guest access could not be loaded.'}`, true);
   } finally {
@@ -375,6 +392,8 @@ const openGuestDialog = (action, trigger) => {
   confirmDeleteGuests.classList.toggle('is-danger', Boolean(action.destructive));
   sendRecoveryAfterReset.hidden = action.payload.action !== 'reset-devices';
   extendAccessOptions.hidden = action.payload.action !== 'extend';
+  recoverCustomerLockOptions.hidden = action.payload.action !== 'recover-customer-lock';
+  recoverCustomerLockEmail.value = '';
   extendAccessDuration.value = '7-days';
   extendNotifyCustomer.checked = true;
   extendAccessDate.value = '';
@@ -410,6 +429,15 @@ const confirmGuestAction = async (sendLink = false) => {
       action.payload.date = extendAccessDate.value;
     }
   }
+  if (action.payload.action === 'recover-customer-lock') {
+    const email = normalizeEmail(recoverCustomerLockEmail.value);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+      guestActionProgress.textContent = 'Enter a valid customer email.';
+      recoverCustomerLockEmail.focus();
+      return;
+    }
+    action.payload.customerEmail = email;
+  }
   const isDeletion = action.payload.action === 'delete' || action.payload.action === 'delete-expired';
   submitting = true;
   confirmDeleteGuests.disabled = true;
@@ -437,6 +465,10 @@ const confirmGuestAction = async (sendLink = false) => {
     pendingAction = null;
     let message = isDeletion ? `${result.deleted} record(s) deleted.` : action.successMessage;
     let emailError = false;
+    if (action.payload.action === 'recover-customer-lock') {
+      if (typeof result.recovered !== 'boolean') throw new Error('Lock recovery status could not be confirmed.');
+      message = result.recovered ? 'Interrupted customer lock recovered.' : 'No interrupted customer lock was found.';
+    }
     if (action.payload.action === 'reset-devices') {
       if (result.devicesReset !== true) throw new Error('Reset status could not be confirmed. Refresh the history before retrying.');
       if (result.emailStatus === 'accepted') message = 'Customer access reset. Access email accepted by Resend; delivery is not confirmed.';
@@ -496,8 +528,136 @@ const confirmGuestAction = async (sendLink = false) => {
   }
 };
 
+const getDuplicateCleanupPreview = async () => {
+  const response = await fetch('/api/admin/catalog-guests?cleanupPreview=1', {
+    method: 'GET', credentials: 'same-origin', cache: 'no-store'
+  });
+  const result = await response.json();
+  if (!response.ok || !Array.isArray(result.candidates) || !Array.isArray(result.pendingCleanup) ||
+      typeof result.previewId !== 'string') {
+    throw new Error(result.error || 'Cleanup preview could not be loaded.');
+  }
+  return result;
+};
+
+const openDuplicateCleanup = async () => {
+  if (cleanupSubmitting || duplicateCleanupDialog.open) return;
+  const sequence = ++cleanupSequence;
+  cleanupPlan = null;
+  duplicateCleanupSummary.textContent = 'Loading cleanup preview...';
+  duplicateCleanupPreview.replaceChildren();
+  duplicateCleanupProgress.textContent = '';
+  cancelDuplicateCleanup.textContent = 'Cancel';
+  confirmDuplicateCleanup.disabled = true;
+  duplicateCleanupDialog.showModal();
+  cancelDuplicateCleanup.focus();
+  try {
+    const plan = await getDuplicateCleanupPreview();
+    if (!duplicateCleanupDialog.open || sequence !== cleanupSequence) return;
+    cleanupPlan = plan;
+    duplicateCleanupSummary.textContent = `${plan.customerCount} customer(s), ${plan.recordCount} obsolete record(s), and ${plan.pendingCleanup.length} incomplete cleanup marker(s). ${plan.anonymizedRevocations} anonymous revocation marker(s) require manual review. Active access and valid pending links are preserved.`;
+    plan.candidates.forEach((candidate) => {
+      const item = document.createElement('div');
+      item.className = 'guest-cleanup-item';
+      item.textContent = `${candidate.email} · ${candidate.recordType} · expired ${formatExpiration(candidate.expiresAt)} · ${candidate.id}`;
+      duplicateCleanupPreview.append(item);
+    });
+    plan.pendingCleanup.forEach((candidate) => {
+      const item = document.createElement('div');
+      item.className = 'guest-cleanup-item';
+      item.textContent = `Incomplete cleanup: ${candidate.recordType} · ${candidate.id}`;
+      duplicateCleanupPreview.append(item);
+    });
+    confirmDuplicateCleanup.disabled = !plan.candidates.length && !plan.pendingCleanup.length;
+  } catch (error) {
+    if (duplicateCleanupDialog.open && sequence === cleanupSequence) {
+      duplicateCleanupSummary.textContent = error.message || 'Cleanup preview could not be loaded.';
+    }
+  }
+};
+
+const closeDuplicateCleanup = () => {
+  if (cleanupSubmitting) return;
+  cleanupSequence++;
+  cleanupPlan = null;
+  duplicateCleanupDialog.close();
+  cleanUpDuplicates.focus();
+};
+
+const confirmDuplicateCleanupAction = async () => {
+  if (cleanupSubmitting || !cleanupPlan) return;
+  const plan = cleanupPlan;
+  cleanupSubmitting = true;
+  confirmDuplicateCleanup.disabled = true;
+  cancelDuplicateCleanup.disabled = true;
+  duplicateCleanupDialog.setAttribute('aria-busy', 'true');
+  let deleted = 0;
+  let retried = 0;
+  const post = async payload => {
+    const response = await fetch('/api/admin/catalog-guests', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      if (Number.isInteger(result.deleted)) deleted += result.deleted;
+      throw new Error(result.error || 'Cleanup could not be completed.');
+    }
+    return result;
+  };
+  try {
+    for (const marker of plan.pendingCleanup) {
+      duplicateCleanupProgress.textContent = 'Retrying incomplete cleanup...';
+      const result = await post({ action: 'retry-cleanup', ...marker });
+      if (result.retried === true) retried++;
+      else if (result.retried !== false) throw new Error('Cleanup retry status could not be confirmed.');
+    }
+    const customers = [...new Set(plan.candidates.map(candidate => candidate.email))];
+    const processed = new Set();
+    for (const email of customers) {
+      duplicateCleanupProgress.textContent = `Cleaning ${email}...`;
+      const current = await getDuplicateCleanupPreview();
+      const remaining = plan.candidates.filter(candidate => !processed.has(candidate.email));
+      if (JSON.stringify(current.candidates) !== JSON.stringify(remaining)) {
+        throw new Error('Records changed. Review a new preview before continuing.');
+      }
+      const result = await post({ action: 'cleanup-duplicates', previewId: current.previewId, customerEmail: email });
+      if (!Number.isInteger(result.deleted)) throw new Error('Cleanup result could not be confirmed.');
+      deleted += result.deleted;
+      processed.add(email);
+    }
+    cleanupSubmitting = false;
+    closeDuplicateCleanup();
+    guestPage = 1;
+    await loadGuestEntries(`${deleted} obsolete record(s) deleted; ${retried} incomplete cleanup(s) retried.`, true);
+  } catch (error) {
+    cleanupPlan = null;
+    duplicateCleanupProgress.textContent = `At least ${deleted} record(s) deleted; ${retried} cleanup(s) confirmed. The last outcome may be unknown. ${error.message || 'Cleanup was incomplete.'} Close and review a new preview before retrying.`;
+    cancelDuplicateCleanup.textContent = 'Close';
+    await loadGuestEntries('', true);
+  } finally {
+    cleanupSubmitting = false;
+    cancelDuplicateCleanup.disabled = false;
+    duplicateCleanupDialog.removeAttribute('aria-busy');
+  }
+};
+
 export const initializeCatalogGuestAdmin = async () => {
   if (!initialized) {
+    cleanUpDuplicates.addEventListener('click', openDuplicateCleanup);
+    recoverCustomerLock.addEventListener('click', () => openGuestDialog({
+      payload: { action: 'recover-customer-lock', confirmed: true },
+      title: 'Recover Customer Lock?',
+      message: 'Recover a lock left by an interrupted request. Only verifiably bounded Netlify function locks older than 10 minutes can be recovered. Older unverified locks require support.',
+      confirmLabel: 'Recover Lock',
+      successMessage: 'Customer lock checked.'
+    }, recoverCustomerLock));
+    cancelDuplicateCleanup.addEventListener('click', closeDuplicateCleanup);
+    confirmDuplicateCleanup.addEventListener('click', confirmDuplicateCleanupAction);
+    duplicateCleanupDialog.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      closeDuplicateCleanup();
+    });
     deleteExpiredGuests.addEventListener('click', () => {
       if (bulkEligibleCount && guestEntriesAsOf !== null && guestSnapshotId) {
         openGuestDialog({

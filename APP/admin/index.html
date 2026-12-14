@@ -186,7 +186,11 @@
           </div>
           <div class="guest-access-toolbar">
             <p class="guest-access-count" id="guestAccessCount" role="status" aria-live="polite"></p>
-            <button class="admin-secondary-button" id="deleteExpiredGuests" type="button" disabled>Delete Expired Records</button>
+            <div class="guest-access-toolbar-actions">
+              <button class="admin-secondary-button" id="cleanUpDuplicates" type="button" hidden>Clean Up Duplicates</button>
+              <button class="admin-secondary-button" id="recoverCustomerLock" type="button" hidden>Recover Customer Lock</button>
+              <button class="admin-secondary-button" id="deleteExpiredGuests" type="button" disabled>Delete Expired Records</button>
+            </div>
           </div>
           <div class="admin-rules-table-wrap">
             <table class="admin-rules-table guest-access-table">
@@ -236,11 +240,28 @@
           <input id="extendAccessDate" type="date" hidden>
           <label class="guest-extension-notify"><input id="extendNotifyCustomer" type="checkbox" checked> Notify customer by email</label>
         </div>
+        <div class="guest-extension-options" id="recoverCustomerLockOptions" hidden>
+          <label for="recoverCustomerLockEmail">Customer email</label>
+          <input id="recoverCustomerLockEmail" type="email" maxlength="254" autocomplete="off">
+        </div>
         <p id="guestActionProgress" role="status" aria-live="polite"></p>
         <div class="admin-rule-editor-actions">
           <button class="admin-secondary-button" id="cancelDeleteGuests" type="button" autofocus>Cancel</button>
           <button class="admin-primary-button is-danger" id="confirmDeleteGuests" type="button">Confirm Delete</button>
           <button class="admin-primary-button" id="sendRecoveryAfterReset" type="button" hidden>Reset &amp; Send Access Link</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="admin-auth guest-action-dialog" id="duplicateCleanupDialog" aria-labelledby="duplicateCleanupTitle">
+      <div class="admin-auth-content">
+        <h1 id="duplicateCleanupTitle">Clean Up Duplicates</h1>
+        <p id="duplicateCleanupSummary" role="status" aria-live="polite"></p>
+        <div id="duplicateCleanupPreview"></div>
+        <p id="duplicateCleanupProgress" role="status" aria-live="polite"></p>
+        <div class="admin-rule-editor-actions">
+          <button class="admin-secondary-button" id="cancelDuplicateCleanup" type="button" autofocus>Cancel</button>
+          <button class="admin-primary-button is-danger" id="confirmDuplicateCleanup" type="button" disabled>Confirm Cleanup</button>
         </div>
       </div>
     </dialog>

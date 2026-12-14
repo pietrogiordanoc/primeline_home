@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { adaptNetlifyHandler } from '../shared/adapt-netlify-handler.js';
 import {
   ADMIN_EMAIL,
@@ -6,21 +7,25 @@ import {
 } from '../shared/admin-auth.js';
 import {
   GUEST_DURATIONS,
+  acquireGuestCustomerLock,
+  completeGuestArtifactCleanup,
   createId,
   createGuestInvitationRecord,
   escapeHtml,
-  getEmployeeProfile,
-  getEmployeeProfileStore,
   getGrantStore,
   getGrantExpiresAt,
   getInvitationStore,
+  getStore,
   getActiveGrant,
   getPublicBaseUrl,
   isGuestDuration,
+  hashEmail,
   jsonResponse,
   listStoreRecords,
   normalizeEmail,
   parseBody,
+  recoverGuestCustomerLock,
+  removeDeletedGuestArtifacts,
   sendCatalogInvitationEmail,
   sendGuestEmailWithResult,
   updateGuestGrant
@@ -28,7 +33,7 @@ import {
 import { createGuestVerification, removeGuestVerification, sendVerificationEmail } from '../shared/catalog-guest-verification.js';
 import { getGuestAdminIndexStore, invalidateGuestAdminIndex, loadGuestAdminIndex, tryInvalidateGuestAdminIndex } from '../shared/catalog-guest-admin-index.js';
 
-const sendAdminAccessEmails = async (selected, kind, grantStore, dependencies, now) => {
+export const sendAdminAccessEmails = async (selected, kind, grantStore, dependencies, now) => {
   const operationId = createId();
   const send = dependencies.sendAdminAccessEmail || sendGuestEmailWithResult;
   const sameGrant = grant => getActiveGrant(grant, now()) && grant.id === selected.id &&
@@ -134,6 +139,87 @@ const isExpired = (record, now) =>
 const isBulkDeletable = (record, now) =>
   isGuestDuration(record.duration) && record.duration !== 'permanent' &&
   isExpired(record, now);
+
+const recordExpirationWatermark = async (customerHash, expiresAt, dependencies) => {
+  if (!/^[0-9a-f]{64}$/.test(customerHash || '') || !Number.isFinite(expiresAt)) return;
+  const store = await (dependencies.getExpirationNotificationStore ||
+    (() => getStore('prime-line-guest-expiration-notifications')))();
+  const key = `customer-expiration:${customerHash}`;
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const previous = await store.getWithMetadata(key, { type: 'json' });
+    if (Number.isFinite(previous?.data?.expiresAt) && previous.data.expiresAt > expiresAt) return;
+    if (previous && !previous.etag) throw new Error('Expiration cleanup metadata is unavailable.');
+    const recorded = await store.setJSON(key, { expiresAt, status: 'unknown' },
+      previous ? { onlyIfMatch: previous.etag } : { onlyIfNew: true });
+    if (recorded?.modified) return;
+  }
+  throw new Error('Expiration cleanup safeguard conflicted repeatedly.');
+};
+
+const duplicateCleanupPlan = async (invitationStore, grantStore, now) => {
+  const [invitations, grants] = await Promise.all([
+    listStoreRecords(invitationStore, 'invitation:'),
+    listStoreRecords(grantStore, 'grant:')
+  ]);
+  const grantIds = new Set(grants.map(grant => grant.id));
+  const invitationsById = new Map(invitations.map(invitation => [invitation.id, invitation]));
+  const groups = new Map();
+  const groupFor = email => {
+    if (!groups.has(email)) groups.set(email, { grants: [], pending: [] });
+    return groups.get(email);
+  };
+  for (const grant of grants) {
+    const email = normalizeEmail(grant.email);
+    if (email && grant.status !== 'deleted') groupFor(email).grants.push(grant);
+  }
+  for (const invitation of invitations) {
+    const email = normalizeEmail(invitation.customerEmail);
+    if (email && invitation.status === 'pending' && !invitation.usedAt && !grantIds.has(invitation.grantId)) {
+      groupFor(email).pending.push(invitation);
+    }
+  }
+  const candidates = [];
+  for (const [email, group] of groups) {
+    if (group.grants.length + group.pending.length < 2) continue;
+    const active = group.grants.some(grant =>
+      !['pending', 'activating'].includes(grant.status) && getActiveGrant(grant, now));
+    const expired = group.grants.filter(grant =>
+      !['deleted', 'revoked', 'pending', 'activating'].includes(grant.status) &&
+      !grant.revokedAt && isBulkDeletable(grant, now))
+      .sort((a, b) => b.expiresAt - a.expiresAt || String(a.id).localeCompare(String(b.id)));
+    for (const grant of active ? expired : expired.slice(1)) {
+      if (!/^[0-9a-f-]{36}$/i.test(grant.id || '')) continue;
+      const invitation = invitationsById.get(grant.invitationId);
+      if (invitation && (invitation.grantId !== grant.id || normalizeEmail(invitation.customerEmail) !== email ||
+          !invitation.usedAt || invitation.duration === 'permanent')) continue;
+      if (group.grants.some(other => other.id !== grant.id && other.invitationId === grant.invitationId)) continue;
+      candidates.push({ email, recordType: 'grant', id: grant.id, expiresAt: grant.expiresAt, active });
+    }
+    const pending = group.pending.filter(invitation => Number.isFinite(invitation.expiresAt) && invitation.expiresAt <= now)
+      .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0) || String(a.id).localeCompare(String(b.id)));
+    const keepNewest = !group.grants.length && !group.pending.some(invitation => invitation.expiresAt > now);
+    for (const invitation of keepNewest ? pending.slice(1) : pending) {
+      if (!/^[0-9a-f-]{36}$/i.test(invitation.id || '') || !/^[0-9a-f-]{36}$/i.test(invitation.grantId || '')) continue;
+      candidates.push({ email, recordType: 'invitation', id: invitation.id, expiresAt: invitation.expiresAt, active });
+    }
+  }
+  candidates.sort((a, b) => a.email.localeCompare(b.email) || a.recordType.localeCompare(b.recordType) || a.id.localeCompare(b.id));
+  const pendingCleanup = [...grants.map(record => ({ record, recordType: 'grant' })),
+    ...invitations.map(record => ({ record, recordType: 'invitation' }))]
+    .filter(({ record }) => record.status === 'deleted' && record.cleanupPending &&
+      /^[0-9a-f-]{36}$/i.test(record.id || ''))
+    .map(({ record, recordType }) => ({ recordType, id: record.id }));
+  return {
+    candidates,
+    pendingCleanup,
+    previewId: createHash('sha256').update(JSON.stringify(candidates)).digest('hex'),
+    customerCount: new Set(candidates.map(candidate => candidate.email)).size,
+    recordCount: candidates.length,
+    anonymizedRevocations: [...grants, ...invitations].filter(record =>
+      record.status === 'deleted' && (record.revokedAt || record.wasRevoked) &&
+      !normalizeEmail(record.email || record.customerEmail) && !record.customerHash).length
+  };
+};
 
 const buildAdminRows = async (invitationStore, grantStore, now, isSuperAdmin) => {
   const invitations = await listStoreRecords(invitationStore, 'invitation:');
@@ -296,9 +382,10 @@ const queryAdminRows = (rows, query) => {
 };
 
 // Tombstones prevent an in-flight redemption from recreating a deleted grant.
-const deletionMarker = (record, administrator, now) => ({
+const deletionMarker = (record, administrator, now, markWatermark = true) => ({
   id: record.id,
   ...(record.invitationId ? { invitationId: record.invitationId } : {}),
+  ...(record.grantId ? { grantId: record.grantId } : {}),
   status: 'deleted',
   expiresAt: 0,
   deletedAt: now,
@@ -307,8 +394,22 @@ const deletionMarker = (record, administrator, now) => ({
   ...(record.duration ? { duration: record.duration } : {}),
   ...(Number.isFinite(record.createdAt) ? { createdAt: record.createdAt } : {}),
   ...(record.revokedAt ? { revokedAt: record.revokedAt, revokedBy: record.revokedBy || null } : {}),
+  ...((record.revokedAt || record.status === 'revoked' || record.wasRevoked) ? {
+    wasRevoked: true,
+    ...(normalizeEmail(record.email || record.customerEmail)
+      ? { customerHash: hashEmail(normalizeEmail(record.email || record.customerEmail)) }
+      : record.customerHash ? { customerHash: record.customerHash } : {})
+  } : {}),
   ...(record.reissuedAt ? { reissuedAt: record.reissuedAt } : {}),
-  ...(Array.isArray(record.deviceResetAudit) ? { deviceResetAudit: record.deviceResetAudit } : {})
+  ...(Array.isArray(record.deviceResetAudit) ? { deviceResetAudit: record.deviceResetAudit } : {}),
+  ...(record.tokenHash ? { tokenHash: record.tokenHash } : {}),
+  cleanupPending: true,
+  ...(markWatermark && normalizeEmail(record.email) ? {
+    cleanupWatermark: {
+      customerHash: hashEmail(normalizeEmail(record.email)),
+      expiresAt: record.revokedAt || (getActiveGrant(record, now) ? now : record.expiresAt)
+    }
+  } : {})
 });
 
 const verifyConditionalWrites = async (store) => {
@@ -377,7 +478,7 @@ const deleteIndividualInvitation = async (invitationStore, grantStore, grants, i
   }
 };
 
-const deleteGuestRecord = async (invitationStore, grantStore, grants, type, id, bulk, administrator, now, cutoff) => {
+const deleteGuestRecord = async (invitationStore, grantStore, grants, type, id, bulk, administrator, now, cutoff, avoidRevoked = false, markWatermark = true) => {
   if (!bulk && type === 'invitation') {
     return deleteIndividualInvitation(invitationStore, grantStore, grants, id, administrator, now);
   }
@@ -392,6 +493,7 @@ const deleteGuestRecord = async (invitationStore, grantStore, grants, type, id, 
       throw new Error('Guest record identifier is invalid.');
     }
     if (!current.etag) throw new Error('Guest record metadata is unavailable.');
+    if (avoidRevoked && (record.status === 'revoked' || record.revokedAt)) return false;
     if (bulk && !isBulkDeletable(record, Math.min(now(), cutoff))) return false;
 
     if (type === 'invitation') {
@@ -411,7 +513,7 @@ const deleteGuestRecord = async (invitationStore, grantStore, grants, type, id, 
       }
     }
 
-    const changed = await store.setJSON(key, deletionMarker(record, administrator, now()), { onlyIfMatch: current.etag });
+    const changed = await store.setJSON(key, deletionMarker(record, administrator, now(), markWatermark), { onlyIfMatch: current.etag });
     if (!changed.modified) continue;
 
     try {
@@ -420,7 +522,7 @@ const deleteGuestRecord = async (invitationStore, grantStore, grants, type, id, 
         for (let retry = 0; retry < 10; retry++) {
           const linked = await invitationStore.getWithMetadata(invitationKey, { type: 'json' });
           if (!linked) break;
-          if (linked.data.status === 'deleted') return false;
+          if (linked.data.status === 'deleted') break;
           if (!linked.etag) throw new Error('Guest invitation metadata is unavailable.');
           if (linked.data.id !== record.invitationId || linked.data.grantId !== record.id) {
             throw new Error('Guest invitation linkage changed during deletion.');
@@ -439,6 +541,43 @@ const deleteGuestRecord = async (invitationStore, grantStore, grants, type, id, 
     return true;
   }
   throw new Error('Guest record deletion conflicted repeatedly.');
+};
+
+const retryGuestArtifactCleanup = async (invitationStore, grantStore, type, id, administrator, now, dependencies) => {
+  const selected = await (type === 'grant' ? grantStore : invitationStore).get(`${type}:${id}`, { type: 'json' });
+  if (!selected || selected.status !== 'deleted') throw new Error('Deleted record was not found.');
+  const grantId = type === 'grant' ? id : selected.grantId;
+  const invitationId = type === 'invitation' ? id : selected.invitationId;
+  if (!/^[0-9a-f-]{36}$/i.test(grantId || '') ||
+      (invitationId && !/^[0-9a-f-]{36}$/i.test(invitationId))) {
+    throw new Error('Deleted record linkage is unavailable.');
+  }
+  const grant = await grantStore.get(`grant:${grantId}`, { type: 'json' });
+  if (grant && (grant.status !== 'deleted' || grant.id !== grantId ||
+      (invitationId && grant.invitationId !== invitationId))) {
+    throw new Error('Guest grant changed. Cleanup requires review.');
+  }
+  let invitation = invitationId ? await invitationStore.getWithMetadata(`invitation:${invitationId}`, { type: 'json' }) : null;
+  if (invitation && (invitation.data.id !== invitationId ||
+      (invitation.data.grantId && invitation.data.grantId !== grantId))) {
+    throw new Error('Guest invitation changed. Cleanup requires review.');
+  }
+  if (!selected.cleanupPending && !grant?.cleanupPending && !invitation?.data?.cleanupPending) return false;
+  if (invitation && invitation.data.status !== 'deleted') {
+    if (!grant || grant.status !== 'deleted' || invitation.data.grantId !== grantId || !invitation.etag) {
+      throw new Error('Guest invitation is still active. Cleanup requires review.');
+    }
+    const changed = await invitationStore.setJSON(`invitation:${invitationId}`,
+      deletionMarker(invitation.data, administrator, now()), { onlyIfMatch: invitation.etag });
+    if (!changed?.modified) throw new Error('Guest invitation changed. Cleanup requires review.');
+    invitation = await invitationStore.getWithMetadata(`invitation:${invitationId}`, { type: 'json' });
+  }
+  if (grant?.cleanupWatermark) {
+    await recordExpirationWatermark(grant.cleanupWatermark.customerHash, grant.cleanupWatermark.expiresAt, dependencies);
+  }
+  await removeDeletedGuestArtifacts(invitation?.data, grantId, dependencies);
+  await completeGuestArtifactCleanup(invitationId, grantId, dependencies);
+  return true;
 };
 
 export const createCatalogGuestAdminHandler = (dependencies = {}) => async (event) => {
@@ -464,10 +603,17 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
   const getInvitations = dependencies.getInvitationStore || getInvitationStore;
   const getGrants = dependencies.getGrantStore || getGrantStore;
   const now = dependencies.now || Date.now;
+  let releaseCustomerLock;
   try {
     if (method === 'GET') {
       const [invitationStore, grantStore] = await Promise.all([getInvitations(), getGrants()]);
       const query = event.queryStringParameters || {};
+      if (query.cleanupPreview === '1') {
+        if (authorization.session?.email !== ADMIN_EMAIL) {
+          return jsonResponse({ error: 'Super Admin access is required.' }, 403);
+        }
+        return jsonResponse(await duplicateCleanupPlan(invitationStore, grantStore, now()));
+      }
       if (query.history !== undefined) {
         if (authorization.session?.email !== ADMIN_EMAIL) {
           return jsonResponse({ error: 'Super Admin access is required.' }, 403);
@@ -495,13 +641,21 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         ['active', 'pending'].includes(row.status) && Number.isFinite(row.expiresAt) && row.expiresAt > asOf
           ? Math.min(next, row.expiresAt) : next, Infinity);
       const cacheForMs = Math.max(0, Math.min(60_000, snapshot.builtAt + 60_000 - asOf, nextExpiration - asOf));
-      return jsonResponse({ ...result, asOf, cacheForMs, snapshotId: snapshot.id });
+      return jsonResponse({ ...result, asOf, cacheForMs, snapshotId: snapshot.id,
+        isSuperAdmin: authorization.session?.email === ADMIN_EMAIL });
     }
 
     if (!isSameOrigin(event)) return jsonResponse({ error: 'Request could not be completed.' }, 403);
     const payload = (dependencies.parseBody || parseBody)(event, 5 * 1024 * 1024);
-    if (!payload || !['revoke', 'reissue', 'reset-devices', 'extend', 'resend-access', 'delete', 'delete-expired'].includes(payload.action)) {
+    if (!payload || !['revoke', 'reissue', 'reset-devices', 'extend', 'resend-access', 'delete', 'delete-expired', 'cleanup-duplicates', 'retry-cleanup', 'recover-customer-lock'].includes(payload.action)) {
       return jsonResponse({ error: 'Invalid request.' }, 400);
+    }
+
+    if (payload.action === 'recover-customer-lock') {
+      if (authorization.session?.email !== ADMIN_EMAIL) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
+      if (payload.confirmed !== true) return jsonResponse({ error: 'Confirm lock recovery first.' }, 400);
+      const result = await recoverGuestCustomerLock(payload.customerEmail, dependencies);
+      return result.error ? jsonResponse({ error: result.error }, result.status) : jsonResponse(result);
     }
 
     if (payload.action === 'resend-access') {
@@ -517,8 +671,78 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
       return jsonResponse(await sendAdminAccessEmails(grant, 'resent', grantStore, dependencies, now));
     }
 
+    if (payload.action === 'extend' || payload.action === 'reissue') {
+      const id = payload.action === 'extend' ? payload.grantId : payload.invitationId;
+      if (typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id)) {
+        const store = payload.action === 'extend' ? await getGrants() : await getInvitations();
+        const record = await store.get(`${payload.action === 'extend' ? 'grant' : 'invitation'}:${id}`, { type: 'json' });
+        if (record && record.status !== 'deleted') {
+          const email = normalizeEmail(payload.action === 'extend' ? record.email : record.customerEmail);
+          if (!email && payload.action === 'reissue') {
+            return jsonResponse({ error: 'Customer email is unavailable. Contact support.' }, 409);
+          }
+          if (email) {
+            releaseCustomerLock = await acquireGuestCustomerLock(email, { ...dependencies, boundedCustomerLock: true });
+            if (!releaseCustomerLock) return jsonResponse({ error: 'Catalog access is being updated. Please try again.' }, 409);
+          }
+        }
+      }
+    }
     await invalidateGuestAdminIndex(dependencies);
     try {
+      if (payload.action === 'retry-cleanup') {
+        if (authorization.session?.email !== ADMIN_EMAIL) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
+        if (!['grant', 'invitation'].includes(payload.recordType) ||
+            typeof payload.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(payload.id)) {
+          return jsonResponse({ error: 'Invalid cleanup record.' }, 400);
+        }
+        const [invitationStore, grantStore] = await Promise.all([getInvitations(), getGrants()]);
+        const retried = await retryGuestArtifactCleanup(invitationStore, grantStore, payload.recordType, payload.id,
+          authorization.session.email, now, dependencies);
+        return jsonResponse({ retried });
+      }
+      if (payload.action === 'cleanup-duplicates') {
+        if (authorization.session?.email !== ADMIN_EMAIL) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
+        if (typeof payload.previewId !== 'string' || !/^[0-9a-f]{64}$/.test(payload.previewId)) {
+          return jsonResponse({ error: 'Preview duplicate cleanup before confirming.' }, 400);
+        }
+        const email = normalizeEmail(payload.customerEmail);
+        if (!email) return jsonResponse({ error: 'Select a customer from the cleanup preview.' }, 400);
+        const [invitationStore, grantStore] = await Promise.all([getInvitations(), getGrants()]);
+        const plan = await duplicateCleanupPlan(invitationStore, grantStore, now());
+        if (plan.previewId !== payload.previewId) return jsonResponse({ error: 'Records changed. Preview cleanup again.' }, 409);
+        const candidates = plan.candidates.filter(candidate => candidate.email === email);
+        if (!candidates.length) return jsonResponse({ error: 'No eligible records remain for this customer.' }, 409);
+        await verifyConditionalWrites(invitationStore);
+        await verifyConditionalWrites(grantStore);
+        let deleted = 0;
+        const release = await acquireGuestCustomerLock(email, { ...dependencies, boundedCustomerLock: true });
+        if (!release) return jsonResponse({ deleted, error: 'Customer access is being updated. Preview again.' }, 409);
+        try {
+          const currentPlan = await duplicateCleanupPlan(invitationStore, grantStore, now());
+          if (JSON.stringify(currentPlan.candidates.filter(candidate => candidate.email === email)) !== JSON.stringify(candidates)) {
+            return jsonResponse({ deleted, error: 'Records changed. Preview cleanup again.' }, 409);
+          }
+          const grants = await listStoreRecords(grantStore, 'grant:');
+          for (const candidate of candidates) {
+            const removed = await deleteGuestRecord(
+              invitationStore, grantStore, grants, candidate.recordType, candidate.id,
+              candidate.recordType === 'grant', authorization.session.email, now, now(), true, candidate.active
+            );
+            if (!removed) return jsonResponse({ deleted, error: 'Records changed. Preview cleanup again.' }, 409);
+            deleted++;
+            await retryGuestArtifactCleanup(invitationStore, grantStore, candidate.recordType, candidate.id,
+              authorization.session.email, now, dependencies);
+          }
+        } catch (error) {
+          if (error.recordDeleted) deleted++;
+          console.error('Duplicate catalog cleanup could not be completed.', error);
+          return jsonResponse({ deleted, error: 'Cleanup was incomplete. Refresh and contact support.' }, 503);
+        } finally {
+          await release();
+        }
+        return jsonResponse({ deleted });
+      }
       if (payload.action === 'extend') {
         if (authorization.session?.email !== ADMIN_EMAIL) {
           return jsonResponse({ error: 'Super Admin access is required.' }, 403);
@@ -611,11 +835,22 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         let deleted = 0;
         for (const candidate of candidates) {
           try {
-            if (await deleteGuestRecord(invitationStore, grantStore, grants, candidate.recordType, candidate.id, bulk, authorization.session.email, now, payload.asOf)) deleted++;
+            const original = await (candidate.recordType === 'grant' ? grantStore : invitationStore)
+              .get(`${candidate.recordType}:${candidate.id}`, { type: 'json' });
+            const grantId = candidate.recordType === 'grant' ? candidate.id : original?.grantId;
+            if (await deleteGuestRecord(invitationStore, grantStore, grants, candidate.recordType, candidate.id, bulk, authorization.session.email, now, payload.asOf)) {
+              deleted++;
+              try {
+                if (grantId) await retryGuestArtifactCleanup(invitationStore, grantStore, candidate.recordType, candidate.id,
+                  authorization.session.email, now, dependencies);
+              } catch (error) {
+                throw Object.assign(new Error('Guest access was deleted but associated blobs could not be removed.', { cause: error }), { cleanupFailed: true });
+              }
+            }
           } catch (error) {
             if (error.recordDeleted) deleted++;
             console.error('Catalog guest deletion failed:', error);
-            const message = error.recordDeleted
+            const message = error.cleanupFailed || error.recordDeleted
               ? 'Access was invalidated, but invitation cleanup failed. Contact support.'
               : 'Some records could not be deleted. Refresh and try again.';
             return jsonResponse({ deleted, error: message }, 503);
@@ -730,11 +965,19 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           return jsonResponse({ error: 'This invitation cannot be reissued.' }, 409);
         }
         if (!previousRecord.etag) throw new Error('Guest invitation metadata is unavailable.');
-        const reissuerEmail = authorization.session?.email || ADMIN_EMAIL;
-        const reissuerProfile = await getEmployeeProfile(
-          reissuerEmail,
-          dependencies.getEmployeeProfileStore || getEmployeeProfileStore
-        );
+        const owner = normalizeEmail(previous.sharedBy);
+        if (!owner) return jsonResponse({ error: 'The original salesperson is unavailable. Contact support.' }, 409);
+        const customerEmail = normalizeEmail(previous.customerEmail);
+        const [otherInvitations, grants] = await Promise.all([
+          listStoreRecords(invitationStore, 'invitation:'),
+          listStoreRecords(await getGrants(), 'grant:')
+        ]);
+        if (grants.some(grant => normalizeEmail(grant.email) === customerEmail && getActiveGrant(grant, now())) ||
+            otherInvitations.some(invitation => invitation.id !== previous.id &&
+              normalizeEmail(invitation.customerEmail) === customerEmail &&
+              ['pending', 'activating'].includes(invitation.status) && invitation.expiresAt > now())) {
+          return jsonResponse({ error: 'Another valid catalog invitation or permission already exists.' }, 409);
+        }
         previous.status = 'reissued';
         previous.reissuedAt = now();
         const changed = await invitationStore.setJSON(key, previous, { onlyIfMatch: previousRecord.etag });
@@ -744,8 +987,8 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         const created = createGuestInvitationRecord({
           customerEmail: previous.customerEmail,
           duration: previous.duration,
-          sharedBy: reissuerProfile.email || reissuerEmail,
-          sharedByName: reissuerProfile.fullName,
+          sharedBy: owner,
+          sharedByName: previous.sharedByName,
           now: now()
         });
         created.invitation.tokenHash = created.tokenHash;
@@ -779,6 +1022,8 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
   } catch {
     console.error('Catalog guest administration could not be completed.');
     return jsonResponse({ error: 'Catalog guest access could not be processed.' }, 503);
+  } finally {
+    if (releaseCustomerLock) await releaseCustomerLock();
   }
 };
 

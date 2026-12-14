@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto';
 import { ADMIN_EMAIL } from '../shared/admin-auth.js';
 import {
+  acquireGuestCustomerLock,
   escapeHtml,
+  getActiveGrant,
   getGrantStore,
   getInvitationStore,
   getStore,
+  hashEmail,
   listStoreRecords,
   normalizeEmail,
   sendGuestEmailWithResult
@@ -15,7 +18,7 @@ const cleanLabel = (value) => typeof value === 'string'
   ? value.trim().replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').slice(0, 120)
   : '';
 
-const buildExpirationEmail = ({ customerName, customerEmail, salespersonName, salespersonEmail, expiresAt }) => {
+const buildExpirationEmail = ({ customerName, customerEmail, salespersonName, salespersonEmail, expiresAt, history }) => {
   const expirationDate = new Date(expiresAt).toISOString();
   const name = customerName || 'Not provided';
   const salesperson = [salespersonName, salespersonEmail ? `(${salespersonEmail})` : '']
@@ -26,13 +29,14 @@ const buildExpirationEmail = ({ customerName, customerEmail, salespersonName, sa
     ['Original salesperson', salesperson],
     ['Expiration date (UTC)', expirationDate]
   ];
-  const text = details.map(([label, value]) => `${label}: ${value}`).join('\n');
-  const html = `<div style="font-family:Arial,Helvetica,sans-serif;color:#17284d;"><h2>PDF Catalog invitation expired</h2><dl>${details
+  const historyText = history.join('\n');
+  const text = `${details.map(([label, value]) => `${label}: ${value}`).join('\n')}\n\nAccess history:\n${historyText}`;
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;color:#17284d;"><h2>PDF Catalog access expired</h2><dl>${details
     .map(([label, value]) => `<dt><strong>${escapeHtml(label)}</strong></dt><dd>${escapeHtml(value)}</dd>`)
-    .join('')}</dl></div>`;
+    .join('')}</dl><h3>Access history</h3><ul>${history.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul></div>`;
   return {
     to: ADMIN_EMAIL,
-    subject: `PDF Catalog invitation expired | ${customerEmail}`,
+    subject: `PDF Catalog access expired | ${customerEmail}`,
     text,
     html
   };
@@ -44,6 +48,23 @@ const getEventKey = (invitationId, expiresAt) => {
     storeKey: `expiration:${digest}`,
     idempotencyKey: `catalog-expiration/${digest}`
   };
+};
+
+const reserveCustomerExpiration = async (store, key, expiresAt) => {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const previous = await store.getWithMetadata(key, { type: 'json' });
+    if (Number.isFinite(previous?.data?.expiresAt) &&
+        (previous.data.expiresAt > expiresAt ||
+         (previous.data.expiresAt === expiresAt && ['sent', 'unknown'].includes(previous.data.status)))) return null;
+    if (previous && !previous.etag) throw new Error('Expiration notification metadata is unavailable.');
+    const reserved = await store.setJSON(key, { expiresAt, status: 'pending' },
+      previous ? { onlyIfMatch: previous.etag } : { onlyIfNew: true });
+    if (reserved?.modified) {
+      if (!reserved.etag) throw new Error('Expiration notification metadata is unavailable.');
+      return reserved.etag;
+    }
+  }
+  throw new Error('Expiration notification watermark conflicted repeatedly.');
 };
 
 const claimExpirationEvent = async (store, storeKey, invitationId, expiresAt, now) => {
@@ -116,7 +137,28 @@ const isExpiredTimestamp = (value, now) =>
   Number.isSafeInteger(value) && value >= 0 && value <= now &&
   Number.isFinite(new Date(value).getTime());
 
-const createEvent = (invitation, grant, invitationId, expiresAt) => {
+const isActivePermission = (grant, now) =>
+  !['pending', 'activating'].includes(grant.status) && getActiveGrant(grant, now);
+
+const findExpiration = (grants, now) => {
+  if (grants.some(grant => isActivePermission(grant, now))) return null;
+  const expired = grants.filter(grant =>
+    !['deleted', 'revoked', 'pending', 'activating'].includes(grant.status) && !grant.revokedAt &&
+    isExpiredTimestamp(grant.expiresAt, now)
+  ).sort((left, right) => right.expiresAt - left.expiresAt || String(left.id).localeCompare(String(right.id)));
+  if (!expired.length) return null;
+  const grant = expired[0];
+  if (grants.some(item => {
+    if (item.status === 'deleted' || (item.status !== 'revoked' && !item.revokedAt)) return false;
+    if (!Number.isFinite(item.revokedAt)) return true;
+    const revokedBeforeExpiration = item.expiresAt === null ||
+      (Number.isFinite(item.expiresAt) && item.revokedAt < item.expiresAt);
+    return revokedBeforeExpiration && item.revokedAt >= grant.expiresAt;
+  })) return null;
+  return grant;
+};
+
+const createEvent = (invitation, grant, invitationId, expiresAt, history) => {
   if (typeof invitationId !== 'string' || !invitationId) return null;
   const customerEmail = normalizeEmail(invitation?.customerEmail || grant?.email);
   if (!customerEmail) return null;
@@ -126,7 +168,8 @@ const createEvent = (invitation, grant, invitationId, expiresAt) => {
     customerName: cleanLabel(invitation?.customerName || grant?.customerName),
     customerEmail,
     salespersonName: cleanLabel(invitation?.sharedByName || grant?.sharedByName),
-    salespersonEmail: normalizeEmail(invitation?.sharedBy || grant?.sharedBy)
+    salespersonEmail: normalizeEmail(invitation?.sharedBy || grant?.sharedBy),
+    history
   };
 };
 
@@ -141,37 +184,62 @@ export const notifyExpiredGuestInvitations = async (dependencies = {}) => {
     (dependencies.listRecords || listStoreRecords)(invitationStore, 'invitation:'),
     (dependencies.listRecords || listStoreRecords)(grantStore, 'grant:')
   ]);
-  const grantsById = new Map(grants.map(grant => [grant.id, grant]));
   const invitationsById = new Map(invitations.map(invitation => [invitation.id, invitation]));
   const summary = { sent: 0, failed: 0, unknown: 0 };
-
-  const process = async (event) => {
-    if (!event) return;
-    const status = await sendExpirationNotification(notificationStore, event, dependencies, now);
-    if (Object.hasOwn(summary, status)) summary[status]++;
-  };
-
-  for (const invitation of invitations) {
-    if (['deleted', 'reissued', 'revoked'].includes(invitation.status)) continue;
-    let grant = null;
-    let expiresAt = invitation.expiresAt;
-    if (invitation.usedAt) {
-      grant = grantsById.get(invitation.grantId);
-      if (!grant || grant.id !== invitation.grantId || grant.invitationId !== invitation.id ||
-          grant.status === 'deleted' || grant.status === 'revoked' || grant.revokedAt) continue;
-      expiresAt = grant.expiresAt;
-    } else if (invitation.status !== 'pending') {
-      continue;
-    }
-    if (!isExpiredTimestamp(expiresAt, now())) continue;
-    await process(createEvent(invitation, grant, invitation.id, expiresAt));
+  const grantsByEmail = new Map();
+  for (const grant of grants) {
+    const email = normalizeEmail(grant.email);
+    if (!email || grant.status === 'deleted') continue;
+    if (!grantsByEmail.has(email)) grantsByEmail.set(email, []);
+    grantsByEmail.get(email).push(grant);
   }
 
-  for (const grant of grants) {
-    if ((grant.invitationId && invitationsById.has(grant.invitationId)) ||
-        grant.status === 'deleted' || grant.status === 'revoked' || grant.revokedAt ||
-        !isExpiredTimestamp(grant.expiresAt, now())) continue;
-    await process(createEvent(null, grant, grant.invitationId || grant.id, grant.expiresAt));
+  for (const [email, customerGrants] of grantsByEmail) {
+    if (!findExpiration(customerGrants, now())) continue;
+
+    const releaseLock = await acquireGuestCustomerLock(email, { ...dependencies, boundedCustomerLock: true });
+    if (!releaseLock) {
+      console.error('Catalog expiration notification deferred while customer access is being updated.');
+      continue;
+    }
+    try {
+      const latestGrants = (await (dependencies.listRecords || listStoreRecords)(grantStore, 'grant:'))
+        .filter(item => normalizeEmail(item.email) === email && item.status !== 'deleted');
+      const currentTime = now();
+      const grant = findExpiration(latestGrants, currentTime);
+      if (!grant) continue;
+      const invitation = invitationsById.get(grant.invitationId);
+      const history = latestGrants.map(item => {
+        const owner = normalizeEmail(item.sharedBy) || 'Not recorded';
+        const expiration = item.expiresAt === null ? 'No expiration' :
+          isExpiredTimestamp(item.expiresAt, Number.MAX_SAFE_INTEGER)
+            ? new Date(item.expiresAt).toISOString() : 'Not recorded';
+        const status = ['pending', 'activating'].includes(item.status) ? 'pending' :
+          item.revokedAt || item.status === 'revoked' ? 'revoked' :
+          isActivePermission(item, currentTime) ? 'active' : 'expired';
+        return `Grant ${cleanLabel(item.id) || 'unknown'}: ${status}; expires ${expiration}; salesperson ${owner}`;
+      });
+      const event = createEvent(invitation, grant, grant.invitationId || grant.id, grant.expiresAt, history);
+      if (!event || event.customerEmail !== email) continue;
+
+      const customerKey = `customer-expiration:${hashEmail(email)}`;
+      const watermarkEtag = await reserveCustomerExpiration(notificationStore, customerKey, event.expiresAt);
+      if (!watermarkEtag) continue;
+      const status = await sendExpirationNotification(notificationStore, event, dependencies, now);
+      const recorded = await notificationStore.setJSON(customerKey, {
+        expiresAt: event.expiresAt, status: status === 'skipped' ? 'unknown' : status
+      }, { onlyIfMatch: watermarkEtag });
+      if (!recorded?.modified) {
+        const current = await notificationStore.get(customerKey, { type: 'json' });
+        if (!Number.isFinite(current?.expiresAt) || current.expiresAt < event.expiresAt ||
+            (current.expiresAt === event.expiresAt && current.status !== 'unknown')) {
+          throw new Error('Expiration notification watermark could not be updated.');
+        }
+      }
+      if (Object.hasOwn(summary, status)) summary[status]++;
+    } finally {
+      await releaseLock();
+    }
   }
 
   return summary;

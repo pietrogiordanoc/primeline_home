@@ -51,6 +51,98 @@ const pageResponse = (url, entries) => {
   return { entries: rows.slice(0, 25), total: rows.length, pages: Math.ceil(rows.length / 25) };
 };
 
+test('duplicate cleanup previews all records and retries before confirmed per-customer deletion', async () => {
+  const elements = new Map();
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, createElement());
+    return elements.get(selector);
+  };
+  let candidates = [
+    { email: 'first@example.com', recordType: 'grant', id: 'first', expiresAt: 100, active: true },
+    { email: 'second@example.com', recordType: 'invitation', id: 'second', expiresAt: 100, active: false }
+  ];
+  let pending = [{ recordType: 'grant', id: 'retry' }];
+  const posts = [];
+  const script = readFileSync(new URL('../../assets/js/catalog-guest-admin.js', import.meta.url), 'utf8')
+    .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
+  const context = {
+    document: { querySelector: element, querySelectorAll: () => [], createElement },
+    fetch: async (url, options) => {
+      if (options.method === 'GET' && url.includes('cleanupPreview=1')) return {
+        ok: true, json: async () => ({
+          candidates, pendingCleanup: pending, previewId: 'snapshot',
+          customerCount: candidates.length, recordCount: candidates.length, anonymizedRevocations: 0
+        })
+      };
+      if (options.method === 'GET') return { ok: true, json: async () => ({ entries: [], isSuperAdmin: true }) };
+      const request = JSON.parse(options.body);
+      posts.push(request);
+      if (request.action === 'retry-cleanup') {
+        pending = [];
+        return { ok: true, json: async () => ({ retried: true }) };
+      }
+      candidates = candidates.filter(item => item.email !== request.customerEmail);
+      return { ok: true, json: async () => ({ deleted: 1 }) };
+    }
+  };
+  runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
+  await context.initialize();
+  assert.equal(element('#cleanUpDuplicates').hidden, false);
+  await element('#cleanUpDuplicates').listeners.click();
+  assert.match(element('#duplicateCleanupSummary').textContent, /2 obsolete record/);
+  assert.equal(element('#duplicateCleanupPreview').children.length, 3);
+  assert.equal(posts.length, 0);
+  element('#cancelDuplicateCleanup').listeners.click();
+  assert.equal(posts.length, 0);
+  await element('#cleanUpDuplicates').listeners.click();
+  await element('#confirmDuplicateCleanup').listeners.click();
+  assert.deepEqual(posts.map(item => item.action), ['retry-cleanup', 'cleanup-duplicates', 'cleanup-duplicates']);
+  assert.deepEqual(posts.slice(1).map(item => item.customerEmail), ['first@example.com', 'second@example.com']);
+  assert.match(element('#guestAccessStatus').textContent, /2 obsolete record/);
+});
+
+test('cleanup stops if the preview changes, and recovery requires a valid customer email', async () => {
+  const elements = new Map();
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, createElement());
+    return elements.get(selector);
+  };
+  let candidates = [{ email: 'first@example.com', recordType: 'grant', id: 'first', expiresAt: 100, active: true }];
+  const posts = [];
+  const script = readFileSync(new URL('../../assets/js/catalog-guest-admin.js', import.meta.url), 'utf8')
+    .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
+  const context = {
+    document: { querySelector: element, querySelectorAll: () => [], createElement },
+    fetch: async (url, options) => {
+      if (options.method === 'GET' && url.includes('cleanupPreview=1')) return {
+        ok: true, json: async () => ({
+          candidates, pendingCleanup: [], previewId: 'snapshot',
+          customerCount: candidates.length, recordCount: candidates.length, anonymizedRevocations: 0
+        })
+      };
+      if (options.method === 'GET') return { ok: true, json: async () => ({ entries: [], isSuperAdmin: true }) };
+      posts.push(JSON.parse(options.body));
+      return { ok: true, json: async () => ({ recovered: true }) };
+    }
+  };
+  runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
+  await context.initialize();
+  await element('#cleanUpDuplicates').listeners.click();
+  candidates = [...candidates, { email: 'other@example.com', recordType: 'grant', id: 'other', expiresAt: 100, active: true }];
+  await element('#confirmDuplicateCleanup').listeners.click();
+  assert.equal(posts.length, 0);
+  assert.match(element('#duplicateCleanupProgress').textContent, /records changed/i);
+  element('#cancelDuplicateCleanup').listeners.click();
+  element('#recoverCustomerLock').listeners.click();
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.equal(posts.length, 0);
+  assert.match(element('#guestActionProgress').textContent, /valid customer email/i);
+  element('#recoverCustomerLockEmail').value = ' Buyer@Example.com ';
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.deepEqual(posts[0], { action: 'recover-customer-lock', confirmed: true, customerEmail: 'buyer@example.com' });
+  assert.match(element('#guestAccessStatus').textContent, /lock recovered/i);
+});
+
 test('pagination loads pages on demand, reuses cached pages, and reload invalidates the cache', async () => {
   const elements = new Map();
   const element = selector => {

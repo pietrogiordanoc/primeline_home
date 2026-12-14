@@ -231,6 +231,11 @@ shareCatalogForm.addEventListener('submit', async (event) => {
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'The invitation could not be sent.');
+    if (result.existingAccess && !result.invited) {
+      throw new Error(result.emailStatus === 'failed'
+        ? 'Access was preserved or extended, but the access email was not sent.'
+        : 'Access was preserved or extended, but the access email outcome is unknown. Contact Super Admin before retrying.');
+    }
     const customerEmail = document.querySelector('#customerEmail').value.trim();
     const duration = document.querySelector('#guestDuration').selectedOptions[0].textContent;
     document.querySelector('#customerEmail').value = '';
@@ -242,10 +247,15 @@ shareCatalogForm.addEventListener('submit', async (event) => {
     cancelShareCatalog.hidden = true;
     submitButton.hidden = true;
     doneShareCatalog.hidden = false;
-    shareCatalogSuccessMessage.textContent = result.notificationsSent === false
-      ? `The catalog invitation was sent to ${customerEmail} with ${duration} access. One or more internal notifications could not be sent.`
-      : `The catalog invitation was sent to ${customerEmail} with ${duration} access.`;
-    shareCatalogSuccess.classList.toggle('is-warning', result.notificationsSent === false);
+    const sentMessage = result.existingAccess
+      ? `An access link was sent to ${customerEmail}. ${result.expiresAt === null ? 'Access is permanent.' : `Access expires ${new Date(result.expiresAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}.`}`
+      : `The catalog invitation was sent to ${customerEmail} with ${result.durationLabel || duration} access.`;
+    const copiesFailed = result.notificationsSent === false ||
+      (result.existingAccess && result.copyStatus !== 'accepted');
+    shareCatalogSuccessMessage.textContent = sentMessage +
+      (copiesFailed ? ' One or more internal notifications could not be sent.' : '') +
+      (result.cleanupFailed ? ' Some obsolete invitations could not be removed; contact Super Admin.' : '');
+    shareCatalogSuccess.classList.toggle('is-warning', copiesFailed || result.cleanupFailed);
     shareCatalogStatus.textContent = '';
     shareCatalogStatus.hidden = true;
     doneShareCatalog.focus();
