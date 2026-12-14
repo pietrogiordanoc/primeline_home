@@ -27,6 +27,134 @@ const createElement = () => ({
   removeAttribute(name) { delete this.attributes[name]; }
 });
 
+const menuActions = row => row.children[7].children[0].children[1].children;
+
+const pageResponse = (url, entries) => {
+  const query = new URL(url, 'https://example.com').searchParams;
+  const sort = query.get('sort') || 'createdAt';
+  const direction = query.get('direction') === 'ascending' ? 1 : -1;
+  const search = (query.get('search') || '').toLowerCase();
+  const status = query.get('status') || '';
+  const rows = entries.filter(entry =>
+    (!status || entry.status === status) &&
+    (!search || String(entry.customerEmail || '').toLowerCase().includes(search) ||
+      String(entry.sharedBy || '').toLowerCase().includes(search))
+  ).sort((a, b) => {
+    const left = a[sort] === null ? undefined : a[sort];
+    const right = b[sort] === null ? undefined : b[sort];
+    if (left === undefined && right !== undefined) return 1;
+    if (right === undefined && left !== undefined) return -1;
+    const comparison = left === undefined || right === undefined ? 0 :
+      typeof left === 'number' ? (left < right ? -1 : left > right ? 1 : 0) : String(left).localeCompare(String(right));
+    return comparison * direction || String(a.id).localeCompare(String(b.id));
+  });
+  return { entries: rows.slice(0, 25), total: rows.length, pages: Math.ceil(rows.length / 25) };
+};
+
+test('pagination loads pages on demand, reuses cached pages, and reload invalidates the cache', async () => {
+  const elements = new Map();
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, createElement());
+    return elements.get(selector);
+  };
+  const requests = [];
+  const script = readFileSync(new URL('../../assets/js/catalog-guest-admin.js', import.meta.url), 'utf8')
+    .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
+  const context = {
+    document: { querySelector: element, querySelectorAll: () => [], createElement },
+    fetch: async url => {
+      requests.push(url);
+      const page = Number(new URL(url, 'https://example.com').searchParams.get('page'));
+      const count = page === 1 ? 25 : 1;
+      const entries = Array.from({ length: count }, (_, i) => ({
+        id: `${page}-${i}`, customerEmail: `buyer${page}-${i}@example.com`
+      }));
+      return { ok: true, json: async () => ({ entries, total: 26, pages: 2, page, asOf: 10, cacheForMs: 60_000 }) };
+    }
+  };
+  runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
+  await context.initialize();
+  assert.equal(requests.length, 1);
+  assert.equal(element('#guestAccessList').children.length, 25);
+  await element('#guestAccessNext').listeners.click();
+  assert.equal(requests.length, 2);
+  assert.equal(element('#guestAccessList').children.length, 1);
+  await element('#guestAccessPrevious').listeners.click();
+  assert.equal(requests.length, 2);
+  assert.equal(element('#guestAccessList').children.length, 25);
+  await element('#reloadGuestAccess').listeners.click();
+  assert.equal(requests.length, 3);
+  assert.match(requests[2], /refresh=1/);
+});
+
+test('Manage Access opens extension controls and sends the selected custom date', async () => {
+  const elements = new Map();
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, createElement());
+    return elements.get(selector);
+  };
+  const requests = [];
+  const script = readFileSync(new URL('../../assets/js/catalog-guest-admin.js', import.meta.url), 'utf8')
+    .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
+  const context = {
+    document: { querySelector: element, querySelectorAll: () => [], createElement },
+    fetch: async (_url, options) => {
+      if (options.method === 'GET') return {
+        ok: true, json: async () => ({ entries: [{ id: 'grant', customerEmail: 'buyer@example.com', canExtend: true }] })
+      };
+      requests.push(JSON.parse(options.body));
+      return { ok: true, json: async () => ({ extended: true }) };
+    }
+  };
+  runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
+  await context.initialize();
+  const menu = element('#guestAccessList').children[0].children[7].children[0];
+  assert.equal(menu.children[0].textContent, 'Manage Access');
+  menuActions(element('#guestAccessList').children[0])[0].listeners.click();
+  assert.equal(element('#extendAccessOptions').hidden, false);
+  element('#extendAccessDuration').value = 'custom';
+  element('#extendAccessDuration').listeners.change();
+  assert.equal(element('#extendAccessDate').hidden, false);
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.equal(requests.length, 0);
+  assert.match(element('#guestActionProgress').textContent, /expiration date/i);
+  element('#extendAccessDate').value = '2027-01-31';
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0], { action: 'extend', grantId: 'grant', duration: 'custom', date: '2027-01-31' });
+});
+
+test('reset history is fetched only when requested', async () => {
+  const elements = new Map();
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, createElement());
+    return elements.get(selector);
+  };
+  const requests = [];
+  const script = readFileSync(new URL('../../assets/js/catalog-guest-admin.js', import.meta.url), 'utf8')
+    .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
+  const context = {
+    document: { querySelector: element, querySelectorAll: () => [], createElement },
+    fetch: async url => {
+      requests.push(url);
+      if (url.includes('history=')) return { ok: true, json: async () => ({
+        resetHistory: [{ timestamp: 1000, administrator: 'admin@primelinedist.com', emailStatus: 'not_requested' }]
+      }) };
+      return { ok: true, json: async () => ({
+        entries: [{ id: 'grant-1', customerEmail: 'buyer@example.com', recordType: 'grant', canViewResetHistory: true }]
+      }) };
+    }
+  };
+  runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
+  await context.initialize();
+  assert.equal(requests.length, 1);
+  await menuActions(element('#guestAccessList').children[0])
+    .find(button => button.textContent === 'View Reset History').listeners.click();
+  assert.equal(requests.length, 2);
+  assert.match(requests[1], /history=grant-1/);
+  assert.match(element('#resetHistoryList').children[0].children[1].textContent, /admin@primelinedist\.com/);
+});
+
 test('delete confirmation shows the unfiltered eligible count and prevents double submission', async () => {
   const elements = new Map();
   const element = (selector) => {
@@ -44,7 +172,9 @@ test('delete confirmation shows the unfiltered eligible count and prevents doubl
   const context = {
     document: { querySelector: element, querySelectorAll: () => [], createElement },
     fetch: async (_url, options) => {
-      if (options.method === 'GET') return { ok: true, json: async () => ({ entries, asOf: 1700000000000 }) };
+      if (options.method === 'GET') return { ok: true, json: async () => ({
+        entries, asOf: 1700000000000, snapshotId: '11111111-1111-4111-8111-111111111111'
+      }) };
       posts++;
       await new Promise(resolve => { resolveDelete = resolve; });
       entries = entries.filter(entry => entry.id !== 'expired');
@@ -71,7 +201,7 @@ test('delete confirmation shows the unfiltered eligible count and prevents doubl
   await element('#reloadGuestAccess').listeners.click({ type: 'click' });
   assert.equal(element('#guestAccessStatus').textContent, '');
   assert.equal(element('#guestAccessList').children.length, 1);
-  const actions = element('#guestAccessList').children[0].children[7].children[0].children;
+  const actions = menuActions(element('#guestAccessList').children[0]);
   assert.equal(actions[0].textContent, 'Delete Record');
   actions[0].listeners.click();
   assert.equal(element('#deleteGuestDialog').open, true);
@@ -86,7 +216,7 @@ test('delete confirmation shows the unfiltered eligible count and prevents doubl
 
 test('all guest actions use accessible confirmations, preserve payloads and prevent duplicate submissions', async () => {
   const cases = [
-    { label: 'Invalidate guest sessions', title: 'Invalidate Guest Sessions?', confirm: 'Invalidate Only', action: 'reset-devices', destructive: false },
+    { label: 'Reset Guest Sessions', title: 'Invalidate Guest Sessions?', confirm: 'Invalidate Only', action: 'reset-devices', destructive: false },
     { label: 'Revoke access', title: 'Revoke Access?', confirm: 'Confirm Revoke', action: 'revoke', destructive: true },
     { label: 'Reissue invitation', title: 'Reissue Invitation?', confirm: 'Confirm Reissue', action: 'reissue', destructive: false },
     { label: 'Delete Record', title: 'Delete Invitation?', confirm: 'Confirm Delete', action: 'delete', destructive: true }
@@ -118,7 +248,7 @@ test('all guest actions use accessible confirmations, preserve payloads and prev
     };
     runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
     await context.initialize();
-    const findAction = () => element('#guestAccessList').children[0].children[7].children[0].children
+    const findAction = () => menuActions(element('#guestAccessList').children[0])
       .find(button => button.textContent === scenario.label);
     let trigger = findAction();
     trigger.listeners.click();
@@ -131,7 +261,7 @@ test('all guest actions use accessible confirmations, preserve payloads and prev
     assert.equal(element('#cancelDeleteGuests').focused, true);
     element('#cancelDeleteGuests').listeners.click();
     assert.equal(element('#deleteGuestDialog').open, false);
-    assert.equal(trigger.focused, true);
+    assert.equal(element('#guestAccessList').children[0].children[7].children[0].children[0].focused, true);
     assert.equal(requests.length, 0);
 
     trigger = findAction();
@@ -140,7 +270,7 @@ test('all guest actions use accessible confirmations, preserve payloads and prev
     element('#deleteGuestDialog').listeners.keydown({ key: 'Escape', preventDefault() { prevented = true; } });
     assert.equal(prevented, true);
     assert.equal(element('#deleteGuestDialog').open, false);
-    assert.equal(trigger.focused, true);
+    assert.equal(element('#guestAccessList').children[0].children[7].children[0].children[0].focused, true);
 
     findAction().listeners.click();
     const first = element('#confirmDeleteGuests').listeners.click();
@@ -185,7 +315,7 @@ test('guest action failures are reported in the application and allow retry', as
   };
   runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
   await context.initialize();
-  const actions = () => element('#guestAccessList').children[0].children[7].children[0].children;
+  const actions = () => menuActions(element('#guestAccessList').children[0]);
   actions().find(button => button.textContent === 'Revoke access').listeners.click();
   await element('#confirmDeleteGuests').listeners.click();
   assert.equal(element('#deleteGuestDialog').open, false);
@@ -221,20 +351,20 @@ test('reset history is sortable and shows recorded statuses without inventing le
     .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
   const context = {
     document: { querySelector: element, querySelectorAll: () => [sort], createElement },
-    fetch: async () => ({ ok: true, json: async () => ({ entries }) })
+    fetch: async url => ({ ok: true, json: async () => pageResponse(url, entries) })
   };
   runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
   await context.initialize();
-  sort.listeners.click();
+  await sort.listeners.click();
   const rows = () => element('#guestAccessList').children;
   assert.deepEqual(rows().map(row => row.children[0].textContent), ['one@example.com', 'two@example.com', 'legacy@example.com']);
-  rows()[1].children[6].children[0].listeners.click();
+  menuActions(rows()[1]).find(button => button.textContent === 'View Reset History').listeners.click();
   assert.equal(element('#resetHistoryDialog').open, true);
   const history = element('#resetHistoryList').children;
   assert.match(history[0].children[1].textContent, /Previous devices: Not recorded.*Accepted by Resend \(delivery not confirmed\)/);
   assert.match(history[1].children[1].textContent, /Previous devices: 1.*Email Not Requested/);
   element('#closeResetHistory').listeners.click();
-  rows()[2].children[6].children[0].listeners.click();
+  menuActions(rows()[2]).find(button => button.textContent === 'View Reset History').listeners.click();
   assert.equal(element('#resetHistoryList').children[0].textContent, 'No history available.');
   element('#resetHistoryDialog').listeners.keydown({ key: 'Escape', preventDefault() {} });
   assert.equal(element('#resetHistoryDialog').open, false);
@@ -266,7 +396,7 @@ test('reset and send reports provider outcomes without claiming delivery', async
     };
     runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
     await context.initialize();
-    element('#guestAccessList').children[0].children[7].children[0].children[0].listeners.click();
+    menuActions(element('#guestAccessList').children[0]).find(button => button.textContent === 'Reset Guest Sessions').listeners.click();
     assert.equal(element('#sendRecoveryAfterReset').hidden, false);
     await element('#sendRecoveryAfterReset').listeners.click();
     assert.equal(requests.length, 1);
@@ -305,7 +435,7 @@ test('created date displays and sorts invitation timestamps with missing dates l
       querySelectorAll: () => [created, email],
       createElement
     },
-    fetch: async () => ({ ok: true, json: async () => ({ entries }) })
+    fetch: async url => ({ ok: true, json: async () => pageResponse(url, entries) })
   };
   runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
   await context.initialize();
@@ -317,17 +447,17 @@ test('created date displays and sorts invitation timestamps with missing dates l
   assert.equal(rows()[0].children[3].textContent, rows()[0].children[4].textContent);
   assert.equal(rows()[2].children[3].textContent, '—');
 
-  created.listeners.click();
+  await created.listeners.click();
   assert.deepEqual(emails(), ['old@example.com', 'new@example.com', 'legacy@example.com']);
   assert.equal(created.parentElement.attributes['aria-sort'], 'ascending');
-  created.listeners.click();
+  await created.listeners.click();
   assert.deepEqual(emails(), ['new@example.com', 'old@example.com', 'legacy@example.com']);
   element('#guestAccessStatusFilter').value = 'active';
-  element('#guestAccessStatusFilter').listeners.change();
+  await element('#guestAccessStatusFilter').listeners.change();
   element('#guestAccessSearch').value = 'example.com';
-  element('#guestAccessSearch').listeners.input();
+  await element('#guestAccessSearch').listeners.input();
   assert.deepEqual(emails(), ['new@example.com', 'legacy@example.com']);
-  email.listeners.click();
-  created.listeners.click();
+  await email.listeners.click();
+  await created.listeners.click();
   assert.deepEqual(emails(), ['new@example.com', 'legacy@example.com']);
 });

@@ -99,6 +99,16 @@
 .guest-action-dialog p:empty{ display:none; }
 .guest-action-dialog .admin-rule-editor-actions{ flex-wrap:wrap; }
 .guest-action-dialog button:focus-visible{ outline:2px solid #c49a43; outline-offset:2px; }
+.guest-extension-options:not([hidden]){ display:grid; gap:6px; margin-bottom:16px; }
+.guest-extension-options label{ color:#647184; font-size:11px; font-weight:600; }
+.guest-extension-options select,.guest-extension-options input{ min-height:34px; padding:6px 8px; border:1px solid #cbd3de; background:#fff; color:var(--pl-ink); font:12px var(--font-sans); }
+.guest-access-menu{ position:relative; }
+.guest-access-menu summary{ display:inline-flex; align-items:center; white-space:nowrap; list-style:none; }
+.guest-access-menu summary::-webkit-details-marker{ display:none; }
+.guest-access-menu summary::after{ content:"\25be"; margin-left:6px; }
+.guest-access-menu-items{ position:absolute; z-index:5; right:0; min-width:190px; padding:4px; border:1px solid #dce1e8; background:#fff; box-shadow:0 6px 18px rgba(13,24,48,.15); }
+.guest-access-menu-items button{ display:block; width:100%; padding:8px; text-align:left; text-decoration:none; }
+.guest-access-menu-items button:hover,.guest-access-menu-items button:focus-visible{ background:#edf0f5; }
 .admin-auth-form{ display:grid; gap:9px; }
 .admin-auth-form[hidden]{ display:none; }
 .admin-auth-form label{ color:#647184; font-size:11px; font-weight:600; }
@@ -118,6 +128,7 @@
 .guest-access-count{ margin:9px 0 0; color:#647184; font-size:10px; }
 .guest-access-toolbar{ display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:9px; }
 .guest-access-toolbar .guest-access-count{ margin:0; }
+.guest-access-pagination{ display:flex; align-items:center; justify-content:flex-end; gap:10px; margin-top:12px; color:#647184; font-size:11px; }
 .guest-access-table .admin-rule-actions{ flex-wrap:wrap; }
 .guest-sort-button{ padding:0; border:0; background:transparent; color:inherit; font:inherit; letter-spacing:inherit; text-align:left; text-transform:inherit; cursor:pointer; }
 .guest-sort-button span{ color:var(--pl-navy); }

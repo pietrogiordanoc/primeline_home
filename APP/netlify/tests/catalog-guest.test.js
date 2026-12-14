@@ -91,7 +91,8 @@ const fixture = (start = Date.UTC(2026, 0, 31, 13, 15)) => {
     verifications: createStore(),
     claims: createStore(),
     admin: createStore(),
-    profiles: createStore()
+    profiles: createStore(),
+    index: createStore()
   };
   const emails = [];
   const notifications = [];
@@ -103,6 +104,7 @@ const fixture = (start = Date.UTC(2026, 0, 31, 13, 15)) => {
     getClaimStore: async () => stores.claims,
     getAdminRateStore: async () => stores.admin,
     getEmployeeProfileStore: async () => stores.profiles,
+    getGuestAdminIndexStore: async () => stores.index,
     getEmployeeSession: async () => ({
       email: 'sales@primelinedist.com',
       resource: 'catalog-pdf',
@@ -163,7 +165,102 @@ test('guest durations use fixed periods and clamped UTC calendar months', () => 
   assert.equal(getGrantExpiresAt('7-days', start), start + 7 * 24 * 60 * 60 * 1000);
   assert.equal(getGrantExpiresAt('1-month', start), Date.UTC(2026, 1, 28, 13, 15));
   assert.equal(getGrantExpiresAt('3-months', start), Date.UTC(2026, 3, 30, 13, 15));
+  assert.equal(getGrantExpiresAt('6-months', start), Date.UTC(2026, 6, 31, 13, 15));
   assert.equal(getGrantExpiresAt('permanent', start), null);
+});
+
+test('super admin extends an existing grant without changing its link, session or salesperson', async () => {
+  const state = fixture();
+  const token = await inviteCustomer(state);
+  const redeem = createCatalogGuestRedeemHandler(state.dependencies);
+  const initial = await redeem(makeEvent('POST', { purpose: 'invite', token }));
+  const cookies = initial.multiValueHeaders['Set-Cookie'].map(value => value.split(';')[0]).join('; ');
+  const invitationId = (await state.stores.invitations.get(`token:${hashToken(token)}`, { type: 'json' })).invitationId;
+  const invitation = await state.stores.invitations.get(`invitation:${invitationId}`, { type: 'json' });
+  const grant = await state.stores.grants.get(`grant:${invitation.grantId}`, { type: 'json' });
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
+  });
+  const response = await admin(makeEvent('POST', {
+    action: 'extend', grantId: grant.id, duration: '6-months'
+  }));
+  assert.equal(response.statusCode, 200);
+  const extended = await state.stores.grants.get(`grant:${grant.id}`, { type: 'json' });
+  assert.equal(extended.expiresAt, getGrantExpiresAt('6-months', grant.expiresAt));
+  assert.equal(extended.sharedBy, grant.sharedBy);
+  assert.equal(extended.invitationId, grant.invitationId);
+  assert.equal(responseBody(await admin(makeEvent('GET'))).entries[0].duration, 'Extended');
+  assert.equal((await redeem(makeEvent('POST', { purpose: 'invite', token }))).statusCode, 200);
+  assert.equal((await createCatalogGuestPdfHandler(state.dependencies)(makeEvent('GET', undefined, cookies))).statusCode, 200);
+});
+
+test('extension reactivates expired grants from now and never shortens or restores revoked access', async () => {
+  const state = fixture();
+  const grantId = randomUUID();
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
+  });
+  const grant = {
+    id: grantId, invitationId: randomUUID(), email: 'buyer@example.com',
+    sharedBy: 'sales@primelinedist.com', duration: '7-days', status: 'active', expiresAt: state.now - 100
+  };
+  await state.stores.grants.setJSON(`grant:${grantId}`, grant);
+  const request = duration => makeEvent('POST', { action: 'extend', grantId, duration });
+  assert.equal((await admin(request('1-month'))).statusCode, 200);
+  let updated = await state.stores.grants.get(`grant:${grantId}`, { type: 'json' });
+  assert.equal(updated.expiresAt, getGrantExpiresAt('1-month', state.now));
+  assert.equal((await admin(makeEvent('POST', {
+    action: 'extend', grantId, duration: 'custom', date: '2026-02-01'
+  }))).statusCode, 400);
+  assert.equal((await admin(request('permanent'))).statusCode, 200);
+  updated = await state.stores.grants.get(`grant:${grantId}`, { type: 'json' });
+  assert.equal(updated.expiresAt, null);
+  assert.equal(updated.duration, 'permanent');
+  assert.equal((await admin(request('7-days'))).statusCode, 409);
+  await state.stores.grants.setJSON(`grant:${grantId}`, { ...grant, revokedAt: state.now });
+  assert.equal((await admin(request('7-days'))).statusCode, 409);
+  const otherAdmin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: 'other@primelinedist.com' } })
+  });
+  assert.equal((await otherAdmin(request('7-days'))).statusCode, 403);
+});
+
+test('custom extension validates dates and applies the end of the selected UTC day', async () => {
+  const state = fixture();
+  const grantId = randomUUID();
+  await state.stores.grants.setJSON(`grant:${grantId}`, {
+    id: grantId, duration: '7-days', status: 'active', expiresAt: state.now + 100
+  });
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
+  });
+  const request = date => makeEvent('POST', { action: 'extend', grantId, duration: 'custom', date });
+  assert.equal((await admin(request('2026-02-31'))).statusCode, 400);
+  assert.equal((await admin(request('2026-04-15'))).statusCode, 200);
+  assert.equal((await state.stores.grants.get(`grant:${grantId}`, { type: 'json' })).expiresAt,
+    Date.UTC(2026, 3, 15, 23, 59, 59, 999));
+});
+
+test('a concurrent revocation cannot be overwritten by an extension', async () => {
+  const state = fixture();
+  const grantId = randomUUID();
+  const key = `grant:${grantId}`;
+  const grant = { id: grantId, duration: '7-days', status: 'active', expiresAt: state.now + 100 };
+  await state.stores.grants.setJSON(key, grant);
+  const original = state.stores.grants.setJSON.bind(state.stores.grants);
+  let raced = false;
+  state.stores.grants.setJSON = async (target, value, options) => {
+    if (!raced && target === key && options?.onlyIfMatch) {
+      raced = true;
+      await original(key, { ...grant, revokedAt: state.now });
+    }
+    return original(target, value, options);
+  };
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
+  });
+  assert.equal((await admin(makeEvent('POST', { action: 'extend', grantId, duration: '7-days' }))).statusCode, 409);
+  assert.equal((await state.stores.grants.get(key, { type: 'json' })).revokedAt, state.now);
 });
 
 test('admin rows sort by the original invitation creation date, with legacy records last', async () => {
@@ -193,6 +290,160 @@ test('admin rows sort by the original invitation creation date, with legacy reco
   const rows = responseBody(response).entries;
   assert.deepEqual(rows.map((row) => row.id), ['new', 'grant', 'old', 'legacy', 'orphan']);
   assert.deepEqual(rows.map((row) => row.createdAt), [300, 200, 100, null, null]);
+});
+
+test('admin pagination reads individual records only when rebuilding and searches the full index', async () => {
+  const state = fixture();
+  for (let i = 0; i < 61; i++) {
+    const id = randomUUID();
+    await state.stores.invitations.setJSON(`invitation:${id}`, {
+      id, grantId: randomUUID(), customerEmail: `buyer${String(i).padStart(3, '0')}@example.com`,
+      sharedBy: 'sales@primelinedist.com', duration: '7-days', status: 'pending',
+      createdAt: state.now - (61 - i) * 1000, expiresAt: state.now + (i === 1 ? -1 : 100_000), usedAt: null
+    });
+  }
+  let reads = 0;
+  const read = state.stores.invitations.get.bind(state.stores.invitations);
+  state.stores.invitations.get = async (...args) => { reads++; return read(...args); };
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
+  });
+  const get = async query => responseBody(await admin({ ...makeEvent('GET'), queryStringParameters: query }));
+  const first = await get({});
+  assert.equal(first.entries.length, 25);
+  assert.equal(first.total, 61);
+  assert.equal(first.pages, 3);
+  assert.equal(first.entries[0].customerEmail, 'buyer060@example.com');
+  const firstReads = reads;
+  assert.equal(firstReads, 61);
+  const second = await get({ page: '2' });
+  assert.equal(second.entries.length, 25);
+  assert.equal(second.entries[0].customerEmail, 'buyer035@example.com');
+  const third = await get({ page: '3' });
+  assert.equal(third.entries.length, 11);
+  const search = await get({ search: 'buyer001', sort: 'customerEmail', direction: 'ascending' });
+  assert.equal(search.total, 1);
+  assert.equal(search.entries[0].customerEmail, 'buyer001@example.com');
+  const filtered = await get({ status: 'expired', sharedBy: 'sales@primelinedist.com' });
+  assert.equal(filtered.total, 1);
+  assert.equal(filtered.entries[0].customerEmail, 'buyer001@example.com');
+  const sorted = await get({ sort: 'customerEmail', direction: 'ascending' });
+  assert.equal(sorted.entries[0].customerEmail, 'buyer000@example.com');
+  assert.equal(reads, firstReads);
+  await get({ refresh: '1' });
+  assert.equal(reads, firstReads * 2);
+});
+
+test('bulk deletion includes eligible records beyond the current page and preserves active records', async () => {
+  const state = fixture();
+  for (let i = 0; i < 31; i++) {
+    const id = randomUUID();
+    await state.stores.invitations.setJSON(`invitation:${id}`, {
+      id, grantId: randomUUID(), customerEmail: `buyer${i}@example.com`,
+      duration: '7-days', status: 'pending', createdAt: state.now - i - 100,
+      expiresAt: state.now + (i === 30 ? 1000 : -1), usedAt: null
+    });
+  }
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
+  });
+  const list = responseBody(await admin(makeEvent('GET')));
+  assert.equal(list.entries.length, 25);
+  assert.equal(list.bulkEligibleCount, 30);
+  const result = await admin(makeEvent('POST', { action: 'delete-expired', asOf: list.asOf, all: true, snapshotId: list.snapshotId }));
+  assert.equal(result.statusCode, 200);
+  assert.equal(responseBody(result).deleted, 30);
+  const after = responseBody(await admin(makeEvent('GET')));
+  assert.equal(after.total, 1);
+  assert.equal(after.entries[0].customerEmail, 'buyer30@example.com');
+});
+
+test('bulk deletion refuses a confirmation whose indexed snapshot has changed', async () => {
+  const state = fixture();
+  const id = randomUUID();
+  await state.stores.invitations.setJSON(`invitation:${id}`, {
+    id, grantId: randomUUID(), customerEmail: 'buyer@example.com',
+    duration: '7-days', status: 'pending', createdAt: state.now - 100, expiresAt: state.now - 1
+  });
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
+  });
+  const before = responseBody(await admin(makeEvent('GET')));
+  const refreshed = responseBody(await admin({ ...makeEvent('GET'), queryStringParameters: { refresh: '1' } }));
+  assert.notEqual(before.snapshotId, refreshed.snapshotId);
+  const result = await admin(makeEvent('POST', {
+    action: 'delete-expired', asOf: before.asOf, all: true, snapshotId: before.snapshotId
+  }));
+  assert.equal(result.statusCode, 409);
+  assert.equal((await state.stores.invitations.get(`invitation:${id}`, { type: 'json' })).status, 'pending');
+});
+
+test('admin index is invalidated when an invitation is created or activated', async () => {
+  const state = fixture();
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
+  });
+  assert.equal(responseBody(await admin(makeEvent('GET'))).total, 0);
+  const token = await inviteCustomer(state);
+  assert.equal(responseBody(await admin(makeEvent('GET'))).entries[0].status, 'pending');
+  assert.equal((await createCatalogGuestRedeemHandler(state.dependencies)(
+    makeEvent('POST', { purpose: 'invite', token })
+  )).statusCode, 200);
+  assert.equal(responseBody(await admin(makeEvent('GET'))).entries[0].status, 'active');
+});
+
+test('index rebuild retries when an invitation is created during the initial scan', async () => {
+  const state = fixture();
+  await inviteCustomer(state, '7-days', 'first@example.com');
+  const read = state.stores.invitations.get.bind(state.stores.invitations);
+  let inserted = false;
+  state.stores.invitations.get = async (...args) => {
+    if (!inserted && String(args[0]).startsWith('invitation:')) {
+      inserted = true;
+      await inviteCustomer(state, '7-days', 'second@example.com');
+    }
+    return read(...args);
+  };
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
+  });
+  const result = await admin(makeEvent('GET'));
+  assert.equal(result.statusCode, 200);
+  assert.equal(responseBody(result).total, 2);
+});
+
+test('cached index derives expiration from the current time without rereading grants', async () => {
+  const state = fixture();
+  const grantId = randomUUID();
+  await state.stores.grants.setJSON(`grant:${grantId}`, {
+    id: grantId, invitationId: randomUUID(), email: 'buyer@example.com',
+    duration: '7-days', status: 'active', expiresAt: state.now + 1000
+  });
+  let reads = 0;
+  const read = state.stores.grants.get.bind(state.stores.grants);
+  state.stores.grants.get = async (...args) => { reads++; return read(...args); };
+  const admin = createCatalogGuestAdminHandler({
+    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
+  });
+  const before = responseBody(await admin(makeEvent('GET')));
+  assert.equal(before.entries[0].status, 'active');
+  assert.equal(before.cacheForMs, 1000);
+  const firstReads = reads;
+  state.setNow(state.now + 1001);
+  const after = responseBody(await admin({ ...makeEvent('GET'), queryStringParameters: { status: 'expired' } }));
+  assert.equal(after.entries[0].status, 'expired');
+  assert.equal(after.entries[0].canRevoke, false);
+  assert.equal(reads, firstReads);
+});
+
+test('index unavailability does not prevent guest invitation redemption', async () => {
+  const state = fixture();
+  const token = await inviteCustomer(state);
+  const redeem = createCatalogGuestRedeemHandler({
+    ...state.dependencies,
+    getGuestAdminIndexStore: async () => { throw new Error('test index failure'); }
+  });
+  assert.equal((await redeem(makeEvent('POST', { purpose: 'invite', token }))).statusCode, 200);
 });
 
 test('only an authenticated employee can create a guest invitation and tokens are stored hashed', async () => {
@@ -547,7 +798,8 @@ test('administrator invalidates sessions without changing legacy device or reset
   assert.equal(reset.deviceResetAudit[1].previousDeviceCount, null);
   assert.equal(reset.deviceResetAudit[1].emailStatus, 'not_requested');
   const rows = responseBody(await admin(makeEvent('GET'))).entries;
-  const history = rows.find(row => row.id === grant.id).resetHistory;
+  assert.equal(rows.find(row => row.id === grant.id).canViewResetHistory, true);
+  const history = responseBody(await admin({ ...makeEvent('GET'), queryStringParameters: { history: grant.id } })).resetHistory;
   assert.equal(history.length, 2);
   assert.equal(history[0].previousDeviceCount, 3);
   assert.equal(history[0].emailStatus, 'accepted');
@@ -623,17 +875,22 @@ test('reset and recovery send one link for the selected grant under concurrent d
   const rows = responseBody(await admin(makeEvent('GET'))).entries;
   const row = rows.find(item => item.id === before.id);
   assert.equal(row.resetCount, 1);
-  assert.equal(row.resetHistory[0].emailStatus, 'accepted');
-  assert.equal(row.resetHistory[0].emailStatusAt, state.now);
-  assert.equal(row.resetHistory[0].previousDeviceCount, null);
-  assert.equal(JSON.stringify(row.resetHistory).includes(payload.operationId), false);
-  assert.equal(JSON.stringify(row.resetHistory).includes(verification), false);
-  assert.equal(JSON.stringify(row.resetHistory).includes('deviceHashes'), false);
+  assert.equal(Object.hasOwn(row, 'resetHistory'), false);
+  const snapshot = await state.stores.index.get('snapshot', { type: 'json' });
+  assert.equal(Object.hasOwn(snapshot.rows.find(item => item.id === before.id), 'resetHistory'), false);
+  const history = responseBody(await admin({ ...makeEvent('GET'), queryStringParameters: { history: before.id } })).resetHistory;
+  assert.equal(history[0].emailStatus, 'accepted');
+  assert.equal(history[0].emailStatusAt, state.now);
+  assert.equal(history[0].previousDeviceCount, null);
+  assert.equal(JSON.stringify(history).includes(payload.operationId), false);
+  assert.equal(JSON.stringify(history).includes(verification), false);
+  assert.equal(JSON.stringify(history).includes('deviceHashes'), false);
   const otherAdmin = createCatalogGuestAdminHandler({
     ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: 'other@primelinedist.com' } })
   });
   const otherRows = responseBody(await otherAdmin(makeEvent('GET'))).entries;
   assert.equal(Object.hasOwn(otherRows.find(item => item.id === before.id), 'resetHistory'), false);
+  assert.equal((await otherAdmin({ ...makeEvent('GET'), queryStringParameters: { history: before.id } })).statusCode, 403);
   assert.equal((await otherAdmin(makeEvent('POST', resetPayload(before.id, true)))).statusCode, 403);
 });
 

@@ -7,12 +7,19 @@ const guestAccessStatusFilter = document.querySelector('#guestAccessStatusFilter
 const guestAccessSharedByFilter = document.querySelector('#guestAccessSharedByFilter');
 const clearGuestAccessFilters = document.querySelector('#clearGuestAccessFilters');
 const guestAccessCount = document.querySelector('#guestAccessCount');
+const guestAccessPrevious = document.querySelector('#guestAccessPrevious');
+const guestAccessNext = document.querySelector('#guestAccessNext');
+const guestAccessPage = document.querySelector('#guestAccessPage');
 const deleteExpiredGuests = document.querySelector('#deleteExpiredGuests');
 const deleteGuestDialog = document.querySelector('#deleteGuestDialog');
 const deleteGuestTitle = document.querySelector('#deleteGuestTitle');
 const deleteGuestCustomer = document.querySelector('#deleteGuestCustomer');
 const deleteGuestMessage = document.querySelector('#deleteGuestMessage');
 const deleteGuestCount = document.querySelector('#deleteGuestCount');
+const extendAccessOptions = document.querySelector('#extendAccessOptions');
+const extendAccessDuration = document.querySelector('#extendAccessDuration');
+const extendAccessDate = document.querySelector('#extendAccessDate');
+const extendAccessDateLabel = document.querySelector('#extendAccessDateLabel');
 const guestActionProgress = document.querySelector('#guestActionProgress');
 const cancelDeleteGuests = document.querySelector('#cancelDeleteGuests');
 const confirmDeleteGuests = document.querySelector('#confirmDeleteGuests');
@@ -22,16 +29,22 @@ const resetHistoryCustomer = document.querySelector('#resetHistoryCustomer');
 const resetHistoryList = document.querySelector('#resetHistoryList');
 const closeResetHistory = document.querySelector('#closeResetHistory');
 const guestSortButtons = document.querySelectorAll('[data-guest-sort]');
-const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
-const durationOrder = new Map([['24 Hours', 1], ['7 Days', 2], ['1 Month', 3], ['3 Months', 4], ['Permanent', 5]]);
 let guestEntries = [];
 let guestEntriesAsOf = null;
+let guestSnapshotId = null;
+let guestTotal = 0;
+let guestPage = 1;
+let guestPages = 0;
+let bulkEligibleCount = 0;
+let loadSequence = 0;
+const pageCache = new Map();
 let sortKey = 'createdAt';
 let sortDirection = 'descending';
 let initialized = false;
 let pendingAction = null;
 let actionTrigger = null;
 let historyTrigger = null;
+let historySequence = 0;
 let submitting = false;
 
 const setGuestAccessStatus = (message, isError = false) => {
@@ -56,18 +69,18 @@ const actionButton = (label, action) => {
 
 const normalizeEmail = (value) => typeof value === 'string' ? value.trim().toLowerCase() : '';
 
-const refreshSharedByOptions = () => {
+const refreshSharedByOptions = (values) => {
   const selected = guestAccessSharedByFilter.value;
   const salespeople = new Map();
-  guestEntries.forEach((entry) => {
-    const key = normalizeEmail(entry.sharedBy);
-    if (key && !salespeople.has(key)) salespeople.set(key, entry.sharedBy.trim());
+  values.forEach((value) => {
+    const key = normalizeEmail(value);
+    if (key && !salespeople.has(key)) salespeople.set(key, value.trim());
   });
   const allOption = document.createElement('option');
   allOption.value = '';
   allOption.textContent = 'All salespeople';
   guestAccessSharedByFilter.replaceChildren(allOption);
-  [...salespeople].sort((a, b) => collator.compare(a[1], b[1])).forEach(([key, label]) => {
+  [...salespeople].sort((a, b) => a[1].localeCompare(b[1])).forEach(([key, label]) => {
     const option = document.createElement('option');
     option.value = key;
     option.textContent = label;
@@ -76,42 +89,13 @@ const refreshSharedByOptions = () => {
   guestAccessSharedByFilter.value = salespeople.has(selected) ? selected : '';
 };
 
-const compareEntries = (a, b) => {
-  const value = (entry) => {
-    if (sortKey === 'createdAt') return Number.isFinite(entry.createdAt) ? entry.createdAt : undefined;
-    if (sortKey === 'resetCount') return Number.isSafeInteger(entry.resetCount) ? entry.resetCount : undefined;
-    if (sortKey === 'duration') return durationOrder.get(entry.duration);
-    if (sortKey === 'expiresAt') {
-      if (entry.expiresAt === null) return Infinity;
-      return Number.isFinite(entry.expiresAt) ? entry.expiresAt : undefined;
-    }
-    return typeof entry[sortKey] === 'string' && entry[sortKey].trim() ? entry[sortKey] : undefined;
-  };
-  const left = value(a);
-  const right = value(b);
-  if (left === undefined && right !== undefined) return 1;
-  if (right === undefined && left !== undefined) return -1;
-  let comparison = 0;
-  if (left !== undefined && right !== undefined) {
-    comparison = typeof left === 'number'
-      ? (left < right ? -1 : left > right ? 1 : 0)
-      : collator.compare(left, right);
-  }
-  return comparison * (sortDirection === 'ascending' ? 1 : -1) ||
-    collator.compare(String(a.id), String(b.id));
-};
-
 const renderGuestEntries = () => {
-  const search = guestAccessSearch.value.trim().toLowerCase();
-  const status = guestAccessStatusFilter.value;
-  const sharedBy = guestAccessSharedByFilter.value;
-  const entries = guestEntries.filter((entry) =>
-    (!search || normalizeEmail(entry.customerEmail).includes(search) || normalizeEmail(entry.sharedBy).includes(search)) &&
-    (!status || entry.status === status) &&
-    (!sharedBy || normalizeEmail(entry.sharedBy) === sharedBy)
-  ).sort(compareEntries);
-  guestAccessCount.textContent = `${entries.length} matching record(s).`;
-  deleteExpiredGuests.disabled = submitting || guestEntriesAsOf === null || !guestEntries.some(entry => entry.canBulkDelete);
+  const entries = guestEntries;
+  guestAccessCount.textContent = `${guestTotal} matching record(s).`;
+  guestAccessPrevious.disabled = guestPage <= 1;
+  guestAccessNext.disabled = guestPage >= guestPages;
+  guestAccessPage.textContent = guestPages ? `Page ${guestPage} of ${guestPages}` : 'No pages';
+  deleteExpiredGuests.disabled = submitting || guestEntriesAsOf === null || !guestSnapshotId || bulkEligibleCount === 0;
   guestSortButtons.forEach((button) => {
     const active = button.dataset.guestSort === sortKey;
     if (active) button.parentElement.setAttribute('aria-sort', sortDirection);
@@ -120,7 +104,8 @@ const renderGuestEntries = () => {
   });
   guestAccessList.replaceChildren();
   emptyGuestAccess.hidden = entries.length > 0;
-  emptyGuestAccess.textContent = guestEntries.length ? 'No matching catalog access records.' : 'No catalog guest access records yet.';
+  emptyGuestAccess.textContent = guestAccessSearch.value.trim() || guestAccessStatusFilter.value || guestAccessSharedByFilter.value
+    ? 'No matching catalog access records.' : 'No catalog guest access records yet.';
   entries.forEach((entry) => {
     const row = document.createElement('tr');
     const values = [
@@ -140,20 +125,47 @@ const renderGuestEntries = () => {
 
     const resetCell = document.createElement('td');
     resetCell.dataset.label = 'Resets';
-    const resetCount = Number.isSafeInteger(entry.resetCount) ? String(entry.resetCount) : '—';
-    if (Object.hasOwn(entry, 'resetHistory')) {
-      const historyButton = actionButton(resetCount, trigger => openResetHistory(entry, trigger));
-      historyButton.setAttribute('aria-label', `View reset history for ${entry.customerEmail || 'invitation'}`);
-      resetCell.append(historyButton);
-    } else resetCell.textContent = resetCount;
+    resetCell.textContent = Number.isSafeInteger(entry.resetCount) ? String(entry.resetCount) : '—';
     row.append(resetCell);
 
     const actions = document.createElement('td');
     actions.dataset.label = 'Actions';
+    const menu = document.createElement('details');
+    menu.className = 'guest-access-menu';
+    const summary = document.createElement('summary');
+    summary.className = 'admin-secondary-button';
+    summary.textContent = 'Manage Access';
+    summary.setAttribute('role', 'button');
+    summary.setAttribute('aria-label', `Manage access for ${entry.customerEmail || 'invitation'}`);
+    summary.setAttribute('aria-expanded', 'false');
+    menu.addEventListener('toggle', () => summary.setAttribute('aria-expanded', String(menu.open)));
+    menu.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && menu.open) {
+        event.preventDefault();
+        menu.open = false;
+        summary.focus();
+      }
+    });
     const actionGroup = document.createElement('div');
-    actionGroup.className = 'admin-rule-actions';
+    actionGroup.className = 'guest-access-menu-items';
+    const menuButton = (label, action) => actionButton(label, () => {
+      menu.open = false;
+      return action(summary);
+    });
+    if (entry.canExtend) {
+      actionGroup.append(menuButton('Extend Access', (trigger) => {
+        openGuestDialog({
+          payload: { action: 'extend', grantId: entry.id },
+          title: 'Extend Access',
+          message: 'Active access is extended from its current expiration. Expired access starts again now.',
+          customerEmail: entry.customerEmail,
+          confirmLabel: 'Extend Access',
+          successMessage: 'Catalog access extended.'
+        }, trigger);
+      }));
+    }
     if (entry.canReset) {
-      actionGroup.append(actionButton('Invalidate guest sessions', (trigger) => {
+      actionGroup.append(menuButton('Reset Guest Sessions', (trigger) => {
         openGuestDialog({
           payload: { action: 'reset-devices', grantId: entry.id, confirmed: true, operationId: crypto.randomUUID() },
           title: 'Invalidate Guest Sessions?',
@@ -165,7 +177,7 @@ const renderGuestEntries = () => {
       }));
     }
     if (entry.canRevoke) {
-      actionGroup.append(actionButton('Revoke access', (trigger) => {
+      actionGroup.append(menuButton('Revoke access', (trigger) => {
         openGuestDialog({
           payload: { action: 'revoke', grantId: entry.id },
           title: 'Revoke Access?',
@@ -178,7 +190,7 @@ const renderGuestEntries = () => {
       }));
     }
     if (entry.canReissue) {
-      actionGroup.append(actionButton('Reissue invitation', (trigger) => {
+      actionGroup.append(menuButton('Reissue invitation', (trigger) => {
         openGuestDialog({
           payload: { action: 'reissue', invitationId: entry.invitationId },
           title: 'Reissue Invitation?',
@@ -190,7 +202,7 @@ const renderGuestEntries = () => {
       }));
     }
     if (entry.canDelete) {
-      actionGroup.append(actionButton('Delete Record', (trigger) => {
+      actionGroup.append(menuButton('Delete Record', (trigger) => {
         openGuestDialog({
           payload: { action: 'delete', recordType: entry.recordType, id: entry.id },
           title: 'Delete Invitation?',
@@ -201,19 +213,50 @@ const renderGuestEntries = () => {
         }, trigger);
       }));
     }
-    actions.append(actionGroup);
+    if (entry.canViewResetHistory || Object.hasOwn(entry, 'resetHistory')) {
+      actionGroup.append(menuButton('View Reset History', trigger => openResetHistory(entry, trigger)));
+    }
+    if (actionGroup.children.length) {
+      menu.append(summary, actionGroup);
+      actions.append(menu);
+    }
     row.append(actions);
     guestAccessList.append(row);
   });
 };
 
-const openResetHistory = (entry, trigger) => {
+const openResetHistory = async (entry, trigger) => {
+  const sequence = ++historySequence;
   historyTrigger = trigger;
   resetHistoryCustomer.textContent = entry.customerEmail ? `Customer: ${entry.customerEmail}` : '';
   resetHistoryList.replaceChildren();
-  if (!Array.isArray(entry.resetHistory) || entry.resetHistory.length === 0) {
+  resetHistoryDialog.showModal();
+  closeResetHistory.focus();
+  let history = entry.resetHistory;
+  if (entry.recordType === 'grant' && !Object.hasOwn(entry, 'resetHistory')) {
+    const loading = document.createElement('p');
+    loading.textContent = 'Loading reset history...';
+    resetHistoryList.append(loading);
+    try {
+      const response = await fetch(`/api/admin/catalog-guests?history=${encodeURIComponent(entry.id)}`, {
+        method: 'GET', credentials: 'same-origin', cache: 'no-store'
+      });
+      const result = await response.json();
+      if (!response.ok || !(result.resetHistory === null || Array.isArray(result.resetHistory))) {
+        throw new Error(result.error || 'Reset history could not be loaded.');
+      }
+      if (!resetHistoryDialog.open || historySequence !== sequence) return;
+      history = result.resetHistory;
+      resetHistoryList.replaceChildren();
+    } catch (error) {
+      if (!resetHistoryDialog.open || historySequence !== sequence) return;
+      loading.textContent = error.message || 'Reset history could not be loaded.';
+      return;
+    }
+  }
+  if (!Array.isArray(history) || history.length === 0) {
     const empty = document.createElement('p');
-    empty.textContent = Array.isArray(entry.resetHistory) ? 'No resets recorded.' : 'No history available.';
+    empty.textContent = Array.isArray(history) ? 'No resets recorded.' : 'No history available.';
     resetHistoryList.append(empty);
   } else {
     const statuses = {
@@ -224,7 +267,7 @@ const openResetHistory = (entry, trigger) => {
       unknown: 'Email status unknown',
       unrecorded: 'Email status not recorded'
     };
-    entry.resetHistory.map((event, index) => ({ event, index }))
+    history.map((event, index) => ({ event, index }))
       .sort((a, b) => (b.event.timestamp || 0) - (a.event.timestamp || 0) || b.index - a.index)
       .forEach(({ event }) => {
         const item = document.createElement('div');
@@ -239,39 +282,73 @@ const openResetHistory = (entry, trigger) => {
         resetHistoryList.append(item);
       });
   }
-  resetHistoryDialog.showModal();
-  closeResetHistory.focus();
 };
 
 const dismissResetHistory = () => {
+  historySequence++;
   resetHistoryDialog.close();
   if (historyTrigger?.isConnected) historyTrigger.focus();
   else guestAccessStatus.focus();
   historyTrigger = null;
 };
 
-const loadGuestEntries = async (successMessage = '') => {
+const loadGuestEntries = async (successMessage = '', refresh = false) => {
+  const sequence = ++loadSequence;
+  if (refresh) pageCache.clear();
+  const params = {
+    page: guestPage,
+    search: guestAccessSearch.value.trim(),
+    status: guestAccessStatusFilter.value,
+    sharedBy: guestAccessSharedByFilter.value,
+    sort: sortKey,
+    direction: sortDirection
+  };
+  const key = Object.entries(params).map(([name, value]) => `${name}=${encodeURIComponent(value)}`).join('&');
   reloadGuestAccess.disabled = true;
   setGuestAccessStatus('Loading catalog guest access...');
   try {
-    const response = await fetch('/api/admin/catalog-guests', {
-      method: 'GET',
-      credentials: 'same-origin',
-      cache: 'no-store'
-    });
-    const result = await response.json();
-    if (!response.ok || !Array.isArray(result.entries)) {
-      throw new Error(result.error || 'Catalog guest access could not be loaded.');
+    const cached = pageCache.get(key);
+    let result = cached && cached.expiresAt > Date.now() ? cached.result : null;
+    if (!result) {
+      const response = await fetch(`/api/admin/catalog-guests?${key}${refresh ? '&refresh=1' : ''}`, {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store'
+      });
+      result = await response.json();
+      if (!response.ok || !Array.isArray(result.entries) || result.entries.length > 25) {
+        throw new Error(result.error || 'Catalog guest access could not be loaded.');
+      }
+      const cacheForMs = Number.isFinite(result.cacheForMs) ? Math.max(0, Math.min(60_000, result.cacheForMs)) : 60_000;
+      if (sequence === loadSequence) pageCache.set(key, { result, expiresAt: Date.now() + cacheForMs });
+    }
+    if (sequence !== loadSequence) return;
+    if (Number.isSafeInteger(result.pages) && result.pages > 0 && guestPage > result.pages) {
+      guestPage = result.pages;
+      return await loadGuestEntries(successMessage);
     }
     guestEntries = result.entries;
     guestEntriesAsOf = Number.isFinite(result.asOf) ? result.asOf : null;
-    refreshSharedByOptions();
+    guestSnapshotId = typeof result.snapshotId === 'string' ? result.snapshotId : null;
+    guestTotal = Number.isSafeInteger(result.total) ? result.total : result.entries.length;
+    guestPages = Number.isSafeInteger(result.pages) ? result.pages : Math.ceil(guestTotal / 25);
+    bulkEligibleCount = Number.isSafeInteger(result.bulkEligibleCount) ? result.bulkEligibleCount
+      : result.entries.filter(entry => entry.canBulkDelete).length;
+    refreshSharedByOptions(Array.isArray(result.salespeople) ? result.salespeople : result.entries.map(entry => entry.sharedBy));
     renderGuestEntries();
     setGuestAccessStatus(successMessage);
   } catch (error) {
+    if (sequence !== loadSequence) return;
+    guestEntries = [];
+    guestEntriesAsOf = null;
+    guestSnapshotId = null;
+    guestTotal = 0;
+    guestPages = 0;
+    bulkEligibleCount = 0;
+    renderGuestEntries();
     setGuestAccessStatus(`${successMessage ? `${successMessage} ` : ''}${error.message || 'Catalog guest access could not be loaded.'}`, true);
   } finally {
-    reloadGuestAccess.disabled = false;
+    if (sequence === loadSequence) reloadGuestAccess.disabled = false;
   }
 };
 
@@ -286,6 +363,12 @@ const openGuestDialog = (action, trigger) => {
   confirmDeleteGuests.textContent = action.confirmLabel;
   confirmDeleteGuests.classList.toggle('is-danger', Boolean(action.destructive));
   sendRecoveryAfterReset.hidden = action.payload.action !== 'reset-devices';
+  extendAccessOptions.hidden = action.payload.action !== 'extend';
+  extendAccessDuration.value = '7-days';
+  extendAccessDate.value = '';
+  extendAccessDate.hidden = true;
+  extendAccessDateLabel.hidden = true;
+  guestActionProgress.textContent = '';
   deleteGuestDialog.showModal();
   cancelDeleteGuests.focus();
 };
@@ -303,6 +386,17 @@ const confirmGuestAction = async (sendLink = false) => {
   if (submitting || !pendingAction) return;
   const action = pendingAction;
   if (action.payload.action === 'reset-devices') action.payload.sendLink = sendLink;
+  if (action.payload.action === 'extend') {
+    action.payload.duration = extendAccessDuration.value;
+    if (action.payload.duration === 'custom') {
+      if (!extendAccessDate.value) {
+        guestActionProgress.textContent = 'Enter an expiration date.';
+        extendAccessDate.focus();
+        return;
+      }
+      action.payload.date = extendAccessDate.value;
+    }
+  }
   const isDeletion = action.payload.action === 'delete' || action.payload.action === 'delete-expired';
   submitting = true;
   confirmDeleteGuests.disabled = true;
@@ -339,12 +433,13 @@ const confirmGuestAction = async (sendLink = false) => {
         emailError = true;
       }
     }
-    await loadGuestEntries(message);
+    guestPage = 1;
+    await loadGuestEntries(message, true);
     if (emailError) setGuestAccessStatus(message, true);
   } catch (error) {
     deleteGuestDialog.close();
     pendingAction = null;
-    if (isDeletion) await loadGuestEntries();
+    if (isDeletion) await loadGuestEntries('', true);
     if (action.payload.action === 'reset-devices') {
       setGuestAccessStatus(`Session invalidation outcome could not be confirmed. Refresh the history before retrying.${error.message ? ` ${error.message}` : ''}`, true);
     } else {
@@ -366,14 +461,12 @@ const confirmGuestAction = async (sendLink = false) => {
 export const initializeCatalogGuestAdmin = async () => {
   if (!initialized) {
     deleteExpiredGuests.addEventListener('click', () => {
-      const records = guestEntries.filter(entry => entry.canBulkDelete)
-        .map(({ recordType, id }) => ({ recordType, id }));
-      if (records.length && guestEntriesAsOf !== null) {
+      if (bulkEligibleCount && guestEntriesAsOf !== null && guestSnapshotId) {
         openGuestDialog({
-          payload: { action: 'delete-expired', asOf: guestEntriesAsOf, records },
+          payload: { action: 'delete-expired', asOf: guestEntriesAsOf, all: true, snapshotId: guestSnapshotId },
           title: 'Delete Records?',
           message: 'Are you sure you want to permanently delete these records? This action cannot be undone.',
-          count: records.length,
+          count: bulkEligibleCount,
           confirmLabel: 'Confirm Delete',
           destructive: true
         }, deleteExpiredGuests);
@@ -401,23 +494,34 @@ export const initializeCatalogGuestAdmin = async () => {
     });
     confirmDeleteGuests.addEventListener('click', () => confirmGuestAction(false));
     sendRecoveryAfterReset.addEventListener('click', () => confirmGuestAction(true));
-    reloadGuestAccess.addEventListener('click', () => loadGuestEntries());
-    guestAccessSearch.addEventListener('input', renderGuestEntries);
-    guestAccessStatusFilter.addEventListener('change', renderGuestEntries);
-    guestAccessSharedByFilter.addEventListener('change', renderGuestEntries);
+    extendAccessDuration.addEventListener('change', () => {
+      const custom = extendAccessDuration.value === 'custom';
+      extendAccessDate.hidden = !custom;
+      extendAccessDateLabel.hidden = !custom;
+    });
+    reloadGuestAccess.addEventListener('click', () => loadGuestEntries('', true));
+    guestAccessSearch.addEventListener('input', () => { guestPage = 1; return loadGuestEntries(); });
+    guestAccessStatusFilter.addEventListener('change', () => { guestPage = 1; return loadGuestEntries(); });
+    guestAccessSharedByFilter.addEventListener('change', () => { guestPage = 1; return loadGuestEntries(); });
+    guestAccessPrevious.addEventListener('click', () => { if (guestPage > 1) { guestPage--; return loadGuestEntries(); } });
+    guestAccessNext.addEventListener('click', () => { if (guestPage < guestPages) { guestPage++; return loadGuestEntries(); } });
     clearGuestAccessFilters.addEventListener('click', () => {
       guestAccessSearch.value = '';
       guestAccessStatusFilter.value = '';
       guestAccessSharedByFilter.value = '';
-      renderGuestEntries();
+      guestPage = 1;
+      return loadGuestEntries();
     });
     guestSortButtons.forEach((button) => button.addEventListener('click', () => {
       const key = button.dataset.guestSort;
       sortDirection = sortKey === key && sortDirection === 'ascending' ? 'descending' : 'ascending';
       sortKey = key;
-      renderGuestEntries();
+      guestPage = 1;
+      return loadGuestEntries();
     }));
     initialized = true;
   }
+  pageCache.clear();
+  guestPage = 1;
   await loadGuestEntries();
 };

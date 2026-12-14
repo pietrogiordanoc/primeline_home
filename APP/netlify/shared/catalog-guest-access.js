@@ -62,9 +62,9 @@ export const getGrantExpiresAt = (duration, startTime) => {
   if (duration === 'permanent') return null;
   if (duration === '24-hours') return startTime + 24 * 60 * 60 * 1000;
   if (duration === '7-days') return startTime + 7 * 24 * 60 * 60 * 1000;
-  if (duration !== '1-month' && duration !== '3-months') return undefined;
+  if (duration !== '1-month' && duration !== '3-months' && duration !== '6-months') return undefined;
 
-  const months = duration === '1-month' ? 1 : 3;
+  const months = duration === '1-month' ? 1 : duration === '3-months' ? 3 : 6;
   const date = new Date(startTime);
   const day = date.getUTCDate();
   date.setUTCDate(1);

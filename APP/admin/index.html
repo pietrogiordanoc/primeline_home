@@ -206,6 +206,11 @@
             </table>
             <p class="admin-empty-rules" id="emptyGuestAccess">No catalog invitations or grants yet.</p>
           </div>
+          <div class="guest-access-pagination" aria-label="Catalog access pages">
+            <button class="admin-secondary-button" id="guestAccessPrevious" type="button" disabled>Previous</button>
+            <span id="guestAccessPage" aria-live="polite"></span>
+            <button class="admin-secondary-button" id="guestAccessNext" type="button" disabled>Next</button>
+          </div>
           <p class="admin-config-status" id="guestAccessStatus" role="status" aria-live="polite" tabindex="-1"></p>
         </div>
       </section>
@@ -217,6 +222,19 @@
         <p id="deleteGuestCustomer"></p>
         <p id="deleteGuestMessage">Are you sure you want to permanently delete these records? This action cannot be undone.</p>
         <p id="deleteGuestCount"></p>
+        <div class="guest-extension-options" id="extendAccessOptions" hidden>
+          <label for="extendAccessDuration">Extend access</label>
+          <select id="extendAccessDuration">
+            <option value="7-days">7 days</option>
+            <option value="1-month">1 month</option>
+            <option value="3-months">3 months</option>
+            <option value="6-months">6 months</option>
+            <option value="custom">Custom expiration date</option>
+            <option value="permanent">Permanent</option>
+          </select>
+          <label id="extendAccessDateLabel" for="extendAccessDate" hidden>Expiration date (end of day UTC)</label>
+          <input id="extendAccessDate" type="date" hidden>
+        </div>
         <p id="guestActionProgress" role="status" aria-live="polite"></p>
         <div class="admin-rule-editor-actions">
           <button class="admin-secondary-button" id="cancelDeleteGuests" type="button" autofocus>Cancel</button>

@@ -1,5 +1,6 @@
 import { adaptNetlifyHandler } from '../shared/adapt-netlify-handler.js';
 import { isSameOrigin } from '../shared/admin-auth.js';
+import { tryInvalidateGuestAdminIndex } from '../shared/catalog-guest-admin-index.js';
 import {
   GUEST_DURATIONS,
   GUEST_DEVICE_COOKIE_MAX_AGE_SECONDS,
@@ -38,55 +39,65 @@ const redeemInvitation = async (token, event, dependencies, now) => {
 
   const grantStore = await (dependencies.getGrantStore || getGrantStore)();
   let grant = await grantStore.get(`grant:${invitation.grantId}`, { type: 'json' });
-  if (invitation.status === 'pending' && !invitation.usedAt) {
-    if (!Number.isFinite(invitation.expiresAt) || invitation.expiresAt <= now()) {
-      return jsonResponse({ error: 'This invitation is invalid or has expired.' }, 401);
-    }
+  const mayActivate = (invitation.status === 'pending' && !invitation.usedAt) ||
+    (invitation.status === 'activating' && invitation.usedAt);
+  if (mayActivate) await tryInvalidateGuestAdminIndex(dependencies);
+  try {
+    if (invitation.status === 'pending' && !invitation.usedAt) {
+      if (!Number.isFinite(invitation.expiresAt) || invitation.expiresAt <= now()) {
+        return jsonResponse({ error: 'This invitation is invalid or has expired.' }, 401);
+      }
 
-    const redeemedAt = now();
-    const activating = {
-      ...invitation, usedAt: redeemedAt, status: 'activating',
-      expiresAt: getGrantExpiresAt(invitation.duration, redeemedAt)
-    };
-    if (activating.expiresAt === undefined) return jsonResponse({ error: 'Invalid access duration.' }, 400);
-    const updated = await invitationStore.setJSON(invitationKey, activating, { onlyIfMatch: invitationRecord.etag });
-    if (!updated.modified) {
-      invitationRecord = await invitationStore.getWithMetadata(invitationKey, { type: 'json' });
-      invitation = invitationRecord?.data;
-    } else {
-      invitation = activating;
-      invitationRecord = await invitationStore.getWithMetadata(invitationKey, { type: 'json' });
+      const redeemedAt = now();
+      const activating = {
+        ...invitation, usedAt: redeemedAt, status: 'activating',
+        expiresAt: getGrantExpiresAt(invitation.duration, redeemedAt)
+      };
+      if (activating.expiresAt === undefined) return jsonResponse({ error: 'Invalid access duration.' }, 400);
+      const updated = await invitationStore.setJSON(invitationKey, activating, { onlyIfMatch: invitationRecord.etag });
+      if (!updated.modified) {
+        invitationRecord = await invitationStore.getWithMetadata(invitationKey, { type: 'json' });
+        invitation = invitationRecord?.data;
+      } else {
+        invitation = activating;
+        invitationRecord = await invitationStore.getWithMetadata(invitationKey, { type: 'json' });
+      }
     }
-  }
-  if (invitation?.status === 'activating' && invitation.usedAt) {
-    const candidate = {
-      id: invitation.grantId,
-      invitationId: invitation.id,
-      email: invitation.customerEmail,
-      sharedBy: invitation.sharedBy,
-      sharedByName: invitation.sharedByName || null,
-      duration: invitation.duration,
-      createdAt: invitation.usedAt,
-      expiresAt: invitation.expiresAt,
-      revokedAt: null,
-      status: 'active',
-      deviceHashes: []
-    };
-    await grantStore.setJSON(`grant:${candidate.id}`, candidate, { onlyIfNew: true });
-    grant = await grantStore.get(`grant:${candidate.id}`, { type: 'json' });
-    if (!getActiveGrant(grant, now())) return jsonResponse({ error: 'This catalog access has expired or been revoked.' }, 401);
-    const finalized = await invitationStore.setJSON(invitationKey, { ...invitation, status: 'redeemed' }, { onlyIfMatch: invitationRecord.etag });
-    if (!finalized.modified) {
-      invitation = await invitationStore.get(invitationKey, { type: 'json' });
-    } else invitation.status = 'redeemed';
-  }
-  if (
-    !invitation ||
-    invitation.status !== 'redeemed' ||
-    !invitation.usedAt ||
-    !getActiveGrant(grant, now())
-  ) {
-    return jsonResponse({ error: 'This catalog access has expired or been revoked.' }, 401);
+    if (invitation?.status === 'activating' && invitation.usedAt) {
+      const candidate = {
+        id: invitation.grantId,
+        invitationId: invitation.id,
+        email: invitation.customerEmail,
+        sharedBy: invitation.sharedBy,
+        sharedByName: invitation.sharedByName || null,
+        duration: invitation.duration,
+        createdAt: invitation.usedAt,
+        expiresAt: invitation.expiresAt,
+        revokedAt: null,
+        status: 'active',
+        deviceHashes: []
+      };
+      await grantStore.setJSON(`grant:${candidate.id}`, candidate, { onlyIfNew: true });
+      grant = await grantStore.get(`grant:${candidate.id}`, { type: 'json' });
+      if (!getActiveGrant(grant, now())) return jsonResponse({ error: 'This catalog access has expired or been revoked.' }, 401);
+      const finalized = await invitationStore.setJSON(invitationKey, { ...invitation, status: 'redeemed' }, { onlyIfMatch: invitationRecord.etag });
+      if (!finalized.modified) {
+        invitation = await invitationStore.get(invitationKey, { type: 'json' });
+      } else invitation.status = 'redeemed';
+    }
+    if (invitation?.status === 'redeemed' && !grant) {
+      grant = await grantStore.get(`grant:${invitation.grantId}`, { type: 'json' });
+    }
+    if (
+      !invitation ||
+      invitation.status !== 'redeemed' ||
+      !invitation.usedAt ||
+      !getActiveGrant(grant, now())
+    ) {
+      return jsonResponse({ error: 'This catalog access has expired or been revoked.' }, 401);
+    }
+  } finally {
+    if (mayActivate) await tryInvalidateGuestAdminIndex(dependencies);
   }
 
   const device = await (dependencies.authorizeDevice || authorizeGuestDevice)(grant.id, event, {
