@@ -34,7 +34,7 @@ import {
 import { createGuestVerification, removeGuestVerification, sendVerificationEmail } from '../shared/catalog-guest-verification.js';
 import { INDEX_VERSION, getGuestAdminIndexStore, invalidateGuestAdminIndex, loadGuestAdminIndex, tryInvalidateGuestAdminIndex } from '../shared/catalog-guest-admin-index.js';
 
-export const sendAdminAccessEmails = async (selected, kind, grantStore, dependencies, now) => {
+export const sendAdminAccessEmails = async (selected, kind, grantStore, dependencies, now, administrator) => {
   const operationId = createId();
   const send = dependencies.sendAdminAccessEmail || sendGuestEmailWithResult;
   const sameGrant = grant => getActiveGrant(grant, now()) && grant.id === selected.id &&
@@ -85,7 +85,7 @@ export const sendAdminAccessEmails = async (selected, kind, grantStore, dependen
 
   const salesperson = normalizeEmail(selected.sharedBy);
   const recipients = [...new Set([ADMIN_EMAIL, salesperson].filter(Boolean))]
-    .filter(recipient => recipient !== normalizeEmail(selected.email));
+    .filter(recipient => recipient !== normalizeEmail(selected.email) && recipient !== normalizeEmail(administrator));
   const outcome = emailStatus === 'accepted' ? 'accepted by Resend; delivery is not confirmed' :
     emailStatus === 'failed' ? 'not sent' : 'unknown';
   const description = kind === 'reactivated' ? 'reactivated' : kind === 'extended' ? 'extended' : 'link requested';
@@ -761,7 +761,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
       if (!grant || grant.id !== payload.grantId || !getActiveGrant(grant, now())) {
         return jsonResponse({ error: 'Only active catalog access can be sent.' }, 409);
       }
-      return jsonResponse(await sendAdminAccessEmails(grant, 'resent', grantStore, dependencies, now));
+      return jsonResponse(await sendAdminAccessEmails(grant, 'resent', grantStore, dependencies, now, authorization.session.email));
     }
 
     const consultation = ['mark-awaiting-response', 'clear-awaiting-response'].includes(payload.action);
@@ -922,7 +922,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         let notification = { emailStatus: 'not_requested', copyStatus: 'not_requested' };
         if (payload.notifyCustomer) {
           try {
-            notification = await sendAdminAccessEmails(result.grant, result.reactivated ? 'reactivated' : 'extended', grantStore, dependencies, now);
+            notification = await sendAdminAccessEmails(result.grant, result.reactivated ? 'reactivated' : 'extended', grantStore, dependencies, now, authorization.session.email);
           } catch (error) {
             console.error('Catalog access was extended, but its email outcome is unknown.', error);
             notification = { emailStatus: 'unknown', copyStatus: 'unknown' };

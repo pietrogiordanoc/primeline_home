@@ -262,6 +262,8 @@ test('resharing reuses active access without shortening it or breaking the origi
   assert.equal(result.existingAccess, true);
   assert.equal(result.expiresAt, original.expiresAt);
   assert.equal(messages.filter(message => message.to === 'buyer@example.com').length, 1);
+  assert.deepEqual(messages.map(message => message.to).sort(),
+    [original.email, original.sharedBy, ADMIN_EMAIL].sort());
   assert.equal((await redeem(makeEvent('POST', { token, purpose: 'invite' }, cookies))).statusCode, 200);
   assert.equal((await createCatalogGuestSessionHandler(state.dependencies)(makeEvent('GET', undefined, cookies))).statusCode, 200);
   result = responseBody(await share(request('permanent')));
@@ -903,7 +905,7 @@ test('notified extension preserves access and sends a 72-hour single-use link wi
   assert.equal(result.emailStatus, 'accepted');
   assert.equal(result.copyStatus, 'accepted');
   assert.deepEqual(messages.map(message => message.to).sort(),
-    [before.email, before.sharedBy, ADMIN_EMAIL].sort());
+    [before.email, before.sharedBy].sort());
   const customer = messages.find(message => message.to === before.email);
   assert.match(customer.subject, /extended/);
   const token = emailToken(customer, 'verify');
@@ -948,7 +950,7 @@ test('reactivation can be silent or send a permanent-access notice and reports e
     assert.equal(result.extended, true);
     assert.equal(result.expiresAt, null);
     assert.equal(result.emailStatus, notifyCustomer ? 'failed' : 'not_requested');
-    assert.equal(messages.length, notifyCustomer ? 3 : 0);
+    assert.equal(messages.length, notifyCustomer ? 2 : 0);
     if (notifyCustomer) {
       assert.match(messages[0].subject, /reactivated/);
       assert.match(messages[0].text, /Permanent access/);
@@ -981,6 +983,9 @@ test('resend preserves grant and sessions, caps link validity, and rejects inact
   const response = responseBody(await admin(event));
   assert.equal(response.emailStatus, 'accepted');
   assert.equal(response.copyStatus, 'failed');
+  assert.deepEqual(messages.map(message => message.to).sort(), [before.email, before.sharedBy].sort());
+  assert.doesNotMatch(messages.find(message => message.to === before.sharedBy).text, /#verify=/);
+  assert.doesNotMatch(messages.find(message => message.to === before.sharedBy).html, /#verify=/);
   const token = emailToken(messages.find(message => message.to === before.email), 'verify');
   const record = await state.stores.verifications.get(`verification:${before.id}:${hashToken(token)}`, { type: 'json' });
   assert.equal(record.expiresAt, before.expiresAt);
@@ -1038,7 +1043,33 @@ test('resend reports a missing salesperson copy without suppressing the customer
   const result = responseBody(await admin(makeEvent('POST', { action: 'resend-access', grantId: id })));
   assert.equal(result.emailStatus, 'accepted');
   assert.equal(result.copyStatus, 'failed');
-  assert.deepEqual(messages.map(message => message.to).sort(), ['buyer@example.com', ADMIN_EMAIL].sort());
+  assert.deepEqual(messages.map(message => message.to), ['buyer@example.com']);
+});
+
+test('super admin does not receive a copy when also the salesperson', async () => {
+  for (const action of ['extend', 'resend-access']) {
+    const state = fixture();
+    const id = randomUUID();
+    await state.stores.grants.setJSON(`grant:${id}`, {
+      id, invitationId: randomUUID(), email: 'buyer@example.com', sharedBy: ADMIN_EMAIL.toUpperCase(),
+      status: 'active', duration: '7-days', expiresAt: state.now + 60 * 60 * 1000
+    });
+    const messages = [];
+    const admin = createCatalogGuestAdminHandler({
+      ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } }),
+      sendAdminAccessEmail: async message => { messages.push(message); return { status: 'accepted' }; }
+    });
+    const response = await admin(makeEvent('POST', action === 'extend'
+      ? { action, grantId: id, duration: '7-days', notifyCustomer: true }
+      : { action, grantId: id }));
+    assert.equal(response.statusCode, 200);
+    assert.equal(responseBody(response).emailStatus, 'accepted');
+    assert.deepEqual(messages.map(message => message.to), ['buyer@example.com']);
+    const token = emailToken(messages[0], 'verify');
+    assert.equal((await createCatalogGuestRedeemHandler(state.dependencies)(
+      makeEvent('POST', { purpose: 'verify', token })
+    )).statusCode, 200);
+  }
 });
 
 test('resend does not send a customer link if access is revoked during link preparation', async () => {
@@ -2887,9 +2918,13 @@ test('Super Admin can reissue with each duration while retaining salesperson and
     const admin = createCatalogGuestAdminHandler({
       ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
     });
+    const notificationsBefore = state.notifications.length;
     const response = await admin(makeEvent('POST', { action: 'reissue', invitationId: oldInvitation.id, duration }));
     assert.equal(response.statusCode, 200, duration);
     assert.equal(responseBody(response).invited, true);
+    assert.equal(state.emails.length, 2);
+    assert.equal(state.emails.at(-1).to, oldInvitation.customerEmail);
+    assert.equal(state.notifications.length, notificationsBefore);
     const newInvitation = state.emails.at(-1).invitation;
     assert.equal(newInvitation.duration, duration);
     assert.equal(newInvitation.sharedBy, 'sales@primelinedist.com');
