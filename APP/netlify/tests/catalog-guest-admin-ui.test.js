@@ -880,3 +880,34 @@ test('seller UI scopes requests and permits reissue duration without offering ad
   assert.deepEqual(JSON.parse(requests.find(request => request.options.method === 'POST').options.body),
     { action: 'reissue', invitationId: 'invitation', duration: 'permanent' });
 });
+
+test('Super Admin can transfer a customer through the existing dialog', async () => {
+  const elements = new Map(), posts = [];
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, createElement());
+    return elements.get(selector);
+  };
+  const entry = { id: 'grant', recordType: 'grant', customerEmail: 'buyer@example.com',
+    sharedBy: 'sales@primelinedist.com', status: 'active', canDelete: true };
+  const script = readFileSync(new URL('../../assets/js/catalog-guest-admin.js', import.meta.url), 'utf8')
+    .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
+  const context = {
+    document: { querySelector: element, querySelectorAll: () => [], createElement },
+    fetch: async (url, options) => {
+      if (options.method === 'GET') return { ok: true, json: async () => ({ entries: [entry], isSuperAdmin: true }) };
+      posts.push(JSON.parse(options.body));
+      return { ok: true, json: async () => ({ transferred: true, changed: 2, copyStatus: 'accepted' }) };
+    }
+  };
+  runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
+  await context.initialize();
+  menuActions(element('#guestAccessList').children[0]).find(button => button.textContent === 'Transfer Customer').listeners.click();
+  assert.equal(element('#transferCustomerOptions').hidden, false);
+  element('#transferCustomerEmail').value = 'outside@example.com';
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.equal(posts.length, 0);
+  element('#transferCustomerEmail').value = 'New@primelinedist.com';
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.deepEqual(posts, [{ action: 'transfer-customer', customerEmail: 'buyer@example.com', confirmed: true, newSellerEmail: 'new@primelinedist.com' }]);
+  assert.match(element('#guestAccessStatus').textContent, /Customer transferred/);
+});

@@ -31,6 +31,8 @@ const reissueDuration = document.querySelector('#reissueDuration');
 const reissueLegacyDuration = document.querySelector('#reissueLegacyDuration');
 const recoverCustomerLockOptions = document.querySelector('#recoverCustomerLockOptions');
 const recoverCustomerLockEmail = document.querySelector('#recoverCustomerLockEmail');
+const transferCustomerOptions = document.querySelector('#transferCustomerOptions');
+const transferCustomerEmail = document.querySelector('#transferCustomerEmail');
 const guestActionProgress = document.querySelector('#guestActionProgress');
 const cancelDeleteGuests = document.querySelector('#cancelDeleteGuests');
 const confirmDeleteGuests = document.querySelector('#confirmDeleteGuests');
@@ -283,6 +285,18 @@ const renderGuestEntries = () => {
     if (entry.canViewResetHistory || Object.hasOwn(entry, 'resetHistory')) {
       actionGroup.append(menuButton('Reset History', trigger => openResetHistory(entry, trigger)));
     }
+    if (isSuperAdmin && entry.customerEmail) {
+      actionGroup.append(menuButton('Transfer Customer', trigger => {
+        openGuestDialog({
+          payload: { action: 'transfer-customer', customerEmail: entry.customerEmail, confirmed: true },
+          title: 'Transfer Customer?',
+          message: `Current salesperson: ${entry.sharedBy || 'Not recorded'}. All existing catalog records for this email will move to the new salesperson. Customer access, links and expiration will not change.`,
+          customerEmail: entry.customerEmail,
+          confirmLabel: 'Confirm Transfer',
+          successMessage: 'Customer transferred.'
+        }, trigger);
+      }));
+    }
     if (actionGroup.children.length) {
       menu.append(summary, actionGroup);
       actions.append(menu);
@@ -457,6 +471,8 @@ const openGuestDialog = (action, trigger) => {
   reissueDuration.value = durations[action.originalDuration] || '';
   recoverCustomerLockOptions.hidden = action.payload.action !== 'recover-customer-lock';
   recoverCustomerLockEmail.value = '';
+  transferCustomerOptions.hidden = action.payload.action !== 'transfer-customer';
+  transferCustomerEmail.value = '';
   extendAccessDuration.value = '7-days';
   extendNotifyCustomer.checked = true;
   extendAccessDate.value = '';
@@ -569,6 +585,15 @@ const confirmGuestAction = async (sendLink = false) => {
     }
     action.payload.customerEmail = email;
   }
+  if (action.payload.action === 'transfer-customer') {
+    const email = normalizeEmail(transferCustomerEmail.value);
+    if (!/^[^\s@]+@primelinedist\.com$/i.test(email) || email.length > 254 || email === normalizeEmail(action.customerEmail)) {
+      guestActionProgress.textContent = 'Enter a valid Prime Line salesperson email.';
+      transferCustomerEmail.focus();
+      return;
+    }
+    action.payload.newSellerEmail = email;
+  }
   if (action.payload.action === 'reissue' && action.allowDurationChange) {
     if (!reissueDuration.value) {
       guestActionProgress.textContent = 'Select an access duration.';
@@ -627,6 +652,14 @@ const confirmGuestAction = async (sendLink = false) => {
         emailError = true;
       }
     }
+    if (action.payload.action === 'transfer-customer') {
+      if (result.transferred !== true || !Number.isInteger(result.changed)) throw new Error('Transfer outcome could not be confirmed. Refresh before retrying.');
+      message = result.changed ? 'Customer transferred. Existing access is unchanged.' : 'Customer is already assigned to this salesperson.';
+      if (result.copyStatus === 'failed') {
+        message += ' One or more internal notifications could not be sent.';
+        emailError = true;
+      }
+    }
     if (action.payload.action === 'recover-customer-lock') {
       if (typeof result.recovered !== 'boolean') throw new Error('Lock recovery status could not be confirmed.');
       message = result.recovered ? 'Interrupted customer lock recovered.' : 'No interrupted customer lock was found.';
@@ -673,7 +706,7 @@ const confirmGuestAction = async (sendLink = false) => {
   } catch (error) {
     deleteGuestDialog.close();
     pendingAction = null;
-    if (isDeletion) await loadGuestEntries('', true);
+    if (isDeletion || action.payload.action === 'transfer-customer') await loadGuestEntries('', true);
     if (action.payload.action === 'reset-devices') {
       setGuestAccessStatus(`Reset outcome could not be confirmed. Refresh the history before retrying.${error.message ? ` ${error.message}` : ''}`, true);
     } else if (action.payload.action === 'extend' && !responseReceived) {

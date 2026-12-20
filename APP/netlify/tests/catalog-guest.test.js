@@ -4032,3 +4032,88 @@ test('seller OTP wrong attempts lock the challenge and expired seller sessions f
   time += 1000;
   assert.equal(await getSellerAdminSession(event, deps), null);
 });
+
+test('Super Admin transfers all customer ownership without changing access, links, sessions or creating duplicates', async () => {
+  const state = fixture();
+  const old = 'sales@primelinedist.com', next = 'new@primelinedist.com', email = 'buyer@example.com';
+  const token = await inviteCustomer(state, '3-months');
+  const redeem = createCatalogGuestRedeemHandler(state.dependencies);
+  const first = await redeem(makeEvent('POST', { token, purpose: 'invite' }));
+  assert.equal(first.statusCode, 200);
+  const cookies = first.multiValueHeaders['Set-Cookie'].map(value => value.split(';')[0]).join('; ');
+  const pointer = await state.stores.invitations.get(`token:${hashToken(token)}`, { type: 'json' });
+  const originalInvitation = await state.stores.invitations.get(`invitation:${pointer.invitationId}`, { type: 'json' });
+  const id = originalInvitation.grantId;
+  const originalGrant = await state.stores.grants.get(`grant:${id}`, { type: 'json' });
+  const pendingToken = await createLegacyInvitation(state, '7-days', email, old, 'Taylor Morgan');
+  const pending = await state.stores.invitations.get(`token:${hashToken(pendingToken)}`, { type: 'json' });
+  await saveEmployeeProfile(next, 'New Seller', { getProfileStore: state.dependencies.getEmployeeProfileStore, now: state.dependencies.now });
+  const admin = createCatalogGuestAdminHandler({ ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } }) });
+  const seller = owner => createCatalogGuestAdminHandler({ ...state.dependencies, getSellerSession: sellerSession(owner) });
+  const request = { action: 'transfer-customer', customerEmail: ' BUYER@EXAMPLE.COM ', newSellerEmail: next, confirmed: true };
+  assert.equal((await seller(old)(sellerEvent('POST', request))).statusCode, 403);
+  assert.equal((await admin(makeEvent('POST', { ...request, newSellerEmail: 'outside@example.com' }))).statusCode, 400);
+  assert.equal((await admin(makeEvent('POST', { ...request, confirmed: false }))).statusCode, 400);
+  const release = await acquireGuestCustomerLock(email, state.dependencies);
+  assert.equal((await admin(makeEvent('POST', request))).statusCode, 409);
+  await release();
+  assert.ok(responseBody(await seller(old)(sellerEvent('GET'))).total > 0);
+  const oldSnapshot = await state.stores.index.get('snapshot', { type: 'json' });
+  const oldRevision = await state.stores.index.get('revision', { type: 'json' });
+  state.notifications.length = 0;
+  const result = responseBody(await admin(makeEvent('POST', request)));
+  assert.deepEqual(result, { transferred: true, changed: 3, copyStatus: 'accepted' });
+  const grant = await state.stores.grants.get(`grant:${id}`, { type: 'json' });
+  const invitation = await state.stores.invitations.get(`invitation:${pointer.invitationId}`, { type: 'json' });
+  for (const [before, after] of [[originalGrant, grant], [originalInvitation, invitation]]) {
+    assert.equal(after.sharedBy, next);
+    assert.equal(after.sharedByName, 'New Seller');
+    assert.equal(after.originalSharedBy, old);
+    assert.equal(after.lastTransferredBy, ADMIN_EMAIL);
+    for (const key of Object.keys(before).filter(key => !['sharedBy', 'sharedByName'].includes(key))) assert.deepEqual(after[key], before[key], key);
+  }
+  assert.equal((await state.stores.invitations.get(`invitation:${pending.invitationId}`, { type: 'json' })).sharedBy, next);
+  assert.deepEqual(state.notifications.map(message => message.to).sort(), [ADMIN_EMAIL, old, next].sort());
+  assert.ok(state.notifications.every(message => !/#invite=|#verify=/.test(message.text + message.html)));
+  assert.match(state.notifications.find(message => message.to === next).html, /MANAGE MY CUSTOMERS/);
+  assert.equal((await createCatalogGuestSessionHandler(state.dependencies)(makeEvent('GET', undefined, cookies))).statusCode, 200);
+  assert.equal((await redeem(makeEvent('POST', { token, purpose: 'invite' }, cookies))).statusCode, 200);
+  // Even an old snapshot cannot expose the transferred customer.
+  await state.stores.index.setJSON('snapshot', oldSnapshot);
+  await state.stores.index.setJSON('revision', oldRevision);
+  assert.equal(responseBody(await seller(old)(sellerEvent('GET'))).total, 0);
+  assert.ok(responseBody(await seller(next)(sellerEvent('GET', undefined, { refresh: '1' }))).total > 0);
+  assert.equal((await seller(old)(sellerEvent('POST', { action: 'revoke', grantId: id }))).statusCode, 404);
+  const share = owner => createCatalogStaffShareHandler({ ...state.dependencies, getEmployeeSession: async () => ({ email: owner }),
+    sendAdminAccessEmail: async () => ({ status: 'accepted' }) });
+  const shareRequest = makeEvent('POST', { staffFullName: 'New Seller', customerEmail: email, duration: '7-days' });
+  assert.equal((await share(old)(shareRequest)).statusCode, 409);
+  const activeIds = () => [...state.stores.grants.data.entries()].filter(([key, value]) =>
+    key.startsWith('grant:') && JSON.parse(value).status === 'active').map(([key]) => key);
+  const beforeShare = activeIds();
+  assert.equal(responseBody(await share(next)(shareRequest)).existingAccess, true);
+  assert.deepEqual(activeIds(), beforeShare);
+});
+
+test('interrupted transfer is explicit and retry completes without altering the grant', async () => {
+  const state = fixture(), email = 'buyer@example.com';
+  const token = await inviteCustomer(state);
+  await createCatalogGuestRedeemHandler(state.dependencies)(makeEvent('POST', { token, purpose: 'invite' }));
+  const pointer = await state.stores.invitations.get(`token:${hashToken(token)}`, { type: 'json' });
+  const invitation = await state.stores.invitations.get(`invitation:${pointer.invitationId}`, { type: 'json' });
+  const key = `grant:${invitation.grantId}`, original = await state.stores.grants.get(key, { type: 'json' });
+  const set = state.stores.grants.setJSON;
+  state.stores.grants.setJSON = async () => { throw new Error('simulated storage failure'); };
+  const admin = createCatalogGuestAdminHandler({ ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } }) });
+  const payload = { action: 'transfer-customer', customerEmail: email, newSellerEmail: 'new@primelinedist.com', confirmed: true };
+  const failed = await admin(makeEvent('POST', payload));
+  assert.equal(failed.statusCode, 503);
+  assert.equal(responseBody(failed).changed, 1);
+  assert.deepEqual(await state.stores.grants.get(key, { type: 'json' }), original);
+  state.stores.grants.setJSON = set;
+  assert.equal(responseBody(await admin(makeEvent('POST', payload))).transferred, true);
+  const grant = await state.stores.grants.get(key, { type: 'json' });
+  assert.equal(grant.sharedBy, payload.newSellerEmail);
+  assert.equal(grant.expiresAt, original.expiresAt);
+  assert.equal(responseBody(await admin(makeEvent('POST', payload))).changed, 0);
+});
