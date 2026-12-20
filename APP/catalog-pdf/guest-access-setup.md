@@ -99,3 +99,12 @@ Do not copy secrets into browser code or logs.
 The existing PDF remains publicly accessible independently of Magic Link permissions. Magic Links control the Prime Line guest viewer and its access session; they do not protect the underlying PDF URL. The guest page does not display Prime Line Download PDF or Share Catalog actions, but this does not prevent someone from downloading, copying, or sharing the public PDF or its URL. The browser's built-in PDF controls may also be available.
 
 The Magic Link is a bearer credential: forwarding it can transfer access to whoever redeems it first; it does not prove the recipient's identity.
+
+## Seller management — My Catalog Customers
+
+- Employee-only entry: `/admin/?view=my-customers`, also linked from the salesperson's catalog email copies and the staff PDF share dialog.
+- The existing Admin six-digit OTP workflow is reused with scope `mine`. It uses a separate, HttpOnly seller session (eight hours) and rate-limited, single-use challenges in the existing `prime-line-admin-auth` store. Company email ownership is required, as with the existing staff PDF login. It does not grant a Super Admin session or change the three-digit viewer login.
+- The server restricts listing, search, pagination and every update to records owned by the normalized, verified salesperson email. Normal Admin remains separate; cleanup, deletion, lock recovery, consultation markers and reset history are reserved for Super Admin.
+- Sellers can extend/reactivate or make their existing eligible grants permanent, resend a link, reset sessions, revoke active grants, and reissue their own unused invitations with a selected duration. Existing expiration, locks, token validity and duplication safeguards remain in place.
+- The customer receives only the applicable access email. Super Admin and the responsible seller receive private-link-free copies even for seller extensions without customer notification, reset-only and revocation. Only the responsible seller's copy includes a management URL, which still requires sign-in.
+- No changes to Supabase, storage schema, or Netlify environment variables are required. Before publishing, run the full test suite with the installed Netlify Blobs SDK and verify separate seller and Admin sessions, permissions and actual email delivery in a controlled test.

@@ -1,3 +1,4 @@
+import { getSellerAdminSession } from '../shared/catalog-seller-auth.js';
 import { createHash } from 'node:crypto';
 import { adaptNetlifyHandler } from '../shared/adapt-netlify-handler.js';
 import {
@@ -30,6 +31,8 @@ import {
   sendCatalogInvitationEmail,
   sendCatalogShareNotification,
   renderCatalogEmail,
+  catalogSellerEmailLink,
+  sendCatalogManagementCopies,
   sendGuestEmailWithResult,
   updateGuestGrant
 } from '../shared/catalog-guest-access.js';
@@ -107,8 +110,8 @@ export const sendAdminAccessEmails = async (selected, kind, grantStore, dependen
       const delivery = await send({
         to: recipient,
         subject: `Prime Line | Catalog access ${description} for ${selected.email}`,
-        text: copyText,
-        html: renderCatalogEmail({ heading: `Catalog access ${description}`, eyebrow: 'Catalog Sharing Copy', baseUrl: (dependencies.getPublicBaseUrl || getPublicBaseUrl)(), body: `<p style="line-height:1.7;">${escapeHtml(copyText).replaceAll('\n', '<br>')}</p>` })
+        text: copyText + catalogSellerEmailLink(recipient, selected.sharedBy, dependencies).text,
+        html: renderCatalogEmail({ heading: `Catalog access ${description}`, eyebrow: 'Catalog Sharing Copy', baseUrl: (dependencies.getPublicBaseUrl || getPublicBaseUrl)(), body: `<p style="line-height:1.7;">${escapeHtml(copyText).replaceAll('\n', '<br>')}</p>${catalogSellerEmailLink(recipient, selected.sharedBy, dependencies).html}` })
       }, `catalog-access/${operationId}/copy-${index}`);
       if (['accepted', 'failed', 'unknown'].includes(delivery?.status)) return delivery.status;
       console.error('Catalog access copy email status is unavailable.');
@@ -357,7 +360,7 @@ const buildAdminRows = async (invitationStore, grantStore, now, isSuperAdmin) =>
   });
 };
 
-const indexRowsAt = (rows, now, isSuperAdmin) => rows.map((row) => {
+const indexRowsAt = (rows, now, isSuperAdmin, sellerMode = false) => rows.map((row) => {
   const { bulkSafe, awaitingEligible, resetCount, ...entry } = row;
   if ((entry.status === 'active' || entry.status === 'pending') &&
       Number.isFinite(entry.expiresAt) && entry.expiresAt <= now) entry.status = 'expired';
@@ -366,8 +369,8 @@ const indexRowsAt = (rows, now, isSuperAdmin) => rows.map((row) => {
   }
   if (entry.recordType === 'grant') {
     entry.canRevoke = entry.status === 'active';
-    entry.canReset = Boolean(isSuperAdmin && entry.status === 'active');
-    entry.canExtend = Boolean(isSuperAdmin && entry.status !== 'revoked' && Number.isFinite(entry.expiresAt));
+    entry.canReset = Boolean((isSuperAdmin || sellerMode) && entry.status === 'active');
+    entry.canExtend = Boolean((isSuperAdmin || sellerMode) && entry.status !== 'revoked' && Number.isFinite(entry.expiresAt));
   }
   entry.canDelete = isSuperAdmin;
   entry.canBulkDelete = Boolean(isSuperAdmin && bulkSafe && Number.isFinite(entry.expiresAt) && entry.expiresAt <= now);
@@ -661,12 +664,18 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
   const method = event.httpMethod;
   if (method !== 'GET' && method !== 'POST') return jsonResponse({ error: 'Method not allowed.' }, 405);
 
+  const sellerMode = event.queryStringParameters?.scope === 'mine';
   let authorization;
   try {
-    authorization = await (dependencies.authorizeAdmin || requireAdminRequest)(
-      event,
-      { stateChanging: method === 'POST' }
-    );
+    if (sellerMode) {
+      if (method === 'POST' && !isSameOrigin(event)) return jsonResponse({ error: 'Request could not be completed.' }, 403);
+      const authenticated = await (dependencies.getSellerSession || getSellerAdminSession)(event, {
+        getStore: dependencies.getSellerAuthStore, now: dependencies.now
+      });
+      authorization = authenticated ? { ok: true, session: authenticated.session } : { ok: false, reason: 'unauthorized' };
+    } else {
+      authorization = await (dependencies.authorizeAdmin || requireAdminRequest)(event, { stateChanging: method === 'POST' });
+    }
   } catch {
     return jsonResponse({ error: 'Authorization is temporarily unavailable.' }, 503);
   }
@@ -677,6 +686,12 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
     );
   }
 
+  const actor = normalizeEmail(authorization.session?.email);
+  const isSuperAdmin = !sellerMode && actor === ADMIN_EMAIL;
+  if (!isSuperAdmin && (!sellerMode || !actor.endsWith('@primelinedist.com'))) {
+    return jsonResponse({ error: 'Super Admin access is required.' }, 403);
+  }
+  const ownsRecord = record => isSuperAdmin || Boolean(record && normalizeEmail(record.sharedBy) === actor);
   const getInvitations = dependencies.getInvitationStore || getInvitationStore;
   const getGrants = dependencies.getGrantStore || getGrantStore;
   const now = dependencies.now || Date.now;
@@ -687,13 +702,13 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
       const [invitationStore, grantStore] = await Promise.all([getInvitations(), getGrants()]);
       const query = event.queryStringParameters || {};
       if (query.cleanupPreview === '1') {
-        if (authorization.session?.email !== ADMIN_EMAIL) {
+        if (!isSuperAdmin) {
           return jsonResponse({ error: 'Super Admin access is required.' }, 403);
         }
         return jsonResponse(await duplicateCleanupPlan(invitationStore, grantStore, now()));
       }
       if (query.history !== undefined) {
-        if (authorization.session?.email !== ADMIN_EMAIL) {
+        if (!isSuperAdmin) {
           return jsonResponse({ error: 'Super Admin access is required.' }, 403);
         }
         if (typeof query.history !== 'string' || !/^[0-9a-f-]{36}$/i.test(query.history)) {
@@ -706,7 +721,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         return jsonResponse({ resetHistory: resetHistory(grant) });
       }
       if (query.expiredPreview === '1') {
-        if (authorization.session?.email !== ADMIN_EMAIL) {
+        if (!isSuperAdmin) {
           return jsonResponse({ error: 'Super Admin access is required.' }, 403);
         }
         const asOf = Number(query.asOf);
@@ -739,15 +754,15 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         query.refresh === '1'
       );
       const asOf = now();
-      const rows = indexRowsAt(snapshot.rows, asOf, authorization.session?.email === ADMIN_EMAIL);
-      const result = queryAdminRows(rows, query, asOf, authorization.session?.email === ADMIN_EMAIL);
+      const rows = indexRowsAt(snapshot.rows.filter(ownsRecord), asOf, isSuperAdmin, sellerMode);
+      const result = queryAdminRows(rows, query, asOf, isSuperAdmin);
       if (!result) return jsonResponse({ error: 'Invalid catalog access query.' }, 400);
       const nextExpiration = rows.reduce((next, row) =>
         ['active', 'pending'].includes(row.status) && Number.isFinite(row.expiresAt) && row.expiresAt > asOf
           ? Math.min(next, row.expiresAt) : next, Infinity);
       const cacheForMs = Math.max(0, Math.min(60_000, snapshot.builtAt + 60_000 - asOf, nextExpiration - asOf));
-      return jsonResponse({ ...result, asOf, cacheForMs, snapshotId: snapshot.id,
-        isSuperAdmin: authorization.session?.email === ADMIN_EMAIL });
+      return jsonResponse({ ...result, asOf, cacheForMs, snapshotId: isSuperAdmin ? snapshot.id : null,
+        isSuperAdmin, sellerMode });
     }
 
     if (!isSameOrigin(event)) return jsonResponse({ error: 'Request could not be completed.' }, 403);
@@ -756,32 +771,36 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
       return jsonResponse({ error: 'Invalid request.' }, 400);
     }
 
+    if (sellerMode && !['extend', 'resend-access', 'reset-devices', 'reissue', 'revoke'].includes(payload.action)) {
+      return jsonResponse({ error: 'Super Admin access is required.' }, 403);
+    }
+
     if (payload.action === 'recover-customer-lock') {
-      if (authorization.session?.email !== ADMIN_EMAIL) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
+      if (!isSuperAdmin) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
       if (payload.confirmed !== true) return jsonResponse({ error: 'Confirm lock recovery first.' }, 400);
       const result = await recoverGuestCustomerLock(payload.customerEmail, dependencies);
       return result.error ? jsonResponse({ error: result.error }, result.status) : jsonResponse(result);
     }
 
     if (payload.action === 'resend-access') {
-      if (authorization.session?.email !== ADMIN_EMAIL) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
       if (typeof payload.grantId !== 'string' || !/^[0-9a-f-]{36}$/i.test(payload.grantId)) {
         return jsonResponse({ error: 'Invalid grant.' }, 400);
       }
       const grantStore = await getGrants();
       const grant = await grantStore.get(`grant:${payload.grantId}`, { type: 'json' });
-      if (!grant || grant.id !== payload.grantId || !getActiveGrant(grant, now())) {
+      if (!ownsRecord(grant)) return jsonResponse({ error: 'Access grant was not found.' }, 404);
+      if (!grant || grant.id !== payload.grantId || (sellerMode && grant.status !== 'active') || !getActiveGrant(grant, now())) {
         return jsonResponse({ error: 'Only active catalog access can be sent.' }, 409);
       }
       return jsonResponse(await sendAdminAccessEmails(grant, 'resent', grantStore, dependencies, now, authorization.session.email));
     }
 
     const consultation = ['mark-awaiting-response', 'clear-awaiting-response'].includes(payload.action);
-    if (consultation && (authorization.session?.email !== ADMIN_EMAIL ||
+    if (consultation && (!isSuperAdmin ||
         !['grant', 'invitation'].includes(payload.recordType) ||
         typeof payload.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(payload.id))) {
-      return jsonResponse({ error: authorization.session?.email !== ADMIN_EMAIL
-        ? 'Super Admin access is required.' : 'Invalid record.' }, authorization.session?.email !== ADMIN_EMAIL ? 403 : 400);
+      return jsonResponse({ error: !isSuperAdmin
+        ? 'Super Admin access is required.' : 'Invalid record.' }, !isSuperAdmin ? 403 : 400);
     }
     if (payload.action === 'extend' || payload.action === 'reissue' || consultation) {
       const type = consultation ? payload.recordType : payload.action === 'extend' ? 'grant' : 'invitation';
@@ -789,6 +808,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
       if (typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id)) {
         const store = type === 'grant' ? await getGrants() : await getInvitations();
         const record = await store.get(`${type}:${id}`, { type: 'json' });
+        if (!ownsRecord(record)) return jsonResponse({ error: 'Record was not found.' }, 404);
         if (consultation && (!record || record.status === 'deleted')) return jsonResponse({ error: 'Record was not found.' }, 404);
         if (record && record.status !== 'deleted') {
           const email = normalizeEmail(type === 'grant' ? record.email : record.customerEmail);
@@ -837,7 +857,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         throw new Error('Guest consultation status conflicted repeatedly.');
       }
       if (payload.action === 'retry-cleanup') {
-        if (authorization.session?.email !== ADMIN_EMAIL) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
+        if (!isSuperAdmin) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
         if (!['grant', 'invitation'].includes(payload.recordType) ||
             typeof payload.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(payload.id)) {
           return jsonResponse({ error: 'Invalid cleanup record.' }, 400);
@@ -848,7 +868,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         return jsonResponse({ retried });
       }
       if (payload.action === 'cleanup-duplicates') {
-        if (authorization.session?.email !== ADMIN_EMAIL) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
+        if (!isSuperAdmin) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
         if (typeof payload.previewId !== 'string' || !/^[0-9a-f]{64}$/.test(payload.previewId)) {
           return jsonResponse({ error: 'Preview duplicate cleanup before confirming.' }, 400);
         }
@@ -890,9 +910,6 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         return jsonResponse({ deleted });
       }
       if (payload.action === 'extend') {
-        if (authorization.session?.email !== ADMIN_EMAIL) {
-          return jsonResponse({ error: 'Super Admin access is required.' }, 403);
-        }
         if (typeof payload.grantId !== 'string' || !/^[0-9a-f-]{36}$/i.test(payload.grantId) ||
             !['7-days', '1-month', '3-months', '6-months', 'custom', 'permanent'].includes(payload.duration) ||
             (payload.notifyCustomer !== undefined && typeof payload.notifyCustomer !== 'boolean')) {
@@ -910,6 +927,8 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         }
         const grantStore = await getGrants();
         const result = await updateGuestGrant(grantStore, payload.grantId, async (grant) => {
+          if (!ownsRecord(grant)) return { forbidden: true };
+          if (sellerMode && grant.status !== 'active') return { inactive: true };
           if (grant.status === 'deleted' || grant.status === 'revoked' || grant.revokedAt) return { inactive: true };
           if (grant.expiresAt === null) return { permanent: true };
           if (!Number.isFinite(grant.expiresAt)) return { invalid: true };
@@ -927,7 +946,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
             ...(expiresAt === null ? { duration: 'permanent' } : {})
           } };
         });
-        if (result.missing) return jsonResponse({ error: 'Access grant was not found.' }, 404);
+        if (result.missing || result.forbidden) return jsonResponse({ error: 'Access grant was not found.' }, 404);
         if (result.inactive) return jsonResponse({ error: 'Revoked or deleted access cannot be extended.' }, 409);
         if (result.permanent) return jsonResponse({ error: 'This access is already permanent.' }, 409);
         if (result.invalid) return jsonResponse({ error: 'The expiration must be later than the current access.' }, 400);
@@ -940,11 +959,15 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
             notification = { emailStatus: 'unknown', copyStatus: 'unknown' };
           }
         }
+        if (sellerMode && !payload.notifyCustomer) {
+          notification.copyStatus = await sendCatalogManagementCopies(result.grant,
+            result.reactivated ? 'reactivated' : 'extended', actor, dependencies);
+        }
         return jsonResponse({ extended: true, expiresAt: result.grant.expiresAt, ...notification });
       }
 
       if (payload.action === 'delete' || payload.action === 'delete-expired') {
-        if (authorization.session?.email !== ADMIN_EMAIL) {
+        if (!isSuperAdmin) {
           return jsonResponse({ error: 'Super Admin access is required.' }, 403);
         }
         if (payload.action === 'delete' &&
@@ -1071,9 +1094,6 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           return jsonResponse({ error: 'Invalid grant.' }, 400);
         }
         const grantStore = await getGrants();
-        if (payload.action === 'reset-devices' && authorization.session?.email !== ADMIN_EMAIL) {
-          return jsonResponse({ error: 'Super Admin access is required.' }, 403);
-        }
         if (payload.action === 'reset-devices' && (payload.confirmed !== true ||
             typeof payload.operationId !== 'string' ||
             !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(payload.operationId) ||
@@ -1081,7 +1101,9 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           return jsonResponse({ error: 'Explicit confirmation is required.' }, 400);
         }
         const result = await updateGuestGrant(grantStore, payload.grantId, async (grant) => {
+          if (!ownsRecord(grant)) return { forbidden: true };
           if (payload.action === 'revoke') {
+            if (sellerMode && (grant.status !== 'active' || !getActiveGrant(grant, now()))) return { inactive: true };
             if (grant.revokedAt) return { alreadyRevoked: true };
             return { grant: { ...grant, revokedAt: now(), revokedBy: authorization.session?.email || ADMIN_EMAIL } };
           }
@@ -1091,7 +1113,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
             if (previous.emailRequested !== payload.sendLink) return { conflict: true };
             return { duplicate: true, emailStatus: previous.emailStatus };
           }
-          if (!getActiveGrant(grant, now())) return { inactive: true };
+          if ((sellerMode && grant.status !== 'active') || !getActiveGrant(grant, now())) return { inactive: true };
           const version = grant.deviceVersion || 0;
           if (!Number.isSafeInteger(version) || version < 0 || version >= Number.MAX_SAFE_INTEGER) {
             throw new Error('Invalid guest device version.');
@@ -1107,12 +1129,20 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
             }]
           } };
         });
-        if (result.missing) return jsonResponse({ error: 'Access grant was not found.' }, 404);
+        if (result.missing || result.forbidden) return jsonResponse({ error: 'Access grant was not found.' }, 404);
         if (result.inactive) return jsonResponse({ error: 'Only active catalog access can be reset.' }, 409);
         if (result.conflict) return jsonResponse({ error: 'This reset operation does not match the previous request.' }, 409);
-        if (payload.action === 'revoke') return jsonResponse({ revoked: true });
+        if (payload.action === 'revoke') {
+          const copyStatus = sellerMode && result.grant
+            ? await sendCatalogManagementCopies(result.grant, 'revoked', actor, dependencies) : undefined;
+          return jsonResponse({ revoked: true, ...(copyStatus ? { copyStatus } : {}) });
+        }
         if (result.duplicate) return jsonResponse({ devicesReset: true, emailStatus: result.emailStatus });
-        if (!payload.sendLink) return jsonResponse({ devicesReset: true, emailStatus: 'not_requested' });
+        if (!payload.sendLink) {
+          const copyStatus = sellerMode
+            ? await sendCatalogManagementCopies(result.grant, 'reset', actor, dependencies) : undefined;
+          return jsonResponse({ devicesReset: true, emailStatus: 'not_requested', ...(copyStatus ? { copyStatus } : {}) });
+        }
 
         let emailStatus = 'failed';
         let link;
@@ -1157,23 +1187,21 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           console.error('Catalog reset email status could not be recorded.');
           emailStatus = 'unknown';
         }
-        await sendCatalogRecoveryCopies(result.grant.email, [result.grant], {
+        const copyStatus = await sendCatalogRecoveryCopies(result.grant.email, [result.grant], {
           action: 'reset', actor: authorization.session?.email, status: emailStatus
         }, dependencies);
-        return jsonResponse({ devicesReset: true, emailStatus });
+        return jsonResponse({ devicesReset: true, emailStatus, ...(sellerMode ? { copyStatus } : {}) });
       }
 
       const invitationStore = await getInvitations();
       if (payload.action === 'reissue') {
-        if (payload.duration !== undefined && authorization.session?.email !== ADMIN_EMAIL) {
-          return jsonResponse({ error: 'Super Admin access is required to change the duration.' }, 403);
-        }
         if (typeof payload.invitationId !== 'string' || !/^[0-9a-f-]{36}$/i.test(payload.invitationId)) {
           return jsonResponse({ error: 'Invalid invitation.' }, 400);
         }
         const key = `invitation:${payload.invitationId}`;
         const previousRecord = await invitationStore.getWithMetadata(key, { type: 'json' });
         const previous = previousRecord?.data;
+        if (!ownsRecord(previous)) return jsonResponse({ error: 'Record was not found.' }, 404);
         if (!previous || previous.status !== 'pending' || previous.usedAt) {
           return jsonResponse({ error: 'This invitation cannot be reissued.' }, 409);
         }
@@ -1280,7 +1308,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           console.error('The replacement invitation was sent, but the previous invitation cleanup failed.', error);
           return jsonResponse({ invited: true, cleanupFailed: true });
         }
-        return jsonResponse({ invited: true });
+        return jsonResponse({ invited: true, ...(sellerMode ? { copyStatus: copies.every(Boolean) ? 'accepted' : 'failed' } : {}) });
       }
 
       return jsonResponse({ error: 'Invalid request.' }, 400);

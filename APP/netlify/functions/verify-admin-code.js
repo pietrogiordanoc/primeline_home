@@ -1,3 +1,4 @@
+import { verifySellerCode } from '../shared/catalog-seller-auth.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { adaptNetlifyHandler } from '../shared/adapt-netlify-handler.js';
 import {
@@ -30,6 +31,7 @@ const matchesHash = (submitted, expected) => {
 };
 
 export const verifyAdminCodeHandler = async (event) => {
+  if (event.queryStringParameters?.scope === 'mine') return verifySellerCode(event);
   if (event.httpMethod !== 'POST') return jsonResponse({ error: 'Method not allowed.' }, 405);
   if (!isSameOrigin(event)) return jsonResponse({ error: 'Request could not be completed.' }, 403);
 

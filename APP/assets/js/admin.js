@@ -2,6 +2,7 @@ import './contact-form-data.js';
 import { initializeCatalogGuestAdmin } from './catalog-guest-admin.js';
 
 const contactData = globalThis.PRIME_LINE_CONTACT_DATA;
+const sellerMode = new URLSearchParams(window.location.search).get('view') === 'my-customers';
 const authDialog = document.querySelector('#authDialog');
 const dashboard = document.querySelector('#dashboard');
 const emailForm = document.querySelector('#emailForm');
@@ -44,6 +45,20 @@ let savedCareersDivisions = '';
 let ruleEditorDirty = false;
 let selectedStateCodes = new Set();
 const loadedAdminTabs = new Set();
+if (sellerMode) {
+  document.title = 'Prime Line | My Catalog Customers';
+  document.querySelector('.admin-brand span').textContent = 'My Catalog Customers';
+  adminSessionActions.querySelector('span').textContent = 'SALES STAFF';
+  signOutButton.textContent = 'Sign Out';
+  document.querySelector('.admin-tabs').hidden = true;
+  document.querySelector('#guestAccessTitle').textContent = 'My Catalog Customers';
+  document.querySelector('#guestAccessTitle + p').textContent = 'Manage access for the customers you invited.';
+  document.querySelector('#guestAccessSharedByFilter').closest('label').hidden = true;
+  document.querySelector('#guestAccessStatusFilter option[value="awaiting-response"]').hidden = true;
+  document.querySelector('#deleteExpiredGuests').hidden = true;
+  document.querySelector('#authTitle').textContent = 'Sales Staff Sign In';
+  document.querySelector('#authTitle + p').textContent = 'Enter your Prime Line company email to access your catalog customers.';
+}
 
 const newId = () => crypto.randomUUID();
 
@@ -449,19 +464,21 @@ const showSignedOut = () => {
 };
 
 const loadSession = async () => {
-  const response = await fetch('/api/admin/session', {
+  const response = await fetch(sellerMode ? '/api/admin/session?scope=mine' : '/api/admin/session', {
     method: 'GET',
     credentials: 'same-origin',
     cache: 'no-store'
   });
+  if (sellerMode && response.status === 401) return false;
   if (!response.ok) throw new Error('session-unavailable');
   const result = await response.json();
-  if (result.authenticated !== true) return false;
+  if (result.authenticated !== true || (sellerMode && result.resource !== 'catalog-seller')) return false;
   dashboard.hidden = false;
+  if (sellerMode && result.email) adminSessionActions.querySelector('span').textContent = result.email;
   adminSessionActions.hidden = false;
   loadedAdminTabs.clear();
   if (authDialog.open) authDialog.close();
-  await activateAdminTab('contactTab');
+  await activateAdminTab(sellerMode ? 'catalogTab' : 'contactTab');
   return true;
 };
 
@@ -630,7 +647,7 @@ emailForm.addEventListener('submit', async (event) => {
   button.disabled = true;
   showStatus('Checking access and sending a code if authorized...');
   try {
-    const response = await fetch('/api/admin/request-code', {
+    const response = await fetch(sellerMode ? '/api/admin/request-code?scope=mine' : '/api/admin/request-code', {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
@@ -656,7 +673,7 @@ codeForm.addEventListener('submit', async (event) => {
   button.disabled = true;
   showStatus('Verifying your code...');
   try {
-    const response = await fetch('/api/admin/verify-code', {
+    const response = await fetch(sellerMode ? '/api/admin/verify-code?scope=mine' : '/api/admin/verify-code', {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
@@ -696,13 +713,14 @@ signOutButton.addEventListener('click', async () => {
   if ((isConfigDirty() || careersDirty) && !window.confirm('You have unsaved changes. Sign out and discard them?')) return;
   signOutButton.disabled = true;
   try {
-    const response = await fetch('/api/admin/logout', {
+    const response = await fetch(sellerMode ? '/api/admin/logout?scope=mine' : '/api/admin/logout', {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: '{}'
     });
     if (!response.ok) throw new Error('logout-failed');
+    if (sellerMode) { window.location.reload(); return; }
     showSignedOut();
     showStatus('You have signed out.');
   } catch {

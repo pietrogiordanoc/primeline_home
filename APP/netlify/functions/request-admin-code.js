@@ -1,3 +1,4 @@
+import { requestSellerCode } from '../shared/catalog-seller-auth.js';
 import { randomInt, randomUUID } from 'node:crypto';
 import { adaptNetlifyHandler } from '../shared/adapt-netlify-handler.js';
 import {
@@ -31,7 +32,8 @@ const genericResponse = (event, challengeId = '') => {
   );
 };
 
-const sendCode = async (code) => {
+const sendCode = async (code, email = ADMIN_EMAIL, resource = ADMIN_RESOURCE) => {
+  const seller = resource !== ADMIN_RESOURCE;
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) return false;
 
@@ -45,9 +47,9 @@ const sendCode = async (code) => {
       },
       body: JSON.stringify({
         from: process.env.FROM_EMAIL || 'info@primelinedist.com',
-        to: [ADMIN_EMAIL],
-        subject: 'Your Prime Line Admin verification code',
-        text: `Your Prime Line Admin verification code is ${code}. It expires in 10 minutes. If you did not request this code, you can ignore this email.`,
+        to: [email],
+        subject: seller ? 'Your Prime Line My Customers verification code' : 'Your Prime Line Admin verification code',
+        text: `Your Prime Line ${seller ? 'My Customers' : 'Admin'} verification code is ${code}. It expires in 10 minutes. If you did not request this code, you can ignore this email.`,
         html: `
           <div style="margin:0;background:#f7f6f2;padding:40px 18px;font-family:Arial,Helvetica,sans-serif;color:#17284d;">
             <div style="max-width:520px;margin:0 auto;background:#fff;border:1px solid #e7e3dc;">
@@ -57,7 +59,7 @@ const sendCode = async (code) => {
               <div style="padding:38px 28px;text-align:center;">
                 <div style="color:#c4933b;font-size:11px;font-weight:bold;letter-spacing:3px;text-transform:uppercase;">Private Administration</div>
                 <h1 style="margin:14px 0;color:#17284d;font-family:Georgia,'Times New Roman',serif;font-size:28px;font-weight:400;">Verification code</h1>
-                <p style="color:#737984;font-size:14px;line-height:1.6;">Enter this code to sign in to Prime Line Admin.</p>
+                <p style="color:#737984;font-size:14px;line-height:1.6;">Enter this code to sign in to Prime Line ${seller ? 'My Customers' : 'Admin'}.</p>
                 <div style="display:inline-block;margin:14px 0;padding:14px 22px;border:1px solid #d9dce1;color:#17284d;font-family:Georgia,'Times New Roman',serif;font-size:34px;letter-spacing:8px;">${code}</div>
                 <p style="color:#737984;font-size:12px;">This code expires in 10 minutes.</p>
               </div>
@@ -79,6 +81,7 @@ const sendCode = async (code) => {
 };
 
 export const createRequestAdminCodeHandler = (sendVerificationCode = sendCode) => async (event) => {
+  if (event.queryStringParameters?.scope === 'mine') return requestSellerCode(event, { sendVerificationCode });
   if (event.httpMethod !== 'POST') return jsonResponse({ error: 'Method not allowed.' }, 405);
   if (!isSameOrigin(event)) return jsonResponse({ error: 'Request could not be completed.' }, 403);
 

@@ -197,3 +197,5 @@
   .admin-rule-form h4,.admin-rule-form>label,.admin-rule-form>#ruleStatesField,.admin-rule-form>.admin-inline-controls{ grid-column:1; }
   .admin-auth-content{ padding:18px; }
 }
+
+.admin-tabs[hidden], .guest-access-filters [hidden]{ display:none; }

@@ -2,6 +2,7 @@ import { ADMIN_EMAIL } from './admin-auth.js';
 import {
   GUEST_VERIFICATION_LIFETIME_MS,
   createOpaqueToken,
+  catalogSellerEmailLink,
   escapeHtml,
   getPublicBaseUrl,
   getVerificationStore,
@@ -96,12 +97,14 @@ export const sendCatalogRecoveryCopies = async (email, grants, { action, actor, 
     const text = [`${heading} for ${customer}.`, `Initiated by: ${initiated}`, `Customer email status: ${outcome}.`, ...details,
       'The private link is not included in this copy. Access duration has not changed.'].join('\n');
     try {
+      const managementLink = catalogSellerEmailLink(to, visible.find(grant => normalizeEmail(grant.sharedBy) === to)?.sharedBy, dependencies);
       return await (dependencies.sendAccessCopyEmail || sendGuestEmail)({
-        to, subject: `Prime Line | ${heading} for ${customer}`, text,
+        to, subject: `Prime Line | ${heading} for ${customer}`, text: text + managementLink.text,
         html: renderCatalogEmail({ heading, eyebrow: 'Catalog Sharing Copy', baseUrl: (dependencies.getPublicBaseUrl || getPublicBaseUrl)(),
-          body: `<p style="line-height:1.7;">${escapeHtml(text).replaceAll('\n', '<br>')}</p>` })
+          body: `<p style="line-height:1.7;">${escapeHtml(text).replaceAll('\n', '<br>')}</p>${managementLink.html}` })
       });
     } catch { return false; }
   }));
   if (!results.every(Boolean)) console.error('One or more catalog recovery notifications could not be sent.');
+  return results.every(Boolean) ? 'accepted' : 'failed';
 };

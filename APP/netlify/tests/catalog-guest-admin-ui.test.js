@@ -844,3 +844,39 @@ test('created date displays and sorts invitation timestamps with missing dates l
   await created.listeners.click();
   assert.deepEqual(emails(), ['new@example.com', 'legacy@example.com']);
 });
+
+test('seller UI scopes requests and permits reissue duration without offering admin tools', async () => {
+  const elements = new Map(), requests = [];
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, createElement());
+    return elements.get(selector);
+  };
+  const entry = { id: 'invitation', invitationId: 'invitation', recordType: 'invitation',
+    customerEmail: 'buyer@example.com', duration: '7 Days', canReissue: true, canDelete: false };
+  const script = readFileSync(new URL('../../assets/js/catalog-guest-admin.js', import.meta.url), 'utf8')
+    .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
+  const context = {
+    window: { location: { search: '?view=my-customers' } }, URLSearchParams,
+    document: { querySelector: element, querySelectorAll: () => [], createElement },
+    fetch: async (url, options) => {
+      requests.push({ url, options });
+      return { ok: true, json: async () => options.method === 'GET'
+        ? { entries: [entry], sellerMode: true, isSuperAdmin: false }
+        : { invited: true, copyStatus: 'accepted' } };
+    }
+  };
+  runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
+  await context.initialize();
+  assert.equal(element('#cleanUpDuplicates').hidden, true);
+  assert.equal(element('#recoverCustomerLock').hidden, true);
+  assert.equal(element('#deleteExpiredGuests').disabled, true);
+  const actions = menuActions(element('#guestAccessList').children[0]);
+  assert.deepEqual(actions.map(button => button.textContent), ['Reissue invitation']);
+  actions[0].listeners.click();
+  assert.equal(element('#reissueDurationOptions').hidden, false);
+  element('#reissueDuration').value = 'permanent';
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.ok(requests.every(request => request.url.includes('scope=mine')));
+  assert.deepEqual(JSON.parse(requests.find(request => request.options.method === 'POST').options.body),
+    { action: 'reissue', invitationId: 'invitation', duration: 'permanent' });
+});

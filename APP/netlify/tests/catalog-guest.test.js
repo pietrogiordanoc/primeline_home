@@ -23,7 +23,8 @@ import {
   sendCatalogShareNotification,
   updateGuestGrant
 } from '../shared/catalog-guest-access.js';
-import { ADMIN_EMAIL } from '../shared/admin-auth.js';
+import { ADMIN_EMAIL, ADMIN_SESSION_COOKIE, getAdminSession } from '../shared/admin-auth.js';
+import { requestSellerCode, verifySellerCode, getSellerAdminSession, SELLER_SESSION_COOKIE, SELLER_CHALLENGE_COOKIE, SELLER_RESOURCE } from '../shared/catalog-seller-auth.js';
 import { createCatalogGuestAdminHandler } from '../functions/catalog-guest-admin.js';
 import { createCatalogGuestRedeemHandler } from '../functions/catalog-guest-redeem.js';
 import { createCatalogGuestRequestLinkHandler } from '../functions/catalog-guest-request-link.js';
@@ -79,6 +80,11 @@ const makeEvent = (method, body, cookie = '') => ({
 });
 
 const responseBody = (response) => JSON.parse(response.body);
+const sellerEvent = (method, body, query = {}) => ({
+  ...makeEvent(method, body), queryStringParameters: { ...query, scope: 'mine' }
+});
+const sellerSession = email => async () => ({ session: { email, resource: SELLER_RESOURCE } });
+
 const resetPayload = (grantId, sendLink = false, operationId = randomUUID()) =>
   ({ action: 'reset-devices', grantId, confirmed: true, operationId, sendLink });
 const emailToken = (email, key) => {
@@ -1839,12 +1845,13 @@ test('reset and recovery send one link for the selected grant under concurrent d
   assert.equal(JSON.stringify(history).includes(verification), false);
   assert.equal(JSON.stringify(history).includes('deviceHashes'), false);
   const otherAdmin = createCatalogGuestAdminHandler({
-    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: 'other@primelinedist.com' } })
+    ...state.dependencies, getSellerSession: sellerSession('other@primelinedist.com')
   });
-  const otherRows = responseBody(await otherAdmin(makeEvent('GET'))).entries;
-  assert.equal(Object.hasOwn(otherRows.find(item => item.id === before.id), 'resetHistory'), false);
-  assert.equal((await otherAdmin({ ...makeEvent('GET'), queryStringParameters: { history: before.id } })).statusCode, 403);
-  assert.equal((await otherAdmin(makeEvent('POST', resetPayload(before.id, true)))).statusCode, 403);
+  const otherRows = responseBody(await otherAdmin(sellerEvent('GET'))).entries;
+  assert.equal(otherRows.some(item => item.id === before.id), false);
+  assert.equal(Object.hasOwn(otherRows[0], 'resetHistory'), false);
+  assert.equal((await otherAdmin(sellerEvent('GET', undefined, { history: before.id }))).statusCode, 403);
+  assert.equal((await otherAdmin(sellerEvent('POST', resetPayload(before.id, true)))).statusCode, 404);
 });
 
 test('reset only is idempotent under concurrent requests and never sends email', async () => {
@@ -2963,7 +2970,7 @@ test('Super Admin can reissue with each duration while retaining salesperson and
   }
 });
 
-test('reissue validates duration and allows only Super Admin to change it, preserving legacy defaults', async () => {
+test('reissue validates duration and allows only the owner or Super Admin, preserving legacy defaults', async () => {
   const state = fixture();
   const token = await inviteCustomer(state, '24-hours');
   const pointer = await state.stores.invitations.get(`token:${hashToken(token)}`, { type: 'json' });
@@ -2971,16 +2978,17 @@ test('reissue validates duration and allows only Super Admin to change it, prese
     ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } })
   });
   const admin = createCatalogGuestAdminHandler({
-    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: 'other@primelinedist.com' } })
+    ...state.dependencies, getSellerSession: sellerSession('other@primelinedist.com')
   });
-  assert.equal((await admin(makeEvent('POST', {
+  assert.equal((await admin(sellerEvent('POST', {
     action: 'reissue', invitationId: pointer.invitationId, duration: 'permanent'
-  }))).statusCode, 403);
+  }))).statusCode, 404);
   assert.equal((await superAdmin(makeEvent('POST', {
     action: 'reissue', invitationId: pointer.invitationId, duration: 'invalid'
   }))).statusCode, 400);
   assert.equal(state.emails.length, 1);
-  assert.equal((await admin(makeEvent('POST', {
+  const owner = createCatalogGuestAdminHandler({ ...state.dependencies, getSellerSession: sellerSession('sales@primelinedist.com') });
+  assert.equal((await owner(sellerEvent('POST', {
     action: 'reissue', invitationId: pointer.invitationId
   }))).statusCode, 200);
   assert.equal(state.emails.at(-1).invitation.duration, '24-hours');
@@ -3216,19 +3224,19 @@ test('all invitation states display delete only for Super Admin', async () => {
   for (const [status, duration] of [['pending', '7-days'], ['revoked', '7-days'], ['reissued', '7-days'], ['pending', 'permanent']]) {
     const id = randomUUID();
     await state.stores.invitations.setJSON(`invitation:${id}`, {
-      id, grantId: randomUUID(), customerEmail: 'buyer@example.com', duration, status,
+      id, grantId: randomUUID(), customerEmail: 'buyer@example.com', sharedBy: 'sales@primelinedist.com', duration, status,
       expiresAt: state.now + 100, usedAt: null
     });
   }
   const grantId = randomUUID();
   await state.stores.grants.setJSON(`grant:${grantId}`, {
-    id: grantId, invitationId: randomUUID(), duration: '7-days', status: 'active', expiresAt: state.now + 100
+    id: grantId, invitationId: randomUUID(), sharedBy: 'sales@primelinedist.com', duration: '7-days', status: 'active', expiresAt: state.now + 100
   });
-  for (const [email, allowed] of [[ADMIN_EMAIL, true], ['other@primelinedist.com', false]]) {
+  for (const [email, allowed] of [[ADMIN_EMAIL, true], ['sales@primelinedist.com', false]]) {
     const admin = createCatalogGuestAdminHandler({
-      ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email } })
+      ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email } }), getSellerSession: sellerSession(email)
     });
-    const rows = responseBody(await admin(makeEvent('GET'))).entries;
+    const rows = responseBody(await admin(allowed ? makeEvent('GET') : sellerEvent('GET'))).entries;
     assert.equal(rows.length, 5);
     assert.ok(rows.every(row => row.canDelete === allowed));
   }
@@ -3729,9 +3737,9 @@ test('awaiting response protects expired access until cleared or extended withou
     ...makeEvent('GET'), queryStringParameters: { status: 'awaiting-response' }
   })).total, 1);
   const staff = createCatalogGuestAdminHandler({
-    ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: 'staff@primelinedist.com' } })
+    ...state.dependencies, getSellerSession: sellerSession('sales@primelinedist.com')
   });
-  const staffEntry = responseBody(await staff(makeEvent('GET'))).entries.find(row => row.id === invitation.grantId);
+  const staffEntry = responseBody(await staff(sellerEvent('GET'))).entries.find(row => row.id === invitation.grantId);
   assert.equal(staffEntry.status, 'expired');
   assert.equal(staffEntry.awaitingResponseAt, undefined);
   const preview = responseBody(await admin({
@@ -3895,4 +3903,132 @@ test('a failed concurrent reissue cannot restore a deleted invitation', async ()
   release();
   assert.equal((await reissue).statusCode, 502);
   assert.equal((await state.stores.invitations.get(`invitation:${pointer.invitationId}`, { type: 'json' })).status, 'deleted');
+});
+
+
+test('seller management lists only owned records and blocks all cross-seller actions and admin tools', async () => {
+  const state = fixture();
+  const own = randomUUID(), other = randomUUID(), foreignInvitation = randomUUID(), ownInvitation = randomUUID();
+  const base = { duration: '7-days', status: 'active', expiresAt: state.now + 60000 };
+  const ownGrant = { ...base, id: own, invitationId: randomUUID(), email: 'own@example.com', sharedBy: 'sales@primelinedist.com' };
+  const foreignGrant = { ...base, id: other, invitationId: randomUUID(), email: 'foreign@example.com', sharedBy: 'other@primelinedist.com' };
+  await state.stores.grants.setJSON(`grant:${own}`, ownGrant);
+  await state.stores.grants.setJSON(`grant:${other}`, foreignGrant);
+  await state.stores.invitations.setJSON(`invitation:${foreignInvitation}`, { ...base, status: 'pending', id: foreignInvitation, grantId: randomUUID(), customerEmail: 'another@example.com', sharedBy: foreignGrant.sharedBy });
+  await state.stores.invitations.setJSON(`invitation:${ownInvitation}`, { ...base, status: 'pending', id: ownInvitation, grantId: randomUUID(), customerEmail: 'pending@example.com', sharedBy: ownGrant.sharedBy });
+  const handler = createCatalogGuestAdminHandler({ ...state.dependencies, getSellerSession: sellerSession(ownGrant.sharedBy),
+    authorizeAdmin: async () => ({ ok: false }) });
+  const response = responseBody(await handler(sellerEvent('GET')));
+  assert.equal(response.total, 2);
+  assert.equal(response.sellerMode, true);
+  assert.equal(response.isSuperAdmin, false);
+  assert.equal(response.snapshotId, null);
+  assert.deepEqual(response.salespeople, [ownGrant.sharedBy]);
+  assert.equal(response.bulkEligibleCount, 0);
+  assert.equal(response.entries.find(row => row.id === own).canReset, true);
+  assert.equal(response.entries.find(row => row.id === own).canExtend, true);
+  assert.ok(response.entries.every(row => !row.canDelete && !row.canBulkDelete));
+  assert.ok(!JSON.stringify(response).includes('foreign@example.com'));
+  assert.equal(responseBody(await handler(sellerEvent('GET', undefined, { sharedBy: foreignGrant.sharedBy }))).total, 0);
+  for (const action of ['resend-access', 'extend', 'reset-devices', 'revoke']) {
+    const body = action === 'reset-devices' ? resetPayload(other, true) : { action, grantId: other, duration: 'permanent', notifyCustomer: true };
+    assert.equal((await handler(sellerEvent('POST', body))).statusCode, 404, action);
+  }
+  assert.equal((await handler(sellerEvent('POST', { action: 'reissue', invitationId: foreignInvitation, duration: 'permanent' }))).statusCode, 404);
+  for (const action of ['delete', 'delete-expired', 'cleanup-duplicates', 'retry-cleanup', 'recover-customer-lock', 'mark-awaiting-response', 'clear-awaiting-response']) {
+    assert.equal((await handler(sellerEvent('POST', { action, id: own, recordType: 'grant' }))).statusCode, 403, action);
+  }
+  for (const query of [{ history: other }, { cleanupPreview: '1' }, { expiredPreview: '1' }]) {
+    assert.equal((await handler(sellerEvent('GET', undefined, query))).statusCode, 403);
+  }
+  assert.equal((await handler(makeEvent('GET'))).statusCode, 401);
+  const forged = sellerEvent('POST', { action: 'revoke', grantId: own });
+  forged.headers.origin = 'https://evil.example';
+  assert.equal((await handler(forged)).statusCode, 403);
+  assert.deepEqual(await state.stores.grants.get(`grant:${other}`, { type: 'json' }), foreignGrant);
+  assert.equal(state.emails.length, 0);
+  assert.equal(state.notifications.length, 0);
+});
+
+test('seller manages own access, sends internal-only notices for silent actions and preserves customer privacy', async () => {
+  const state = fixture();
+  const id = randomUUID();
+  const grant = { id, invitationId: randomUUID(), email: 'buyer@example.com', sharedBy: 'sales@primelinedist.com',
+    status: 'active', duration: '7-days', expiresAt: state.now - 1 };
+  await state.stores.grants.setJSON(`grant:${id}`, grant);
+  const messages = [];
+  const handler = createCatalogGuestAdminHandler({ ...state.dependencies,
+    getSellerSession: sellerSession(grant.sharedBy),
+    sendAdminAccessEmail: async message => { messages.push(message); return { status: 'accepted' }; },
+    sendRecoveryEmail: async message => { messages.push(message); return { status: 'accepted' }; }
+  });
+  const extend = responseBody(await handler(sellerEvent('POST', { action: 'extend', grantId: id, duration: 'permanent', notifyCustomer: false })));
+  assert.equal(extend.extended, true);
+  assert.equal(extend.expiresAt, null);
+  assert.equal(extend.copyStatus, 'accepted');
+  assert.equal(messages.length, 0);
+  assert.equal(state.notifications.length, 2);
+  assert.equal((await handler(sellerEvent('POST', { action: 'resend-access', grantId: id }))).statusCode, 200);
+  assert.equal(messages.length, 3);
+  assert.match(messages.find(m => m.to === grant.sharedBy).html, /MANAGE MY CUSTOMERS/);
+  assert.doesNotMatch(messages.find(m => m.to === grant.email).html, /MANAGE MY CUSTOMERS/);
+  assert.doesNotMatch(messages.find(m => m.to === ADMIN_EMAIL).html, /MANAGE MY CUSTOMERS/);
+  const reset = resetPayload(id, false);
+  assert.equal(responseBody(await handler(sellerEvent('POST', reset))).copyStatus, 'accepted');
+  assert.equal(state.notifications.length, 4);
+  assert.equal((await handler(sellerEvent('POST', reset))).statusCode, 200);
+  assert.equal(state.notifications.length, 4);
+  assert.equal(responseBody(await handler(sellerEvent('POST', { action: 'revoke', grantId: id }))).copyStatus, 'accepted');
+  assert.equal(state.notifications.length, 6);
+  for (const copy of state.notifications) {
+    assert.doesNotMatch(copy.text + copy.html, /#verify=|#invite=/);
+    assert.equal(/MANAGE MY CUSTOMERS/.test(copy.html), copy.to === grant.sharedBy);
+  }
+  assert.equal((await state.stores.grants.get(`grant:${id}`, { type: 'json' })).revokedBy, grant.sharedBy);
+});
+
+test('seller OTP is six digits, rate-limited, single use and isolated from admin cookie', async () => {
+  const store = createStore(), sent = [];
+  const now = () => Date.UTC(2026, 0, 1);
+  const deps = { getStore: async () => store, now, sendVerificationCode: async (code, email) => { sent.push({ code, email }); return true; } };
+  const request = await requestSellerCode(makeEvent('POST', { email: 'Sales@primelinedist.com' }), deps);
+  assert.equal(request.statusCode, 202);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].code, /^\d{6}$/);
+  const challenge = request.multiValueHeaders['Set-Cookie'][0].split(';')[0];
+  assert.ok(challenge.startsWith(SELLER_CHALLENGE_COOKIE + '='));
+  const event = makeEvent('POST', { code: sent[0].code, email: 'other@primelinedist.com' }, challenge);
+  const attempts = await Promise.all([verifySellerCode(event, deps), verifySellerCode(event, deps)]);
+  assert.deepEqual(attempts.map(item => item.statusCode).sort(), [200, 401]);
+  const sessionCookie = attempts.find(item => item.statusCode === 200).multiValueHeaders['Set-Cookie'][0].split(';')[0];
+  assert.ok(sessionCookie.startsWith(SELLER_SESSION_COOKIE + '='));
+  const auth = await getSellerAdminSession(makeEvent('GET', undefined, sessionCookie), deps);
+  assert.equal(auth.session.email, 'sales@primelinedist.com');
+  assert.equal(auth.session.resource, SELLER_RESOURCE);
+  assert.equal(await getSellerAdminSession(makeEvent('GET', undefined, sessionCookie.replace(SELLER_SESSION_COOKIE, ADMIN_SESSION_COOKIE)), deps), null);
+  assert.equal(await getAdminSession(makeEvent('GET', undefined, sessionCookie)), null);
+  for (let index = 0; index < 4; index++) await requestSellerCode(makeEvent('POST', { email: 'sales@primelinedist.com' }), deps);
+  assert.equal(sent.length, 3);
+  await requestSellerCode(makeEvent('POST', { email: 'outside@example.com' }), deps);
+  assert.equal(sent.length, 3);
+});
+
+test('seller OTP wrong attempts lock the challenge and expired seller sessions fail closed', async () => {
+  const store = createStore();
+  let time = Date.UTC(2026, 0, 1), code;
+  const deps = { getStore: async () => store, now: () => time,
+    sendVerificationCode: async value => { code = value; return true; } };
+  const requested = await requestSellerCode(makeEvent('POST', { email: 'sales@primelinedist.com' }), deps);
+  const cookie = requested.multiValueHeaders['Set-Cookie'][0].split(';')[0];
+  const invalid = code === '000000' ? '111111' : '000000';
+  for (let index = 0; index < 5; index++) {
+    assert.equal((await verifySellerCode(makeEvent('POST', { code: invalid }, cookie), deps)).statusCode, 401);
+  }
+  assert.equal((await verifySellerCode(makeEvent('POST', { code }, cookie), deps)).statusCode, 401);
+  const id = randomUUID();
+  await store.setJSON(`seller:session:${id}`, { email: 'sales@primelinedist.com', resource: SELLER_RESOURCE, expiresAt: time + 1000 });
+  const event = makeEvent('GET', undefined, `${SELLER_SESSION_COOKIE}=${id}`);
+  assert.ok(await getSellerAdminSession(event, deps));
+  time += 1000;
+  assert.equal(await getSellerAdminSession(event, deps), null);
 });
