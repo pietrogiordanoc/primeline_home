@@ -1,5 +1,10 @@
-const sellerMode = typeof window !== 'undefined' && new URLSearchParams(window.location?.search || '').get('view') === 'my-customers';
-const guestApiUrl = (query = '') => '/api/admin/catalog-guests' + (sellerMode ? '?scope=mine' + (query ? '&' + query : '') : query ? '?' + query : '');
+const catalogView = typeof window !== 'undefined' ? new URLSearchParams(window.location?.search || '') : null;
+const supervisorMode = catalogView?.get('view') === 'as-salesperson';
+const viewedSeller = supervisorMode ? (catalogView.get('seller') || '').trim().toLowerCase() : '';
+const sellerMode = catalogView?.get('view') === 'my-customers' || supervisorMode;
+const guestApiUrl = (query = '') => '/api/admin/catalog-guests' + (supervisorMode
+  ? '?scope=supervise&seller=' + encodeURIComponent(viewedSeller) + (query ? '&' + query : '')
+  : sellerMode ? '?scope=mine' + (query ? '&' + query : '') : query ? '?' + query : '');
 const guestAccessList = document.querySelector('#guestAccessList');
 const guestAccessStatus = document.querySelector('#guestAccessStatus');
 const guestBulkResults = document.querySelector('#guestBulkResults');
@@ -14,6 +19,9 @@ const guestAccessPrevious = document.querySelector('#guestAccessPrevious');
 const guestAccessNext = document.querySelector('#guestAccessNext');
 const guestAccessPage = document.querySelector('#guestAccessPage');
 const deleteExpiredGuests = document.querySelector('#deleteExpiredGuests');
+const viewAsSalesperson = document.querySelector('#viewAsSalesperson');
+const viewAsSalespersonOptions = document.querySelector('#viewAsSalespersonOptions');
+const viewAsSalespersonEmail = document.querySelector('#viewAsSalespersonEmail');
 const bulkTransferCustomers = document.querySelector('#bulkTransferCustomers');
 const bulkTransferOptions = document.querySelector('#bulkTransferOptions');
 const bulkTransferSource = document.querySelector('#bulkTransferSource');
@@ -408,7 +416,7 @@ const loadGuestEntries = async (successMessage = '', refresh = false) => {
         if (sellerMode && response.status === 401) throw new Error('Your sign-in has expired. Reload this page to sign in again.');
       }
       result = await response.json();
-      if (!response.ok || (sellerMode && result.sellerMode !== true) || !Array.isArray(result.entries) || result.entries.length > 25) {
+      if (!response.ok || (sellerMode && result.sellerMode !== true) || (supervisorMode && (result.supervisorMode !== true || result.viewedSeller !== viewedSeller)) || !Array.isArray(result.entries) || result.entries.length > 25) {
         throw new Error(result.error || 'Catalog guest access could not be loaded.');
       }
       const cacheForMs = Number.isFinite(result.cacheForMs) ? Math.max(0, Math.min(60_000, result.cacheForMs)) : 60_000;
@@ -427,6 +435,7 @@ const loadGuestEntries = async (successMessage = '', refresh = false) => {
     bulkEligibleCount = Number.isSafeInteger(result.bulkEligibleCount) ? result.bulkEligibleCount
       : result.entries.filter(entry => entry.canBulkDelete).length;
     bulkReviewCount = Number.isSafeInteger(result.bulkReviewCount) ? result.bulkReviewCount : bulkEligibleCount;
+    viewAsSalesperson.hidden = result.isSuperAdmin !== true;
     bulkTransferCustomers.hidden = result.isSuperAdmin !== true;
     bulkSalespeople = Array.isArray(result.salespeople) ? result.salespeople : result.entries.map(entry => entry.sharedBy);
     cleanUpDuplicates.hidden = result.isSuperAdmin !== true;
@@ -448,6 +457,7 @@ const loadGuestEntries = async (successMessage = '', refresh = false) => {
     guestPages = 0;
     bulkEligibleCount = 0;
     bulkReviewCount = 0;
+    viewAsSalesperson.hidden = true;
     bulkTransferCustomers.hidden = true;
     cleanUpDuplicates.hidden = true;
     recoverCustomerLock.hidden = true;
@@ -482,6 +492,21 @@ const openGuestDialog = (action, trigger) => {
   recoverCustomerLockEmail.value = '';
   transferCustomerOptions.hidden = action.payload.action !== 'transfer-customer';
   transferCustomerEmail.value = '';
+  viewAsSalespersonOptions.hidden = action.payload.action !== 'view-as-salesperson';
+  if (!viewAsSalespersonOptions.hidden) {
+    const entries = [...new Set(bulkSalespeople.map(normalizeEmail).filter(email => /^[^\s@]+@primelinedist\.com$/i.test(email)))].sort();
+    const prompt = document.createElement('option');
+    prompt.value = '';
+    prompt.textContent = 'Select salesperson';
+    viewAsSalespersonEmail.replaceChildren(prompt);
+    for (const email of entries) {
+      const option = document.createElement('option');
+      option.value = email;
+      option.textContent = email;
+      viewAsSalespersonEmail.append(option);
+    }
+    viewAsSalespersonEmail.value = entries.includes(guestAccessSharedByFilter.value) ? guestAccessSharedByFilter.value : '';
+  }
   bulkTransferOptions.hidden = action.payload.action !== 'bulk-transfer';
   if (!bulkTransferOptions.hidden) {
     // Free-text source remains available to resume a transfer after the former seller has no records.
@@ -660,6 +685,15 @@ const confirmBulkTransferAction = async (action) => {
 const confirmGuestAction = async (sendLink = false) => {
   if (submitting || !pendingAction) return;
   const action = pendingAction;
+  if (action.payload.action === 'view-as-salesperson') {
+    const email = normalizeEmail(viewAsSalespersonEmail.value);
+    if (!isSuperAdmin || !/^[^\s@]+@primelinedist\.com$/i.test(email) || !bulkSalespeople.some(value => normalizeEmail(value) === email)) {
+      guestActionProgress.textContent = 'Select a Prime Line salesperson.';
+      return;
+    }
+    window.location.href = '/admin/?view=as-salesperson&seller=' + encodeURIComponent(email);
+    return;
+  }
   if (action.payload.action === 'bulk-transfer') return confirmBulkTransferAction(action);
   if (action.payload.action === 'reset-devices') action.payload.sendLink = sendLink;
   if (action.payload.action === 'extend') {
@@ -941,6 +975,15 @@ const confirmDuplicateCleanupAction = async () => {
 
 export const initializeCatalogGuestAdmin = async () => {
   if (!initialized) {
+    viewAsSalesperson.addEventListener('click', () => {
+      if (!isSuperAdmin) return;
+      openGuestDialog({
+        payload: { action: 'view-as-salesperson' },
+        title: 'View as Salesperson',
+        message: 'Open the selected salesperson’s customer panel using your Super Admin session. All actions are recorded under your identity.',
+        confirmLabel: 'Open Salesperson Panel'
+      }, viewAsSalesperson);
+    });
     bulkTransferCustomers.addEventListener('click', () => {
       if (!isSuperAdmin) return;
       openGuestDialog({

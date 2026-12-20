@@ -4208,3 +4208,56 @@ test('bulk transfer resumes after a partial record write without taking unrelate
   assert.equal(result.processed, 1);
   assert.equal(responseBody(await step()).done, true);
 });
+
+test('Super Admin supervision scopes the salesperson panel without adopting seller identity', async () => {
+  const state = fixture();
+  const owner = 'sales@primelinedist.com', other = 'other@primelinedist.com';
+  const ownId = randomUUID(), otherId = randomUUID();
+  const base = { duration: '7-days', status: 'active', expiresAt: state.now + 60000 };
+  const own = { ...base, id: ownId, invitationId: randomUUID(), email: 'owned@example.com', sharedBy: owner };
+  const foreign = { ...base, id: otherId, invitationId: randomUUID(), email: 'foreign@example.com', sharedBy: other };
+  await state.stores.grants.setJSON(`grant:${ownId}`, own);
+  await state.stores.grants.setJSON(`grant:${otherId}`, foreign);
+  let sellerAuthCalls = 0;
+  const handler = createCatalogGuestAdminHandler({ ...state.dependencies,
+    authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } }),
+    getSellerSession: async () => { sellerAuthCalls++; return null; }
+  });
+  const event = (method, body, query = {}) => ({ ...makeEvent(method, body),
+    queryStringParameters: { scope: 'supervise', seller: owner, ...query } });
+  const listing = responseBody(await handler(event('GET')));
+  assert.equal(listing.supervisorMode, true);
+  assert.equal(listing.viewedSeller, owner);
+  assert.equal(listing.sellerMode, true);
+  assert.equal(listing.isSuperAdmin, false);
+  assert.equal(listing.total, 1);
+  assert.equal(listing.entries[0].id, ownId);
+  assert.equal(listing.entries[0].canDelete, false);
+  assert.equal(listing.entries[0].canExtend, true);
+  assert.equal(listing.snapshotId, null);
+  assert.equal((await handler(event('GET', undefined, { seller: 'outside@example.com' }))).statusCode, 400);
+  assert.equal((await handler(event('GET', undefined, { history: ownId }))).statusCode, 403);
+  assert.equal((await handler(event('POST', { action: 'transfer-customer', customerEmail: own.email, newSellerEmail: other, confirmed: true }))).statusCode, 403);
+  assert.equal((await handler(event('POST', { action: 'revoke', grantId: otherId }))).statusCode, 404);
+  assert.equal((await handler(event('POST', { action: 'extend', grantId: ownId, duration: 'permanent', notifyCustomer: false }))).statusCode, 200);
+  let changed = await state.stores.grants.get(`grant:${ownId}`, { type: 'json' });
+  assert.equal(changed.sharedBy, owner);
+  assert.equal(changed.lastExtendedBy, ADMIN_EMAIL);
+  assert.equal(changed.expiresAt, null);
+  assert.deepEqual(state.notifications.map(message => message.to).sort(), [ADMIN_EMAIL, owner].sort());
+  assert.ok(state.notifications.every(message => message.text.includes(ADMIN_EMAIL)));
+  assert.equal((await handler(event('POST', resetPayload(ownId, false)))).statusCode, 200);
+  changed = await state.stores.grants.get(`grant:${ownId}`, { type: 'json' });
+  assert.equal(changed.deviceResetAudit.at(-1).administrator, ADMIN_EMAIL);
+  assert.equal((await handler(event('POST', { action: 'revoke', grantId: ownId }))).statusCode, 200);
+  changed = await state.stores.grants.get(`grant:${ownId}`, { type: 'json' });
+  assert.equal(changed.revokedBy, ADMIN_EMAIL);
+  assert.equal(changed.sharedBy, owner);
+  assert.equal(sellerAuthCalls, 0);
+  assert.deepEqual(await state.stores.grants.get(`grant:${otherId}`, { type: 'json' }), foreign);
+  const unprivileged = createCatalogGuestAdminHandler({ ...state.dependencies, authorizeAdmin: async () => ({ ok: false }),
+    getSellerSession: sellerSession(owner) });
+  assert.equal((await unprivileged(event('GET'))).statusCode, 401);
+  const nonAdmin = createCatalogGuestAdminHandler({ ...state.dependencies, authorizeAdmin: async () => ({ ok: true, session: { email: owner } }) });
+  assert.equal((await nonAdmin(event('GET'))).statusCode, 403);
+});

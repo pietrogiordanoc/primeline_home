@@ -2,7 +2,10 @@ import './contact-form-data.js';
 import { initializeCatalogGuestAdmin } from './catalog-guest-admin.js';
 
 const contactData = globalThis.PRIME_LINE_CONTACT_DATA;
-const sellerMode = new URLSearchParams(window.location.search).get('view') === 'my-customers';
+const adminView = new URLSearchParams(window.location.search);
+const sellerMode = adminView.get('view') === 'my-customers';
+const supervisorMode = adminView.get('view') === 'as-salesperson';
+const scopedCatalog = sellerMode || supervisorMode;
 const authDialog = document.querySelector('#authDialog');
 const dashboard = document.querySelector('#dashboard');
 const emailForm = document.querySelector('#emailForm');
@@ -45,10 +48,10 @@ let savedCareersDivisions = '';
 let ruleEditorDirty = false;
 let selectedStateCodes = new Set();
 const loadedAdminTabs = new Set();
-if (sellerMode) {
+if (scopedCatalog) {
   document.title = 'Prime Line | My Catalog Customers';
   document.querySelector('.admin-brand span').textContent = 'My Catalog Customers';
-  adminSessionActions.querySelector('span').textContent = 'SALES STAFF';
+  if (sellerMode) adminSessionActions.querySelector('span').textContent = 'SALES STAFF';
   signOutButton.textContent = 'Sign Out';
   document.querySelector('.admin-tabs').hidden = true;
   document.querySelector('#guestAccessTitle').textContent = 'My Catalog Customers';
@@ -56,8 +59,14 @@ if (sellerMode) {
   document.querySelector('#guestAccessSharedByFilter').closest('label').hidden = true;
   document.querySelector('#guestAccessStatusFilter option[value="awaiting-response"]').hidden = true;
   document.querySelector('#deleteExpiredGuests').hidden = true;
-  document.querySelector('#authTitle').textContent = 'Sales Staff Sign In';
-  document.querySelector('#authTitle + p').textContent = 'Enter your Prime Line company email to access your catalog customers.';
+  if (sellerMode) {
+    document.querySelector('#authTitle').textContent = 'Sales Staff Sign In';
+    document.querySelector('#authTitle + p').textContent = 'Enter your Prime Line company email to access your catalog customers.';
+  } else {
+    document.querySelector('#guestAccessTitle + p').textContent = 'Review and manage access for the selected salesperson.';
+    document.querySelector('#sellerSupervisionBanner').hidden = false;
+    document.querySelector('#sellerSupervisionLabel').textContent = 'Viewing as: ' + (adminView.get('seller') || 'No salesperson selected');
+  }
 }
 
 const newId = () => crypto.randomUUID();
@@ -478,7 +487,7 @@ const loadSession = async () => {
   adminSessionActions.hidden = false;
   loadedAdminTabs.clear();
   if (authDialog.open) authDialog.close();
-  await activateAdminTab(sellerMode ? 'catalogTab' : 'contactTab');
+  await activateAdminTab(scopedCatalog || adminView.get('view') === 'catalog' ? 'catalogTab' : 'contactTab');
   return true;
 };
 

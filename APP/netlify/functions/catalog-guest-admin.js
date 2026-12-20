@@ -807,10 +807,12 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
   const method = event.httpMethod;
   if (method !== 'GET' && method !== 'POST') return jsonResponse({ error: 'Method not allowed.' }, 405);
 
-  const sellerMode = event.queryStringParameters?.scope === 'mine';
+  const sellerAuthMode = event.queryStringParameters?.scope === 'mine';
+  const supervisorMode = event.queryStringParameters?.scope === 'supervise';
+  const sellerMode = sellerAuthMode || supervisorMode;
   let authorization;
   try {
-    if (sellerMode) {
+    if (sellerAuthMode) {
       if (method === 'POST' && !isSameOrigin(event)) return jsonResponse({ error: 'Request could not be completed.' }, 403);
       const authenticated = await (dependencies.getSellerSession || getSellerAdminSession)(event, {
         getStore: dependencies.getSellerAuthStore, now: dependencies.now
@@ -830,11 +832,18 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
   }
 
   const actor = normalizeEmail(authorization.session?.email);
-  const isSuperAdmin = !sellerMode && actor === ADMIN_EMAIL;
-  if (!isSuperAdmin && (!sellerMode || !actor.endsWith('@primelinedist.com'))) {
+  const adminAuthenticated = !sellerAuthMode && actor === ADMIN_EMAIL;
+  const isSuperAdmin = adminAuthenticated && !supervisorMode;
+  if (!adminAuthenticated && (!sellerAuthMode || !validSeller(actor))) {
     return jsonResponse({ error: 'Super Admin access is required.' }, 403);
   }
-  const ownsRecord = record => isSuperAdmin || Boolean(record && normalizeEmail(record.sharedBy) === actor);
+  const viewedSeller = supervisorMode ? normalizeEmail(event.queryStringParameters?.seller) : actor;
+  if (supervisorMode && !validSeller(viewedSeller)) {
+    return jsonResponse({ error: 'Select a valid Prime Line salesperson.' }, 400);
+  }
+  // Supervision uses only the real Super Admin session. The selected seller scopes
+  // the records, not the audit actor or the authenticated identity.
+  const ownsRecord = record => isSuperAdmin || Boolean(record && normalizeEmail(record.sharedBy) === viewedSeller);
   const getInvitations = dependencies.getInvitationStore || getInvitationStore;
   const getGrants = dependencies.getGrantStore || getGrantStore;
   const now = dependencies.now || Date.now;
@@ -929,7 +938,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           ? Math.min(next, row.expiresAt) : next, Infinity);
       const cacheForMs = Math.max(0, Math.min(60_000, snapshot.builtAt + 60_000 - asOf, nextExpiration - asOf));
       return jsonResponse({ ...result, asOf, cacheForMs, snapshotId: isSuperAdmin ? snapshot.id : null,
-        isSuperAdmin, sellerMode });
+        isSuperAdmin, sellerMode, ...(supervisorMode ? { supervisorMode: true, viewedSeller } : {}) });
     }
 
     if (!isSameOrigin(event)) return jsonResponse({ error: 'Request could not be completed.' }, 403);

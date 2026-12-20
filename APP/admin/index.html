@@ -158,6 +158,10 @@
 
       <section class="admin-config" id="guestAccessConfig" role="tabpanel" tabindex="0" hidden aria-labelledby="catalogTab guestAccessTitle">
         <div class="admin-config-block">
+          <div class="guest-supervision-banner" id="sellerSupervisionBanner" hidden>
+            <div><strong id="sellerSupervisionLabel"></strong><span>Super Admin supervision · Actions are recorded under your identity.</span></div>
+            <a class="admin-secondary-button" href="/admin/?view=catalog">Return to Super Admin</a>
+          </div>
           <div class="admin-config-heading">
             <div>
               <span class="eyebrow">Catalog</span>
@@ -188,6 +192,7 @@
           <div class="guest-access-toolbar">
             <p class="guest-access-count" id="guestAccessCount" role="status" aria-live="polite"></p>
             <div class="guest-access-toolbar-actions">
+              <button class="admin-secondary-button" id="viewAsSalesperson" type="button" hidden>View as Salesperson</button>
               <button class="admin-secondary-button" id="bulkTransferCustomers" type="button" hidden>Bulk Transfer Customers</button>
               <button class="admin-secondary-button" id="cleanUpDuplicates" type="button" hidden>Clean Up Duplicates</button>
               <button class="admin-secondary-button" id="recoverCustomerLock" type="button" hidden>Recover Customer Lock</button>
@@ -269,6 +274,10 @@
           <datalist id="bulkTransferSuggestions"></datalist>
           <label for="bulkTransferTarget">To salesperson</label>
           <input id="bulkTransferTarget" type="email" list="bulkTransferSuggestions" maxlength="254" autocomplete="off" placeholder="name@primelinedist.com">
+        </div>
+        <div class="guest-extension-options" id="viewAsSalespersonOptions" hidden>
+          <label for="viewAsSalespersonEmail">Salesperson</label>
+          <select id="viewAsSalespersonEmail"></select>
         </div>
         <p id="guestActionProgress" role="status" aria-live="polite"></p>
         <div class="admin-rule-editor-actions">

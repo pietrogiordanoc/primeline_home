@@ -199,3 +199,10 @@
 }
 
 .admin-tabs[hidden], .guest-access-filters [hidden]{ display:none; }
+
+.guest-supervision-banner{ display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; margin-bottom:18px; padding:12px 14px; border:1px solid #e6d6ac; border-left:3px solid #c49a43; background:#faf7ef; color:var(--pl-navy); }
+.guest-supervision-banner[hidden]{ display:none; }
+.guest-supervision-banner strong,.guest-supervision-banner span{ display:block; overflow-wrap:anywhere; }
+.guest-supervision-banner strong{ font-size:13px; }
+.guest-supervision-banner span{ margin-top:4px; font-size:11px; color:#647184; }
+.guest-supervision-banner a{ text-decoration:none; }
