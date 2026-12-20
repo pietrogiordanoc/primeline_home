@@ -131,6 +131,7 @@ const fixture = (start = Date.UTC(2026, 0, 31, 13, 15)) => {
       });
       return true;
     },
+    sendAccessCopyEmail: async (message) => { notifications.push(message); return true; },
     sendNotification: async (invitation, to) => {
       notifications.push({ invitation, to });
       return true;
@@ -268,6 +269,9 @@ test('resharing reuses active access without shortening it or breaking the origi
   assert.equal((await createCatalogGuestSessionHandler(state.dependencies)(makeEvent('GET', undefined, cookies))).statusCode, 200);
   result = responseBody(await share(request('permanent')));
   assert.equal(result.expiresAt, null);
+  assert.match(messages.at(-3).subject, /extended/);
+  assert.match(messages.at(-2).text, /Performed by: sales@primelinedist.com/);
+  assert.match(messages.at(-3).html, /Logo1500.png/);
   result = responseBody(await share(request('7-days')));
   assert.equal(result.expiresAt, null);
   assert.equal((await state.stores.grants.get(`grant:${invitation.grantId}`, { type: 'json' })).sharedBy, original.sharedBy);
@@ -905,13 +909,17 @@ test('notified extension preserves access and sends a 72-hour single-use link wi
   assert.equal(result.emailStatus, 'accepted');
   assert.equal(result.copyStatus, 'accepted');
   assert.deepEqual(messages.map(message => message.to).sort(),
-    [before.email, before.sharedBy].sort());
+    [before.email, before.sharedBy, ADMIN_EMAIL].sort());
   const customer = messages.find(message => message.to === before.email);
   assert.match(customer.subject, /extended/);
+  assert.match(customer.html, /Logo1500.png/);
+  assert.match(customer.text, /Sales representative:/);
   const token = emailToken(customer, 'verify');
   assert.match(customer.text, /expires/i);
   for (const copy of messages.filter(message => message.to !== before.email)) {
     assert.doesNotMatch(copy.text + copy.html, /#verify=/);
+    assert.match(copy.html, /Logo1500.png/);
+    assert.match(copy.text, new RegExp(`Performed by: ${ADMIN_EMAIL}`));
   }
   const verification = await state.stores.verifications.get(`verification:${before.id}:${hashToken(token)}`, { type: 'json' });
   assert.equal(verification.expiresAt, state.now + 72 * 60 * 60 * 1000);
@@ -950,7 +958,7 @@ test('reactivation can be silent or send a permanent-access notice and reports e
     assert.equal(result.extended, true);
     assert.equal(result.expiresAt, null);
     assert.equal(result.emailStatus, notifyCustomer ? 'failed' : 'not_requested');
-    assert.equal(messages.length, notifyCustomer ? 2 : 0);
+    assert.equal(messages.length, notifyCustomer ? 3 : 0);
     if (notifyCustomer) {
       assert.match(messages[0].subject, /reactivated/);
       assert.match(messages[0].text, /Permanent access/);
@@ -983,7 +991,7 @@ test('resend preserves grant and sessions, caps link validity, and rejects inact
   const response = responseBody(await admin(event));
   assert.equal(response.emailStatus, 'accepted');
   assert.equal(response.copyStatus, 'failed');
-  assert.deepEqual(messages.map(message => message.to).sort(), [before.email, before.sharedBy].sort());
+  assert.deepEqual(messages.map(message => message.to).sort(), [before.email, before.sharedBy, ADMIN_EMAIL].sort());
   assert.doesNotMatch(messages.find(message => message.to === before.sharedBy).text, /#verify=/);
   assert.doesNotMatch(messages.find(message => message.to === before.sharedBy).html, /#verify=/);
   const token = emailToken(messages.find(message => message.to === before.email), 'verify');
@@ -1043,10 +1051,10 @@ test('resend reports a missing salesperson copy without suppressing the customer
   const result = responseBody(await admin(makeEvent('POST', { action: 'resend-access', grantId: id })));
   assert.equal(result.emailStatus, 'accepted');
   assert.equal(result.copyStatus, 'failed');
-  assert.deepEqual(messages.map(message => message.to), ['buyer@example.com']);
+  assert.deepEqual(messages.map(message => message.to), ['buyer@example.com', ADMIN_EMAIL]);
 });
 
-test('super admin does not receive a copy when also the salesperson', async () => {
+test('super admin receives exactly one copy when also the salesperson', async () => {
   for (const action of ['extend', 'resend-access']) {
     const state = fixture();
     const id = randomUUID();
@@ -1064,7 +1072,7 @@ test('super admin does not receive a copy when also the salesperson', async () =
       : { action, grantId: id }));
     assert.equal(response.statusCode, 200);
     assert.equal(responseBody(response).emailStatus, 'accepted');
-    assert.deepEqual(messages.map(message => message.to), ['buyer@example.com']);
+    assert.deepEqual(messages.map(message => message.to), ['buyer@example.com', ADMIN_EMAIL]);
     const token = emailToken(messages[0], 'verify');
     assert.equal((await createCatalogGuestRedeemHandler(state.dependencies)(
       makeEvent('POST', { purpose: 'verify', token })
@@ -1803,6 +1811,11 @@ test('reset and recovery send one link for the selected grant under concurrent d
   assert.equal((await pdf(makeEvent('GET', undefined, sessionCookies(first)))).statusCode, 401);
   assert.equal((await pdf(makeEvent('GET', undefined, sessionCookies(second)))).statusCode, 200);
   assert.equal(messages[0].to, before.email);
+  assert.match(messages[0].subject, /reset/);
+  assert.match(messages[0].html, /Logo1500.png/);
+  const resetCopies = state.notifications.filter(copy => copy.subject?.includes('Catalog access reset'));
+  assert.deepEqual(resetCopies.map(copy => copy.to).sort(), [ADMIN_EMAIL, before.sharedBy].sort());
+  assert.ok(resetCopies.every(copy => !/#verify=/.test(copy.text + copy.html)));
   assert.match(messages[0].text, /First Seller/);
   assert.doesNotMatch(messages[0].text, /Second Seller/);
   const verification = emailToken(messages[0], 'verify');
@@ -2356,6 +2369,16 @@ test('email recovery offers an explicit link for each salesperson and preserves 
   const message = state.emails.at(-1);
   assert.match(message.text, /First Seller.*sales@primelinedist\.com/);
   assert.match(message.text, /Second Seller.*other@primelinedist\.com/);
+  assert.match(message.html, /Logo1500.png/);
+  const copies = state.notifications.filter(copy => copy.subject?.includes('Catalog recovery link requested'));
+  assert.deepEqual(copies.map(copy => copy.to).sort(), [ADMIN_EMAIL, 'sales@primelinedist.com', 'other@primelinedist.com'].sort());
+  for (const copy of copies) {
+    assert.doesNotMatch(copy.text + copy.html, /#verify=/);
+    assert.match(copy.html, /Logo1500.png/);
+    assert.match(copy.text, /requester identity not verified/);
+  }
+  assert.doesNotMatch(copies.find(copy => copy.to === 'sales@primelinedist.com').text, /Second Seller/);
+  assert.doesNotMatch(copies.find(copy => copy.to === 'other@primelinedist.com').text, /First Seller/);
   for (const invitation of invitations) assert.ok(message.text.includes(invitation.id));
   const tokens = [...message.text.matchAll(/#verify=([A-Za-z0-9_-]{43})/g)].map(match => match[1]);
   assert.equal(tokens.length, 2);
@@ -2924,7 +2947,7 @@ test('Super Admin can reissue with each duration while retaining salesperson and
     assert.equal(responseBody(response).invited, true);
     assert.equal(state.emails.length, 2);
     assert.equal(state.emails.at(-1).to, oldInvitation.customerEmail);
-    assert.equal(state.notifications.length, notificationsBefore);
+    assert.equal(state.notifications.length, notificationsBefore + 2);
     const newInvitation = state.emails.at(-1).invitation;
     assert.equal(newInvitation.duration, duration);
     assert.equal(newInvitation.sharedBy, 'sales@primelinedist.com');

@@ -519,6 +519,22 @@ export const createGuestInvitationRecord = ({
   };
 };
 
+export const renderCatalogEmail = ({ heading, body, footer = '', eyebrow = 'Catalog Access', baseUrl = getPublicBaseUrl() }) => `
+      <div style="margin:0;background:#f7f6f2;padding:40px 18px;font-family:Arial,Helvetica,sans-serif;color:#17284d;">
+        <div style="max-width:540px;margin:0 auto;background:#fff;border:1px solid #e7e3dc;">
+          <div style="padding:26px 24px;text-align:center;border-bottom:1px solid #eeeae3;">
+            <img src="${escapeHtml(baseUrl)}/images/Logo1500.png" width="180" alt="Prime Line" style="display:block;width:180px;height:auto;margin:0 auto;">
+          </div>
+          <div style="padding:36px 30px;text-align:center;">
+            <div style="color:#c4933b;font-size:11px;font-weight:bold;letter-spacing:3px;text-transform:uppercase;">${escapeHtml(eyebrow)}</div>
+            <h1 style="margin:14px 0;color:#17284d;font-family:Georgia,'Times New Roman',serif;font-size:28px;font-weight:400;">${escapeHtml(heading)}</h1>
+            ${body}
+          </div>
+          <div style="padding:16px 22px;text-align:center;border-top:1px solid #eeeae3;color:#969ba3;font-size:11px;line-height:1.5;">${escapeHtml(footer)}</div>
+        </div>
+      </div>
+    `;
+
 export const sendCatalogInvitationEmail = async (invitation, token, dependencies = {}) => {
   const baseUrl = (dependencies.getPublicBaseUrl || getPublicBaseUrl)();
   const link = `${baseUrl}/catalog-pdf/guest/#invite=${encodeURIComponent(token)}`;
@@ -533,6 +549,9 @@ export const sendCatalogInvitationEmail = async (invitation, token, dependencies
   const inviterText = inviterEmail
     ? `\n\nINVITED BY\n${inviterName ? `${inviterName}\nPrime Line Distributors\n` : ''}${inviterEmail}`
     : '';
+  const reissued = dependencies.notificationAction === 'reissued';
+  const heading = reissued ? 'Your catalog invitation has been reissued' : 'Your catalog invitation';
+  const introduction = reissued ? 'Your replacement invitation to the Prime Line Specialty Foods Catalog is ready.' : 'You have been invited to explore the Prime Line Specialty Foods Catalog.';
   const linkUsageText = 'This invitation link must be opened within 30 days. Once activated, it can be reused on any browser or device while catalog access remains active.';
   const inviterHtml = inviterEmail
     ? `<div style="max-width:340px;margin:22px auto 0;padding:14px 18px;border:1px solid #eeeae3;background:#faf9f6;text-align:left;">
@@ -543,26 +562,14 @@ export const sendCatalogInvitationEmail = async (invitation, token, dependencies
     : '';
   return (dependencies.sendEmail || sendGuestEmail)({
     to: invitation.customerEmail,
-    subject: 'Prime Line | Your Catalog Invitation',
-    text: `You have been invited to explore the Prime Line Specialty Foods Catalog.${inviterText}\n\nClick below to access the catalog: ${link}\n\nAccess duration: ${GUEST_DURATIONS[invitation.duration]}. Your access begins when you open the invitation.\n\n${linkUsageText}`,
-    html: `
-      <div style="margin:0;background:#f7f6f2;padding:40px 18px;font-family:Arial,Helvetica,sans-serif;color:#17284d;">
-        <div style="max-width:540px;margin:0 auto;background:#fff;border:1px solid #e7e3dc;">
-          <div style="padding:26px 24px;text-align:center;border-bottom:1px solid #eeeae3;">
-            <img src="${baseUrl}/images/Logo1500.png" width="180" alt="Prime Line" style="display:block;width:180px;height:auto;margin:0 auto;">
-          </div>
-          <div style="padding:36px 30px;text-align:center;">
-            <div style="color:#c4933b;font-size:11px;font-weight:bold;letter-spacing:3px;text-transform:uppercase;">Catalog Access</div>
-            <h1 style="margin:14px 0;color:#17284d;font-family:Georgia,'Times New Roman',serif;font-size:28px;font-weight:400;">Your catalog invitation</h1>
-            <p style="color:#737984;font-size:14px;line-height:1.6;">You have been invited to explore the Prime Line Specialty Foods Catalog.</p>
+    subject: reissued ? 'Prime Line | Your catalog invitation has been reissued' : 'Prime Line | Your Catalog Invitation',
+    text: `${introduction}${inviterText}\n\nClick below to access the catalog: ${link}\n\nAccess duration: ${GUEST_DURATIONS[invitation.duration]}. Your access begins when you open the invitation.\n\n${linkUsageText}`,
+    html: renderCatalogEmail({ baseUrl, heading, body: `
+            <p style="color:#737984;font-size:14px;line-height:1.6;">${escapeHtml(introduction)}</p>
             <p style="color:#737984;font-size:12px;line-height:1.6;">Invited for ${safeEmail}<br>Access duration: <strong>${safeDuration}</strong><br>Your access period begins when you open the invitation.</p>
             ${inviterHtml}
             <a href="${link}" style="display:inline-block;margin-top:12px;padding:14px 22px;background:#17284d;color:#fff;text-decoration:none;font-size:12px;font-weight:bold;letter-spacing:1px;">VIEW CATALOG</a>
-          </div>
-          <div style="padding:16px 22px;text-align:center;border-top:1px solid #eeeae3;color:#969ba3;font-size:11px;line-height:1.5;">${linkUsageText} If you did not expect this invitation, you can ignore this email.</div>
-        </div>
-      </div>
-    `
+`, footer: `${linkUsageText} If you did not expect this invitation, you can ignore this email.` })
   });
 };
 
@@ -579,26 +586,20 @@ export const sendCatalogShareNotification = async (invitation, recipient, depend
   const duration = GUEST_DURATIONS[invitation.duration];
   if (!duration) return false;
   const safeDuration = escapeHtml(duration);
+  const reissued = dependencies.notificationAction === 'reissued';
+  const heading = reissued ? 'Catalog invitation reissued' : 'Catalog invitation sent';
+  const actor = reissued ? normalizeEmail(dependencies.notificationActor) : '';
+  const actionText = actor ? `Reissued by: ${actor}.` : '';
   return (dependencies.sendEmail || sendGuestEmail)({
     to: recipient,
-    subject: `Copy: Catalog invitation sent to ${invitation.customerEmail}`,
-    text: `This is a copy of the catalog invitation generated by ${staffName || staffEmail} (${staffEmail}) for ${invitation.customerEmail}.\n\nAccess duration: ${duration}.\n\nThe customer received the private catalog access link. This notification does not contain that link.`,
-    html: `
-      <div style="margin:0;background:#f7f6f2;padding:32px 18px;font-family:Arial,Helvetica,sans-serif;color:#17284d;">
-        <div style="max-width:540px;margin:0 auto;background:#fff;border:1px solid #e7e3dc;">
-          <div style="padding:26px 24px;text-align:center;border-bottom:1px solid #eeeae3;">
-            <img src="${(dependencies.getPublicBaseUrl || getPublicBaseUrl)()}/images/Logo1500.png" width="180" alt="Prime Line" style="display:block;width:180px;height:auto;margin:0 auto;">
-          </div>
-          <div style="padding:30px;text-align:center;">
-            <div style="color:#c4933b;font-size:11px;font-weight:bold;letter-spacing:2px;text-transform:uppercase;">Catalog Sharing Copy</div>
-            <h1 style="margin:14px 0;color:#17284d;font-family:Georgia,'Times New Roman',serif;font-size:24px;font-weight:400;">Catalog invitation sent</h1>
+    subject: `Copy: ${heading} to ${invitation.customerEmail}`,
+    text: `This is a copy of the catalog invitation generated by ${staffName || staffEmail} (${staffEmail}) for ${invitation.customerEmail}.\n\nAccess duration: ${duration}.\n\nThe private catalog access link was submitted for delivery to the customer. This notification does not contain that link.${actionText ? `\n\n${actionText}` : ''}`,
+    html: renderCatalogEmail({ baseUrl: (dependencies.getPublicBaseUrl || getPublicBaseUrl)(), eyebrow: 'Catalog Sharing Copy', heading, body: `
             <p style="color:#737984;font-size:14px;line-height:1.6;">This is a copy of the catalog invitation generated by <strong>${safeStaffName}</strong> (${safeStaffEmail}) for <strong>${safeCustomerEmail}</strong>.</p>
             <p style="color:#737984;font-size:13px;line-height:1.6;">Access duration: <strong>${safeDuration}</strong>.</p>
-            <p style="color:#969ba3;font-size:12px;line-height:1.6;">The customer received the private catalog access link. This notification does not contain that link.</p>
-          </div>
-        </div>
-      </div>
-    `
+            ${actor ? `<p>Reissued by: ${escapeHtml(actor)}</p>` : ''}
+            <p style="color:#969ba3;font-size:12px;line-height:1.6;">The private link was submitted for delivery to the customer. This notification does not contain that link.</p>
+` })
   });
 };
 

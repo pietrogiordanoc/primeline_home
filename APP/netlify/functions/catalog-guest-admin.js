@@ -28,10 +28,12 @@ import {
   removeDeletedGuestArtifacts,
   removeDeletedGuestInvitationToken,
   sendCatalogInvitationEmail,
+  sendCatalogShareNotification,
+  renderCatalogEmail,
   sendGuestEmailWithResult,
   updateGuestGrant
 } from '../shared/catalog-guest-access.js';
-import { createGuestVerification, removeGuestVerification, sendVerificationEmail } from '../shared/catalog-guest-verification.js';
+import { createGuestVerification, removeGuestVerification, sendVerificationEmail, sendCatalogRecoveryCopies } from '../shared/catalog-guest-verification.js';
 import { INDEX_VERSION, getGuestAdminIndexStore, invalidateGuestAdminIndex, loadGuestAdminIndex, tryInvalidateGuestAdminIndex } from '../shared/catalog-guest-admin-index.js';
 
 export const sendAdminAccessEmails = async (selected, kind, grantStore, dependencies, now, administrator) => {
@@ -58,11 +60,21 @@ export const sendAdminAccessEmails = async (selected, kind, grantStore, dependen
     const heading = kind === 'reactivated' ? 'Your catalog access has been reactivated' :
       kind === 'extended' ? 'Your catalog access has been extended' : 'Your catalog access link';
     const linkExpiration = new Date(link.expiresAt).toUTCString();
+    const salesperson = [selected.sharedByName, selected.sharedBy].filter(Boolean).join(' — ') || 'Prime Line Customer Service';
+    const explanation = kind === 'resent' ? 'Here is a new link to your existing catalog access. Your access expiration has not changed.' : 'You can continue exploring the Prime Line Specialty Foods Catalog with the updated access period.';
+    const footer = `This private link can be used once and expires ${linkExpiration}. Your catalog access has a separate expiration shown above. If you need another link, contact your sales representative.`;
     const message = {
       to: selected.email,
       subject: `Prime Line | ${heading}`,
-      text: `${heading}.\n\n${expiration}.\n\nOpen your catalog: ${url}\n\nThis link can be used once and expires ${linkExpiration}.`,
-      html: `<div style="background:#f7f6f2;padding:32px 18px;font-family:Arial,Helvetica,sans-serif;color:#17284d;"><div style="max-width:520px;margin:auto;background:#fff;padding:32px;text-align:center;"><div style="color:#c4933b;font-size:11px;letter-spacing:3px;">PRIME LINE CATALOG</div><h2 style="font-family:Georgia,serif;">${escapeHtml(heading)}</h2><p>${escapeHtml(expiration)}.</p><p><a href="${url}" style="display:inline-block;padding:14px 22px;background:#17284d;color:#fff;text-decoration:none;">Open your catalog</a></p><p style="color:#737984;font-size:13px;">This link can be used once and expires ${escapeHtml(linkExpiration)}.</p></div></div>`
+      text: `${heading}.\n\n${explanation}\n\n${expiration}.\nSales representative: ${salesperson}\n\nOpen your catalog: ${url}\n\n${footer}`,
+      html: renderCatalogEmail({ heading, baseUrl: (dependencies.getPublicBaseUrl || getPublicBaseUrl)(), body: `
+        <p style="color:#737984;font-size:14px;line-height:1.6;">${escapeHtml(explanation)}</p>
+        <p>For ${escapeHtml(selected.email)}<br><strong>${escapeHtml(expiration)}</strong></p>
+        <div style="max-width:340px;margin:22px auto 0;padding:14px 18px;border:1px solid #eeeae3;background:#faf9f6;text-align:left;">
+          <div style="color:#c4933b;font-size:10px;font-weight:bold;letter-spacing:2px;">YOUR SALES REPRESENTATIVE</div>
+          <p>${escapeHtml(salesperson)}</p>
+        </div>
+        <a href="${escapeHtml(url)}" style="display:inline-block;margin-top:12px;padding:14px 22px;background:#17284d;color:#fff;text-decoration:none;font-size:12px;font-weight:bold;letter-spacing:1px;">VIEW CATALOG</a>`, footer })
     };
     emailStatus = 'unknown';
     const delivery = await send(message, `catalog-access/${operationId}/customer`);
@@ -85,18 +97,18 @@ export const sendAdminAccessEmails = async (selected, kind, grantStore, dependen
 
   const salesperson = normalizeEmail(selected.sharedBy);
   const recipients = [...new Set([ADMIN_EMAIL, salesperson].filter(Boolean))]
-    .filter(recipient => recipient !== normalizeEmail(selected.email) && recipient !== normalizeEmail(administrator));
+    .filter(recipient => recipient !== normalizeEmail(selected.email));
   const outcome = emailStatus === 'accepted' ? 'accepted by Resend; delivery is not confirmed' :
     emailStatus === 'failed' ? 'not sent' : 'unknown';
-  const description = kind === 'reactivated' ? 'reactivated' : kind === 'extended' ? 'extended' : 'link requested';
-  const copyText = `Catalog access ${description} for ${selected.email}.\nCustomer email status: ${outcome}.\nExpiration: ${selected.expiresAt === null ? 'Permanent' : new Date(selected.expiresAt).toUTCString()}.\nThe private access link is not included in this copy.`;
+  const description = kind === 'reactivated' ? 'reactivated' : kind === 'extended' ? 'extended' : 'link resent';
+  const copyText = `Catalog access ${description} for ${selected.email}.\nPerformed by: ${normalizeEmail(administrator) || 'Not recorded'}.\nOriginal salesperson: ${salesperson || 'Not recorded'}.\nCustomer email status: ${outcome}.\nExpiration: ${selected.expiresAt === null ? 'Permanent' : new Date(selected.expiresAt).toUTCString()}.\nThe private access link is not included in this copy.`;
   const results = await Promise.all(recipients.map(async (recipient, index) => {
     try {
       const delivery = await send({
         to: recipient,
         subject: `Prime Line | Catalog access ${description} for ${selected.email}`,
         text: copyText,
-        html: `<div style="font-family:Arial,Helvetica,sans-serif;color:#17284d;"><p>${escapeHtml(copyText).replaceAll('\n', '<br>')}</p></div>`
+        html: renderCatalogEmail({ heading: `Catalog access ${description}`, eyebrow: 'Catalog Sharing Copy', baseUrl: (dependencies.getPublicBaseUrl || getPublicBaseUrl)(), body: `<p style="line-height:1.7;">${escapeHtml(copyText).replaceAll('\n', '<br>')}</p>` })
       }, `catalog-access/${operationId}/copy-${index}`);
       if (['accepted', 'failed', 'unknown'].includes(delivery?.status)) return delivery.status;
       console.error('Catalog access copy email status is unavailable.');
@@ -1122,7 +1134,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           emailStatus = 'unknown';
           const sendEmail = dependencies.sendRecoveryEmail || (message =>
             sendGuestEmailWithResult(message, `catalog-reset/${payload.operationId}`));
-          const delivery = await sendVerificationEmail(selected.email, [link], { ...dependencies, sendEmail });
+          const delivery = await sendVerificationEmail(selected.email, [link], { ...dependencies, sendEmail, recoveryAction: 'reset' });
           if (!delivery || !['accepted', 'failed', 'unknown'].includes(delivery.status)) {
             throw new Error('The catalog recovery email result is unavailable.');
           }
@@ -1145,6 +1157,9 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           console.error('Catalog reset email status could not be recorded.');
           emailStatus = 'unknown';
         }
+        await sendCatalogRecoveryCopies(result.grant.email, [result.grant], {
+          action: 'reset', actor: authorization.session?.email, status: emailStatus
+        }, dependencies);
         return jsonResponse({ devicesReset: true, emailStatus });
       }
 
@@ -1222,7 +1237,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         let sent;
         try {
           sent = await (dependencies.sendInvitation || sendCatalogInvitationEmail)(
-            created.invitation, created.token, dependencies
+            created.invitation, created.token, { ...dependencies, notificationAction: 'reissued' }
           );
         } catch (error) {
           console.error('Replacement invitation email outcome is unknown.', error);
@@ -1233,6 +1248,15 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           await discardReplacement();
           return jsonResponse({ error: 'The invitation email could not be confirmed. The previous invitation was not changed by reissue.' }, 502);
         }
+        const recipients = [...new Set([ADMIN_EMAIL, owner])].filter(to => to !== customerEmail);
+        const copies = await Promise.all(recipients.map(async to => {
+          try {
+            return await (dependencies.sendNotification || sendCatalogShareNotification)(created.invitation, to, {
+              ...dependencies, notificationAction: 'reissued', notificationActor: authorization.session?.email
+            });
+          } catch { return false; }
+        }));
+        if (!copies.every(Boolean)) console.error('One or more catalog reissue notifications could not be sent.');
         const replacement = await invitationStore.get(`invitation:${created.invitation.id}`, { type: 'json' });
         if (!replacement || replacement.status !== 'pending' || replacement.usedAt) {
           return jsonResponse({ error: 'The invitation was sent, but its access was changed. Refresh before retrying.' }, 409);
