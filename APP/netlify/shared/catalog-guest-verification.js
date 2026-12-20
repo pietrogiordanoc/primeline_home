@@ -1,10 +1,14 @@
+import { ADMIN_EMAIL } from './admin-auth.js';
 import {
   GUEST_VERIFICATION_LIFETIME_MS,
   createOpaqueToken,
+  catalogSellerEmailLink,
   escapeHtml,
   getPublicBaseUrl,
   getVerificationStore,
   hashToken,
+  normalizeEmail,
+  renderCatalogEmail,
   sendGuestEmail
 } from './catalog-guest-access.js';
 
@@ -39,46 +43,68 @@ export const removeGuestVerification = async ({ grant, tokenHash }, dependencies
 
 export const sendVerificationEmail = async (email, links, dependencies = {}) => {
   const baseUrl = (dependencies.getPublicBaseUrl || getPublicBaseUrl)();
-  const choices = links.map(({ token, grant }, index) => {
+  const choices = links.map(({ token, grant, expiresAt }, index) => {
     const link = `${baseUrl}/catalog-pdf/guest/#verify=${encodeURIComponent(token)}`;
     const expiration = grant.expiresAt === null
       ? 'No expiration'
       : new Date(grant.expiresAt).toLocaleDateString('en-US', { dateStyle: 'long', timeZone: 'UTC' });
     const salesperson = [grant.sharedByName, grant.sharedBy].filter(Boolean).join(' - ') || 'Sales representative unavailable';
     const reference = grant.invitationId || grant.id;
-    return { link, expiration, salesperson, label: `Invitation ${index + 1} (reference ${reference})` };
+    return { link, expiration, salesperson, linkExpiration: new Date(expiresAt).toUTCString(), label: links.length === 1 ? 'Your catalog access' : `Invitation ${index + 1} (reference ${reference})` };
   });
   const safeEmail = escapeHtml(email);
-  const textChoices = choices.map(({ label, salesperson, expiration, link }) =>
-    `${label}\nInvited by: ${salesperson}\nExpires: ${expiration}\n${link}`
+  const reset = dependencies.recoveryAction === 'reset';
+  const heading = reset ? 'Your catalog access has been reset' : 'Verify your catalog access';
+  const explanation = reset ? 'Your previous browser sessions have been reset. Use the link below to open your catalog again.' : 'Use the link below to recover access to the Prime Line Specialty Foods Catalog.';
+  const textChoices = choices.map(({ label, salesperson, expiration, link, linkExpiration }) =>
+    `${label}\nInvited by: ${salesperson}\nAccess expires: ${expiration}\nOne-time link expires: ${linkExpiration}\n${link}`
   ).join('\n\n');
-  const htmlChoices = choices.map(({ label, salesperson, expiration, link }) => `
+  const htmlChoices = choices.map(({ label, salesperson, expiration, link, linkExpiration }) => `
     <div style="margin-top:20px;padding:14px;border:1px solid #eeeae3;">
       <strong>${escapeHtml(label)}</strong><br>
       Invited by: ${escapeHtml(salesperson)}<br>
-      Expires: ${escapeHtml(expiration)}<br>
+      Access expires: ${escapeHtml(expiration)}<br>
+      One-time link expires: ${escapeHtml(linkExpiration)}<br>
       <a href="${link}" style="display:inline-block;margin-top:12px;padding:14px 22px;background:#17284d;color:#fff;text-decoration:none;font-size:12px;font-weight:bold;letter-spacing:1px;">OPEN CATALOG</a>
     </div>
   `).join('');
   return (dependencies.sendEmail || sendGuestEmail)({
     to: email,
-    subject: 'Prime Line | Verify your catalog access',
-    text: `Choose the invitation you want to open. Each link is valid once and does not extend access.\n\n${textChoices}`,
-    html: `
-      <div style="margin:0;background:#f7f6f2;padding:40px 18px;font-family:Arial,Helvetica,sans-serif;color:#17284d;">
-        <div style="max-width:520px;margin:0 auto;background:#fff;border:1px solid #e7e3dc;">
-          <div style="padding:26px 24px;text-align:center;border-bottom:1px solid #eeeae3;">
-            <img src="${baseUrl}/images/Logo1500.png" width="180" alt="Prime Line" style="display:block;width:180px;height:auto;margin:0 auto;">
-          </div>
-          <div style="padding:34px 28px;text-align:center;">
-            <div style="color:#c4933b;font-size:11px;font-weight:bold;letter-spacing:3px;text-transform:uppercase;">Catalog Access</div>
-            <h1 style="margin:14px 0;color:#17284d;font-family:Georgia,'Times New Roman',serif;font-size:26px;font-weight:400;">Verify your access</h1>
-            <p style="color:#737984;font-size:13px;line-height:1.6;">Choose the invitation for ${safeEmail} that you want to open. Each link is valid once and does not extend access.</p>
-            ${htmlChoices}
-          </div>
-          <div style="padding:16px 22px;text-align:center;border-top:1px solid #eeeae3;color:#969ba3;font-size:11px;">Each verification link expires in 15 minutes and can be used once.</div>
-        </div>
-      </div>
-    `
+    subject: `Prime Line | ${heading}`,
+    text: `${explanation} Each link is valid once and does not extend access. If you did not expect this email, you can ignore it.\n\n${textChoices}`,
+    html: renderCatalogEmail({ baseUrl, heading, body: `
+      <p style="color:#737984;font-size:14px;line-height:1.6;">${escapeHtml(explanation)}</p>
+      <p>For ${safeEmail}</p>
+      ${htmlChoices}`, footer: 'Each verification link can be used once and does not extend access. If you did not expect this email, you can ignore it.' })
   });
+};
+
+/** Send internal copies without bearer tokens, limiting sellers to their own grants. */
+export const sendCatalogRecoveryCopies = async (email, grants, { action, actor, status }, dependencies = {}) => {
+  const customer = normalizeEmail(email);
+  const recipients = [...new Set([ADMIN_EMAIL, ...grants.map(grant => normalizeEmail(grant.sharedBy))]
+    .filter(to => to?.endsWith('@primelinedist.com') && to !== customer))];
+  const heading = action === 'reset' ? 'Catalog access reset' : 'Catalog recovery link requested';
+  const initiated = action === 'reset' ? normalizeEmail(actor) || 'Not recorded' : 'Public recovery request (requester identity not verified)';
+  const outcome = status === 'accepted' ? 'Accepted by Resend; delivery is not confirmed' :
+    status === 'failed' ? 'Not sent' : 'Unknown';
+  const results = await Promise.all(recipients.map(async to => {
+    const visible = grants.filter(grant => to === ADMIN_EMAIL || normalizeEmail(grant.sharedBy) === to);
+    const details = visible.map(grant => {
+      const salesperson = [grant.sharedByName, grant.sharedBy].filter(Boolean).join(' — ') || 'Not recorded';
+      return `Original salesperson: ${salesperson}\nAccess expiration: ${grant.expiresAt === null ? 'Permanent' : new Date(grant.expiresAt).toUTCString()}`;
+    });
+    const text = [`${heading} for ${customer}.`, `Initiated by: ${initiated}`, `Customer email status: ${outcome}.`, ...details,
+      'The private link is not included in this copy. Access duration has not changed.'].join('\n');
+    try {
+      const managementLink = catalogSellerEmailLink(to, visible.find(grant => normalizeEmail(grant.sharedBy) === to)?.sharedBy, dependencies);
+      return await (dependencies.sendAccessCopyEmail || sendGuestEmail)({
+        to, subject: `Prime Line | ${heading} for ${customer}`, text: text + managementLink.text,
+        html: renderCatalogEmail({ heading, eyebrow: 'Catalog Sharing Copy', baseUrl: (dependencies.getPublicBaseUrl || getPublicBaseUrl)(),
+          body: `<p style="line-height:1.7;">${escapeHtml(text).replaceAll('\n', '<br>')}</p>${managementLink.html}` })
+      });
+    } catch { return false; }
+  }));
+  if (!results.every(Boolean)) console.error('One or more catalog recovery notifications could not be sent.');
+  return results.every(Boolean) ? 'accepted' : 'failed';
 };

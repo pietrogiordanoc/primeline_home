@@ -1,3 +1,5 @@
+const sellerMode = typeof window !== 'undefined' && new URLSearchParams(window.location?.search || '').get('view') === 'my-customers';
+const guestApiUrl = (query = '') => '/api/admin/catalog-guests' + (sellerMode ? '?scope=mine' + (query ? '&' + query : '') : query ? '?' + query : '');
 const guestAccessList = document.querySelector('#guestAccessList');
 const guestAccessStatus = document.querySelector('#guestAccessStatus');
 const guestBulkResults = document.querySelector('#guestBulkResults');
@@ -29,6 +31,8 @@ const reissueDuration = document.querySelector('#reissueDuration');
 const reissueLegacyDuration = document.querySelector('#reissueLegacyDuration');
 const recoverCustomerLockOptions = document.querySelector('#recoverCustomerLockOptions');
 const recoverCustomerLockEmail = document.querySelector('#recoverCustomerLockEmail');
+const transferCustomerOptions = document.querySelector('#transferCustomerOptions');
+const transferCustomerEmail = document.querySelector('#transferCustomerEmail');
 const guestActionProgress = document.querySelector('#guestActionProgress');
 const cancelDeleteGuests = document.querySelector('#cancelDeleteGuests');
 const confirmDeleteGuests = document.querySelector('#confirmDeleteGuests');
@@ -244,7 +248,7 @@ const renderGuestEntries = () => {
           message: 'This sends a new private invitation and invalidates the previous invitation link.',
           customerEmail: entry.customerEmail,
           originalDuration: entry.duration,
-          allowDurationChange: isSuperAdmin,
+          allowDurationChange: isSuperAdmin || sellerMode,
           confirmLabel: 'Confirm Reissue',
           successMessage: 'A new invitation was sent.'
         }, trigger);
@@ -281,6 +285,18 @@ const renderGuestEntries = () => {
     if (entry.canViewResetHistory || Object.hasOwn(entry, 'resetHistory')) {
       actionGroup.append(menuButton('Reset History', trigger => openResetHistory(entry, trigger)));
     }
+    if (isSuperAdmin && entry.customerEmail) {
+      actionGroup.append(menuButton('Transfer Customer', trigger => {
+        openGuestDialog({
+          payload: { action: 'transfer-customer', customerEmail: entry.customerEmail, confirmed: true },
+          title: 'Transfer Customer?',
+          message: `Current salesperson: ${entry.sharedBy || 'Not recorded'}. All existing catalog records for this email will move to the new salesperson. Customer access, links and expiration will not change.`,
+          customerEmail: entry.customerEmail,
+          confirmLabel: 'Confirm Transfer',
+          successMessage: 'Customer transferred.'
+        }, trigger);
+      }));
+    }
     if (actionGroup.children.length) {
       menu.append(summary, actionGroup);
       actions.append(menu);
@@ -303,7 +319,7 @@ const openResetHistory = async (entry, trigger) => {
     loading.textContent = 'Loading reset history...';
     resetHistoryList.append(loading);
     try {
-      const response = await fetch(`/api/admin/catalog-guests?history=${encodeURIComponent(entry.id)}`, {
+      const response = await fetch(guestApiUrl(`history=${encodeURIComponent(entry.id)}`), {
         method: 'GET', credentials: 'same-origin', cache: 'no-store'
       });
       const result = await response.json();
@@ -373,9 +389,9 @@ const loadGuestEntries = async (successMessage = '', refresh = false) => {
   setGuestAccessStatus('Loading catalog guest access...');
   try {
     const cached = pageCache.get(key);
-    let result = cached && cached.expiresAt > Date.now() ? cached.result : null;
+    let result = !sellerMode && cached && cached.expiresAt > Date.now() ? cached.result : null;
     if (!result) {
-      const response = await fetch(`/api/admin/catalog-guests?${key}${refresh ? '&refresh=1' : ''}`, {
+      const response = await fetch(guestApiUrl(`${key}${refresh ? '&refresh=1' : ''}`), {
         method: 'GET',
         credentials: 'same-origin',
         cache: 'no-store'
@@ -383,9 +399,10 @@ const loadGuestEntries = async (successMessage = '', refresh = false) => {
       if (response.status === 401 || response.status === 403) {
         guestBulkResults.replaceChildren();
         guestBulkResults.hidden = true;
+        if (sellerMode && response.status === 401) throw new Error('Your sign-in has expired. Reload this page to sign in again.');
       }
       result = await response.json();
-      if (!response.ok || !Array.isArray(result.entries) || result.entries.length > 25) {
+      if (!response.ok || (sellerMode && result.sellerMode !== true) || !Array.isArray(result.entries) || result.entries.length > 25) {
         throw new Error(result.error || 'Catalog guest access could not be loaded.');
       }
       const cacheForMs = Number.isFinite(result.cacheForMs) ? Math.max(0, Math.min(60_000, result.cacheForMs)) : 60_000;
@@ -454,6 +471,8 @@ const openGuestDialog = (action, trigger) => {
   reissueDuration.value = durations[action.originalDuration] || '';
   recoverCustomerLockOptions.hidden = action.payload.action !== 'recover-customer-lock';
   recoverCustomerLockEmail.value = '';
+  transferCustomerOptions.hidden = action.payload.action !== 'transfer-customer';
+  transferCustomerEmail.value = '';
   extendAccessDuration.value = '7-days';
   extendNotifyCustomer.checked = true;
   extendAccessDate.value = '';
@@ -491,7 +510,7 @@ const showBulkDetails = (issues) => {
 const deleteExpiredIndividually = async (payload) => {
   showBulkDetails([]);
   const query = `expiredPreview=1&snapshotId=${encodeURIComponent(payload.snapshotId)}&asOf=${encodeURIComponent(payload.asOf)}`;
-  const response = await fetch(`/api/admin/catalog-guests?${query}`, {
+  const response = await fetch(guestApiUrl(query), {
     method: 'GET', credentials: 'same-origin', cache: 'no-store'
   });
   const preview = await response.json();
@@ -508,7 +527,7 @@ const deleteExpiredIndividually = async (payload) => {
   for (const [index, item] of preview.candidates.entries()) {
     guestActionProgress.textContent = `Processing ${index + 1} of ${preview.candidates.length}... Keep this page open.`;
     try {
-      const request = await fetch('/api/admin/catalog-guests', {
+      const request = await fetch(guestApiUrl(), {
         method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'delete-expired', asOf: payload.asOf,
           records: [{ recordType: item.recordType, id: item.id }] })
@@ -566,6 +585,15 @@ const confirmGuestAction = async (sendLink = false) => {
     }
     action.payload.customerEmail = email;
   }
+  if (action.payload.action === 'transfer-customer') {
+    const email = normalizeEmail(transferCustomerEmail.value);
+    if (!/^[^\s@]+@primelinedist\.com$/i.test(email) || email.length > 254 || email === normalizeEmail(action.customerEmail)) {
+      guestActionProgress.textContent = 'Enter a valid Prime Line salesperson email.';
+      transferCustomerEmail.focus();
+      return;
+    }
+    action.payload.newSellerEmail = email;
+  }
   if (action.payload.action === 'reissue' && action.allowDurationChange) {
     if (!reissueDuration.value) {
       guestActionProgress.textContent = 'Select an access duration.';
@@ -595,7 +623,7 @@ const confirmGuestAction = async (sendLink = false) => {
       if (result.failed) guestAccessStatus.classList.toggle('is-error', true);
       return;
     }
-    const response = await fetch('/api/admin/catalog-guests', {
+    const response = await fetch(guestApiUrl(), {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
@@ -620,7 +648,15 @@ const confirmGuestAction = async (sendLink = false) => {
     if (action.payload.action === 'reissue') {
       if (result.invited !== true) throw new Error('Invitation status could not be confirmed. Refresh before retrying.');
       if (result.cleanupFailed) {
-        message = 'A new invitation was sent, but previous invitation cleanup was incomplete. Review the records or Clean Up Duplicates.';
+        message = sellerMode ? 'A new invitation was sent, but previous invitation cleanup was incomplete. Contact Super Admin.' : 'A new invitation was sent, but previous invitation cleanup was incomplete. Review the records or Clean Up Duplicates.';
+        emailError = true;
+      }
+    }
+    if (action.payload.action === 'transfer-customer') {
+      if (result.transferred !== true || !Number.isInteger(result.changed)) throw new Error('Transfer outcome could not be confirmed. Refresh before retrying.');
+      message = result.changed ? 'Customer transferred. Existing access is unchanged.' : 'Customer is already assigned to this salesperson.';
+      if (result.copyStatus === 'failed') {
+        message += ' One or more internal notifications could not be sent.';
         emailError = true;
       }
     }
@@ -635,9 +671,13 @@ const confirmGuestAction = async (sendLink = false) => {
         message = 'Customer access reset, but the access email was not sent.';
         emailError = true;
       } else if (result.emailStatus !== 'not_requested') {
-        message = 'Customer access reset. Email acceptance is pending or unknown; check the reset history before retrying.';
+        message = sellerMode ? 'Customer access reset. Email acceptance is pending or unknown; contact Super Admin before retrying.' : 'Customer access reset. Email acceptance is pending or unknown; check the reset history before retrying.';
         emailError = true;
       }
+    }
+    if (sellerMode && result.copyStatus && result.copyStatus !== 'accepted' && !(action.payload.action === 'resend-access' || (action.payload.action === 'extend' && action.payload.notifyCustomer))) {
+      message += ' One or more internal notifications could not be sent; contact Super Admin.';
+      emailError = true;
     }
     if (action.payload.action === 'extend' || action.payload.action === 'resend-access') {
       const extended = action.payload.action === 'extend';
@@ -666,7 +706,7 @@ const confirmGuestAction = async (sendLink = false) => {
   } catch (error) {
     deleteGuestDialog.close();
     pendingAction = null;
-    if (isDeletion) await loadGuestEntries('', true);
+    if (isDeletion || action.payload.action === 'transfer-customer') await loadGuestEntries('', true);
     if (action.payload.action === 'reset-devices') {
       setGuestAccessStatus(`Reset outcome could not be confirmed. Refresh the history before retrying.${error.message ? ` ${error.message}` : ''}`, true);
     } else if (action.payload.action === 'extend' && !responseReceived) {
@@ -688,7 +728,7 @@ const confirmGuestAction = async (sendLink = false) => {
 };
 
 const getDuplicateCleanupPreview = async () => {
-  const response = await fetch('/api/admin/catalog-guests?cleanupPreview=1', {
+  const response = await fetch(guestApiUrl('cleanupPreview=1'), {
     method: 'GET', credentials: 'same-origin', cache: 'no-store'
   });
   const result = await response.json();
@@ -753,7 +793,7 @@ const confirmDuplicateCleanupAction = async () => {
   let deleted = 0;
   let retried = 0;
   const post = async payload => {
-    const response = await fetch('/api/admin/catalog-guests', {
+    const response = await fetch(guestApiUrl(), {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
     });

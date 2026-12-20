@@ -1,3 +1,4 @@
+import { getSellerAdminSession } from '../shared/catalog-seller-auth.js';
 import { createHash } from 'node:crypto';
 import { adaptNetlifyHandler } from '../shared/adapt-netlify-handler.js';
 import {
@@ -13,6 +14,7 @@ import {
   createGuestInvitationRecord,
   escapeHtml,
   getGrantStore,
+  getEmployeeProfile,
   getGrantExpiresAt,
   getInvitationStore,
   getStore,
@@ -28,11 +30,85 @@ import {
   removeDeletedGuestArtifacts,
   removeDeletedGuestInvitationToken,
   sendCatalogInvitationEmail,
+  sendCatalogShareNotification,
+  renderCatalogEmail,
+  catalogSellerEmailLink,
+  sendCatalogManagementCopies,
   sendGuestEmailWithResult,
+  sendGuestEmail,
   updateGuestGrant
 } from '../shared/catalog-guest-access.js';
-import { createGuestVerification, removeGuestVerification, sendVerificationEmail } from '../shared/catalog-guest-verification.js';
+import { createGuestVerification, removeGuestVerification, sendVerificationEmail, sendCatalogRecoveryCopies } from '../shared/catalog-guest-verification.js';
 import { INDEX_VERSION, getGuestAdminIndexStore, invalidateGuestAdminIndex, loadGuestAdminIndex, tryInvalidateGuestAdminIndex } from '../shared/catalog-guest-admin-index.js';
+
+// A transfer changes ownership, never access credentials or expiry.
+const transferCustomer = async (email, owner, actor, dependencies, invitationStore, grantStore, now) => {
+  const profile = await getEmployeeProfile(owner, dependencies.getEmployeeProfileStore);
+  const groups = await Promise.all([
+    listStoreRecords(invitationStore, 'invitation:', 10),
+    listStoreRecords(grantStore, 'grant:', 10)
+  ]);
+  const records = groups.flatMap((group, index) => group
+    .filter(record => record.status !== 'deleted' && normalizeEmail(index ? record.email : record.customerEmail) === email)
+    .map(record => ({ record, type: index ? 'grant' : 'invitation', store: index ? grantStore : invitationStore })));
+  if (!records.length) return { error: 'Customer was not found.', status: 404 };
+  const formerOwners = new Set();
+  let changed = 0;
+  try {
+    for (const { record, type, store } of records) {
+      const key = `${type}:${record.id}`;
+      let done = false;
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const current = await store.getWithMetadata(key, { type: 'json' });
+        const data = current?.data;
+        if (!data || !current.etag || data.id !== record.id ||
+            normalizeEmail(type === 'grant' ? data.email : data.customerEmail) !== email || data.status === 'deleted') {
+          throw new Error('Customer record changed.');
+        }
+        const previous = normalizeEmail(data.sharedBy);
+        if (previous === owner) {
+          // Include owners from a previously interrupted transfer to the same seller.
+          if (data.lastTransferredTo === owner && data.previousSharedBy) formerOwners.add(data.previousSharedBy);
+          done = true;
+          break;
+        }
+        const updated = { ...data, sharedBy: owner, sharedByName: profile.fullName || null,
+          originalSharedBy: data.originalSharedBy ?? data.sharedBy ?? null,
+          originalSharedByName: data.originalSharedByName ?? data.sharedByName ?? null,
+          previousSharedBy: previous || null, lastTransferredAt: now(),
+          lastTransferredTo: owner, lastTransferredBy: actor };
+        const result = await store.setJSON(key, updated, { onlyIfMatch: current.etag });
+        if (result?.modified) {
+          if (previous) formerOwners.add(previous);
+          changed++;
+          done = true;
+          break;
+        }
+      }
+      if (!done) throw new Error('Customer ownership update conflicted.');
+    }
+  } catch (error) {
+    console.error('Catalog ownership transfer incomplete.', error);
+    return { error: 'Transfer could not be completed. Refresh and retry with the same salesperson. Customer access was not changed.', status: 503, changed };
+  }
+  if (!changed) return { transferred: true, changed: 0, copyStatus: 'not_requested' };
+  const heading = 'Catalog customer transferred';
+  const message = `Customer: ${email}\nPrevious salesperson: ${[...formerOwners].join(', ') || 'Not recorded'}\nNew salesperson: ${owner}\nTransferred by: ${actor}\nExisting catalog access, links and expiration remain unchanged.`;
+  const recipients = [...new Set([ADMIN_EMAIL, owner, ...formerOwners])]
+    .map(normalizeEmail).filter(to => to && /^[^\s@]+@primelinedist\.com$/i.test(to) && to !== email);
+  const results = await Promise.all([...new Set(recipients)].map(async to => {
+    try {
+      const link = catalogSellerEmailLink(to, owner, dependencies);
+      return await (dependencies.sendAccessCopyEmail || sendGuestEmail)({
+        to, subject: `Prime Line | ${heading} for ${email}`, text: message + link.text,
+        html: renderCatalogEmail({ heading, eyebrow: 'Catalog Sharing',
+          baseUrl: (dependencies.getPublicBaseUrl || getPublicBaseUrl)(),
+          body: `<p style="line-height:1.7;">${escapeHtml(message).replaceAll('\n', '<br>')}</p>${link.html}` })
+      });
+    } catch { return false; }
+  }));
+  return { transferred: true, changed, copyStatus: results.every(Boolean) ? 'accepted' : 'failed' };
+};
 
 export const sendAdminAccessEmails = async (selected, kind, grantStore, dependencies, now, administrator) => {
   const operationId = createId();
@@ -58,11 +134,21 @@ export const sendAdminAccessEmails = async (selected, kind, grantStore, dependen
     const heading = kind === 'reactivated' ? 'Your catalog access has been reactivated' :
       kind === 'extended' ? 'Your catalog access has been extended' : 'Your catalog access link';
     const linkExpiration = new Date(link.expiresAt).toUTCString();
+    const salesperson = [selected.sharedByName, selected.sharedBy].filter(Boolean).join(' — ') || 'Prime Line Customer Service';
+    const explanation = kind === 'resent' ? 'Here is a new link to your existing catalog access. Your access expiration has not changed.' : 'You can continue exploring the Prime Line Specialty Foods Catalog with the updated access period.';
+    const footer = `This private link can be used once and expires ${linkExpiration}. Your catalog access has a separate expiration shown above. If you need another link, contact your sales representative.`;
     const message = {
       to: selected.email,
       subject: `Prime Line | ${heading}`,
-      text: `${heading}.\n\n${expiration}.\n\nOpen your catalog: ${url}\n\nThis link can be used once and expires ${linkExpiration}.`,
-      html: `<div style="background:#f7f6f2;padding:32px 18px;font-family:Arial,Helvetica,sans-serif;color:#17284d;"><div style="max-width:520px;margin:auto;background:#fff;padding:32px;text-align:center;"><div style="color:#c4933b;font-size:11px;letter-spacing:3px;">PRIME LINE CATALOG</div><h2 style="font-family:Georgia,serif;">${escapeHtml(heading)}</h2><p>${escapeHtml(expiration)}.</p><p><a href="${url}" style="display:inline-block;padding:14px 22px;background:#17284d;color:#fff;text-decoration:none;">Open your catalog</a></p><p style="color:#737984;font-size:13px;">This link can be used once and expires ${escapeHtml(linkExpiration)}.</p></div></div>`
+      text: `${heading}.\n\n${explanation}\n\n${expiration}.\nSales representative: ${salesperson}\n\nOpen your catalog: ${url}\n\n${footer}`,
+      html: renderCatalogEmail({ heading, baseUrl: (dependencies.getPublicBaseUrl || getPublicBaseUrl)(), body: `
+        <p style="color:#737984;font-size:14px;line-height:1.6;">${escapeHtml(explanation)}</p>
+        <p>For ${escapeHtml(selected.email)}<br><strong>${escapeHtml(expiration)}</strong></p>
+        <div style="max-width:340px;margin:22px auto 0;padding:14px 18px;border:1px solid #eeeae3;background:#faf9f6;text-align:left;">
+          <div style="color:#c4933b;font-size:10px;font-weight:bold;letter-spacing:2px;">YOUR SALES REPRESENTATIVE</div>
+          <p>${escapeHtml(salesperson)}</p>
+        </div>
+        <a href="${escapeHtml(url)}" style="display:inline-block;margin-top:12px;padding:14px 22px;background:#17284d;color:#fff;text-decoration:none;font-size:12px;font-weight:bold;letter-spacing:1px;">VIEW CATALOG</a>`, footer })
     };
     emailStatus = 'unknown';
     const delivery = await send(message, `catalog-access/${operationId}/customer`);
@@ -85,18 +171,18 @@ export const sendAdminAccessEmails = async (selected, kind, grantStore, dependen
 
   const salesperson = normalizeEmail(selected.sharedBy);
   const recipients = [...new Set([ADMIN_EMAIL, salesperson].filter(Boolean))]
-    .filter(recipient => recipient !== normalizeEmail(selected.email) && recipient !== normalizeEmail(administrator));
+    .filter(recipient => recipient !== normalizeEmail(selected.email));
   const outcome = emailStatus === 'accepted' ? 'accepted by Resend; delivery is not confirmed' :
     emailStatus === 'failed' ? 'not sent' : 'unknown';
-  const description = kind === 'reactivated' ? 'reactivated' : kind === 'extended' ? 'extended' : 'link requested';
-  const copyText = `Catalog access ${description} for ${selected.email}.\nCustomer email status: ${outcome}.\nExpiration: ${selected.expiresAt === null ? 'Permanent' : new Date(selected.expiresAt).toUTCString()}.\nThe private access link is not included in this copy.`;
+  const description = kind === 'reactivated' ? 'reactivated' : kind === 'extended' ? 'extended' : 'link resent';
+  const copyText = `Catalog access ${description} for ${selected.email}.\nPerformed by: ${normalizeEmail(administrator) || 'Not recorded'}.\nOriginal salesperson: ${salesperson || 'Not recorded'}.\nCustomer email status: ${outcome}.\nExpiration: ${selected.expiresAt === null ? 'Permanent' : new Date(selected.expiresAt).toUTCString()}.\nThe private access link is not included in this copy.`;
   const results = await Promise.all(recipients.map(async (recipient, index) => {
     try {
       const delivery = await send({
         to: recipient,
         subject: `Prime Line | Catalog access ${description} for ${selected.email}`,
-        text: copyText,
-        html: `<div style="font-family:Arial,Helvetica,sans-serif;color:#17284d;"><p>${escapeHtml(copyText).replaceAll('\n', '<br>')}</p></div>`
+        text: copyText + catalogSellerEmailLink(recipient, selected.sharedBy, dependencies).text,
+        html: renderCatalogEmail({ heading: `Catalog access ${description}`, eyebrow: 'Catalog Sharing Copy', baseUrl: (dependencies.getPublicBaseUrl || getPublicBaseUrl)(), body: `<p style="line-height:1.7;">${escapeHtml(copyText).replaceAll('\n', '<br>')}</p>${catalogSellerEmailLink(recipient, selected.sharedBy, dependencies).html}` })
       }, `catalog-access/${operationId}/copy-${index}`);
       if (['accepted', 'failed', 'unknown'].includes(delivery?.status)) return delivery.status;
       console.error('Catalog access copy email status is unavailable.');
@@ -345,7 +431,7 @@ const buildAdminRows = async (invitationStore, grantStore, now, isSuperAdmin) =>
   });
 };
 
-const indexRowsAt = (rows, now, isSuperAdmin) => rows.map((row) => {
+const indexRowsAt = (rows, now, isSuperAdmin, sellerMode = false) => rows.map((row) => {
   const { bulkSafe, awaitingEligible, resetCount, ...entry } = row;
   if ((entry.status === 'active' || entry.status === 'pending') &&
       Number.isFinite(entry.expiresAt) && entry.expiresAt <= now) entry.status = 'expired';
@@ -354,8 +440,8 @@ const indexRowsAt = (rows, now, isSuperAdmin) => rows.map((row) => {
   }
   if (entry.recordType === 'grant') {
     entry.canRevoke = entry.status === 'active';
-    entry.canReset = Boolean(isSuperAdmin && entry.status === 'active');
-    entry.canExtend = Boolean(isSuperAdmin && entry.status !== 'revoked' && Number.isFinite(entry.expiresAt));
+    entry.canReset = Boolean((isSuperAdmin || sellerMode) && entry.status === 'active');
+    entry.canExtend = Boolean((isSuperAdmin || sellerMode) && entry.status !== 'revoked' && Number.isFinite(entry.expiresAt));
   }
   entry.canDelete = isSuperAdmin;
   entry.canBulkDelete = Boolean(isSuperAdmin && bulkSafe && Number.isFinite(entry.expiresAt) && entry.expiresAt <= now);
@@ -649,12 +735,18 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
   const method = event.httpMethod;
   if (method !== 'GET' && method !== 'POST') return jsonResponse({ error: 'Method not allowed.' }, 405);
 
+  const sellerMode = event.queryStringParameters?.scope === 'mine';
   let authorization;
   try {
-    authorization = await (dependencies.authorizeAdmin || requireAdminRequest)(
-      event,
-      { stateChanging: method === 'POST' }
-    );
+    if (sellerMode) {
+      if (method === 'POST' && !isSameOrigin(event)) return jsonResponse({ error: 'Request could not be completed.' }, 403);
+      const authenticated = await (dependencies.getSellerSession || getSellerAdminSession)(event, {
+        getStore: dependencies.getSellerAuthStore, now: dependencies.now
+      });
+      authorization = authenticated ? { ok: true, session: authenticated.session } : { ok: false, reason: 'unauthorized' };
+    } else {
+      authorization = await (dependencies.authorizeAdmin || requireAdminRequest)(event, { stateChanging: method === 'POST' });
+    }
   } catch {
     return jsonResponse({ error: 'Authorization is temporarily unavailable.' }, 503);
   }
@@ -665,6 +757,12 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
     );
   }
 
+  const actor = normalizeEmail(authorization.session?.email);
+  const isSuperAdmin = !sellerMode && actor === ADMIN_EMAIL;
+  if (!isSuperAdmin && (!sellerMode || !actor.endsWith('@primelinedist.com'))) {
+    return jsonResponse({ error: 'Super Admin access is required.' }, 403);
+  }
+  const ownsRecord = record => isSuperAdmin || Boolean(record && normalizeEmail(record.sharedBy) === actor);
   const getInvitations = dependencies.getInvitationStore || getInvitationStore;
   const getGrants = dependencies.getGrantStore || getGrantStore;
   const now = dependencies.now || Date.now;
@@ -675,13 +773,13 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
       const [invitationStore, grantStore] = await Promise.all([getInvitations(), getGrants()]);
       const query = event.queryStringParameters || {};
       if (query.cleanupPreview === '1') {
-        if (authorization.session?.email !== ADMIN_EMAIL) {
+        if (!isSuperAdmin) {
           return jsonResponse({ error: 'Super Admin access is required.' }, 403);
         }
         return jsonResponse(await duplicateCleanupPlan(invitationStore, grantStore, now()));
       }
       if (query.history !== undefined) {
-        if (authorization.session?.email !== ADMIN_EMAIL) {
+        if (!isSuperAdmin) {
           return jsonResponse({ error: 'Super Admin access is required.' }, 403);
         }
         if (typeof query.history !== 'string' || !/^[0-9a-f-]{36}$/i.test(query.history)) {
@@ -694,7 +792,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         return jsonResponse({ resetHistory: resetHistory(grant) });
       }
       if (query.expiredPreview === '1') {
-        if (authorization.session?.email !== ADMIN_EMAIL) {
+        if (!isSuperAdmin) {
           return jsonResponse({ error: 'Super Admin access is required.' }, 403);
         }
         const asOf = Number(query.asOf);
@@ -727,56 +825,103 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         query.refresh === '1'
       );
       const asOf = now();
-      const rows = indexRowsAt(snapshot.rows, asOf, authorization.session?.email === ADMIN_EMAIL);
-      const result = queryAdminRows(rows, query, asOf, authorization.session?.email === ADMIN_EMAIL);
+      let ownedRows = snapshot.rows.filter(ownsRecord);
+      if (sellerMode) {
+        // An index invalidation failure must never expose another seller's customer.
+        const verified = [];
+        for (let index = 0; index < ownedRows.length; index += 10) {
+          const batch = await Promise.all(ownedRows.slice(index, index + 10).map(async row => {
+            const store = row.recordType === 'grant' ? grantStore : invitationStore;
+            const record = await store.get(`${row.recordType}:${row.id}`, { type: 'json' });
+            return record && record.status !== 'deleted' && ownsRecord(record) ? row : null;
+          }));
+          verified.push(...batch.filter(Boolean));
+        }
+        ownedRows = verified;
+      }
+      const rows = indexRowsAt(ownedRows, asOf, isSuperAdmin, sellerMode);
+      const result = queryAdminRows(rows, query, asOf, isSuperAdmin);
       if (!result) return jsonResponse({ error: 'Invalid catalog access query.' }, 400);
       const nextExpiration = rows.reduce((next, row) =>
         ['active', 'pending'].includes(row.status) && Number.isFinite(row.expiresAt) && row.expiresAt > asOf
           ? Math.min(next, row.expiresAt) : next, Infinity);
       const cacheForMs = Math.max(0, Math.min(60_000, snapshot.builtAt + 60_000 - asOf, nextExpiration - asOf));
-      return jsonResponse({ ...result, asOf, cacheForMs, snapshotId: snapshot.id,
-        isSuperAdmin: authorization.session?.email === ADMIN_EMAIL });
+      return jsonResponse({ ...result, asOf, cacheForMs, snapshotId: isSuperAdmin ? snapshot.id : null,
+        isSuperAdmin, sellerMode });
     }
 
     if (!isSameOrigin(event)) return jsonResponse({ error: 'Request could not be completed.' }, 403);
     const payload = (dependencies.parseBody || parseBody)(event, 5 * 1024 * 1024);
-    if (!payload || !['revoke', 'reissue', 'reset-devices', 'extend', 'resend-access', 'delete', 'delete-expired', 'cleanup-duplicates', 'retry-cleanup', 'recover-customer-lock', 'mark-awaiting-response', 'clear-awaiting-response'].includes(payload.action)) {
+    if (!payload || !['revoke', 'reissue', 'reset-devices', 'extend', 'resend-access', 'delete', 'delete-expired', 'cleanup-duplicates', 'retry-cleanup', 'recover-customer-lock', 'mark-awaiting-response', 'clear-awaiting-response', 'transfer-customer'].includes(payload.action)) {
       return jsonResponse({ error: 'Invalid request.' }, 400);
     }
 
+    if (sellerMode && !['extend', 'resend-access', 'reset-devices', 'reissue', 'revoke'].includes(payload.action)) {
+      return jsonResponse({ error: 'Super Admin access is required.' }, 403);
+    }
+
     if (payload.action === 'recover-customer-lock') {
-      if (authorization.session?.email !== ADMIN_EMAIL) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
+      if (!isSuperAdmin) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
       if (payload.confirmed !== true) return jsonResponse({ error: 'Confirm lock recovery first.' }, 400);
       const result = await recoverGuestCustomerLock(payload.customerEmail, dependencies);
       return result.error ? jsonResponse({ error: result.error }, result.status) : jsonResponse(result);
     }
 
     if (payload.action === 'resend-access') {
-      if (authorization.session?.email !== ADMIN_EMAIL) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
       if (typeof payload.grantId !== 'string' || !/^[0-9a-f-]{36}$/i.test(payload.grantId)) {
         return jsonResponse({ error: 'Invalid grant.' }, 400);
       }
       const grantStore = await getGrants();
-      const grant = await grantStore.get(`grant:${payload.grantId}`, { type: 'json' });
-      if (!grant || grant.id !== payload.grantId || !getActiveGrant(grant, now())) {
+      let grant = await grantStore.get(`grant:${payload.grantId}`, { type: 'json' });
+      if (sellerMode && grant && ownsRecord(grant) && normalizeEmail(grant.email)) {
+        releaseCustomerLock = await acquireGuestCustomerLock(grant.email, { ...dependencies, boundedCustomerLock: true });
+        if (!releaseCustomerLock) return jsonResponse({ error: 'Catalog access is being updated. Please try again.' }, 409);
+        grant = await grantStore.get(`grant:${payload.grantId}`, { type: 'json' });
+      }
+      if (!ownsRecord(grant)) return jsonResponse({ error: 'Access grant was not found.' }, 404);
+      if (!grant || grant.id !== payload.grantId || (sellerMode && grant.status !== 'active') || !getActiveGrant(grant, now())) {
         return jsonResponse({ error: 'Only active catalog access can be sent.' }, 409);
       }
       return jsonResponse(await sendAdminAccessEmails(grant, 'resent', grantStore, dependencies, now, authorization.session.email));
     }
 
+    if (payload.action === 'transfer-customer') {
+      const email = normalizeEmail(payload.customerEmail);
+      const owner = normalizeEmail(payload.newSellerEmail);
+      if (!isSuperAdmin) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
+      if (!email || !owner || !/^[^\s@]+@primelinedist\.com$/i.test(owner) || owner === email || payload.confirmed !== true) {
+        return jsonResponse({ error: 'Enter a valid Prime Line salesperson email and confirm the transfer.' }, 400);
+      }
+      releaseCustomerLock = await acquireGuestCustomerLock(email, { ...dependencies, boundedCustomerLock: true });
+      if (!releaseCustomerLock) return jsonResponse({ error: 'Catalog access is being updated. Please try again.' }, 409);
+      await invalidateGuestAdminIndex(dependencies);
+      try {
+        const result = await transferCustomer(email, owner, actor, dependencies, await getInvitations(), await getGrants(), now);
+        if (result.error) {
+          const { status, ...body } = result;
+          return jsonResponse(body, status);
+        }
+        return jsonResponse(result);
+      } finally {
+        await tryInvalidateGuestAdminIndex(dependencies);
+      }
+    }
+
     const consultation = ['mark-awaiting-response', 'clear-awaiting-response'].includes(payload.action);
-    if (consultation && (authorization.session?.email !== ADMIN_EMAIL ||
+    if (consultation && (!isSuperAdmin ||
         !['grant', 'invitation'].includes(payload.recordType) ||
         typeof payload.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(payload.id))) {
-      return jsonResponse({ error: authorization.session?.email !== ADMIN_EMAIL
-        ? 'Super Admin access is required.' : 'Invalid record.' }, authorization.session?.email !== ADMIN_EMAIL ? 403 : 400);
+      return jsonResponse({ error: !isSuperAdmin
+        ? 'Super Admin access is required.' : 'Invalid record.' }, !isSuperAdmin ? 403 : 400);
     }
-    if (payload.action === 'extend' || payload.action === 'reissue' || consultation) {
-      const type = consultation ? payload.recordType : payload.action === 'extend' ? 'grant' : 'invitation';
-      const id = consultation ? payload.id : payload.action === 'extend' ? payload.grantId : payload.invitationId;
+    if (payload.action === 'extend' || payload.action === 'reissue' || consultation ||
+        (sellerMode && ['revoke', 'reset-devices'].includes(payload.action))) {
+      const type = consultation ? payload.recordType : payload.action === 'reissue' ? 'invitation' : 'grant';
+      const id = consultation ? payload.id : payload.action === 'reissue' ? payload.invitationId : payload.grantId;
       if (typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id)) {
         const store = type === 'grant' ? await getGrants() : await getInvitations();
         const record = await store.get(`${type}:${id}`, { type: 'json' });
+        if (!ownsRecord(record)) return jsonResponse({ error: 'Record was not found.' }, 404);
         if (consultation && (!record || record.status === 'deleted')) return jsonResponse({ error: 'Record was not found.' }, 404);
         if (record && record.status !== 'deleted') {
           const email = normalizeEmail(type === 'grant' ? record.email : record.customerEmail);
@@ -825,7 +970,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         throw new Error('Guest consultation status conflicted repeatedly.');
       }
       if (payload.action === 'retry-cleanup') {
-        if (authorization.session?.email !== ADMIN_EMAIL) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
+        if (!isSuperAdmin) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
         if (!['grant', 'invitation'].includes(payload.recordType) ||
             typeof payload.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(payload.id)) {
           return jsonResponse({ error: 'Invalid cleanup record.' }, 400);
@@ -836,7 +981,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         return jsonResponse({ retried });
       }
       if (payload.action === 'cleanup-duplicates') {
-        if (authorization.session?.email !== ADMIN_EMAIL) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
+        if (!isSuperAdmin) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
         if (typeof payload.previewId !== 'string' || !/^[0-9a-f]{64}$/.test(payload.previewId)) {
           return jsonResponse({ error: 'Preview duplicate cleanup before confirming.' }, 400);
         }
@@ -878,9 +1023,6 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         return jsonResponse({ deleted });
       }
       if (payload.action === 'extend') {
-        if (authorization.session?.email !== ADMIN_EMAIL) {
-          return jsonResponse({ error: 'Super Admin access is required.' }, 403);
-        }
         if (typeof payload.grantId !== 'string' || !/^[0-9a-f-]{36}$/i.test(payload.grantId) ||
             !['7-days', '1-month', '3-months', '6-months', 'custom', 'permanent'].includes(payload.duration) ||
             (payload.notifyCustomer !== undefined && typeof payload.notifyCustomer !== 'boolean')) {
@@ -898,6 +1040,8 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         }
         const grantStore = await getGrants();
         const result = await updateGuestGrant(grantStore, payload.grantId, async (grant) => {
+          if (!ownsRecord(grant)) return { forbidden: true };
+          if (sellerMode && grant.status !== 'active') return { inactive: true };
           if (grant.status === 'deleted' || grant.status === 'revoked' || grant.revokedAt) return { inactive: true };
           if (grant.expiresAt === null) return { permanent: true };
           if (!Number.isFinite(grant.expiresAt)) return { invalid: true };
@@ -915,7 +1059,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
             ...(expiresAt === null ? { duration: 'permanent' } : {})
           } };
         });
-        if (result.missing) return jsonResponse({ error: 'Access grant was not found.' }, 404);
+        if (result.missing || result.forbidden) return jsonResponse({ error: 'Access grant was not found.' }, 404);
         if (result.inactive) return jsonResponse({ error: 'Revoked or deleted access cannot be extended.' }, 409);
         if (result.permanent) return jsonResponse({ error: 'This access is already permanent.' }, 409);
         if (result.invalid) return jsonResponse({ error: 'The expiration must be later than the current access.' }, 400);
@@ -928,11 +1072,15 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
             notification = { emailStatus: 'unknown', copyStatus: 'unknown' };
           }
         }
+        if (sellerMode && !payload.notifyCustomer) {
+          notification.copyStatus = await sendCatalogManagementCopies(result.grant,
+            result.reactivated ? 'reactivated' : 'extended', actor, dependencies);
+        }
         return jsonResponse({ extended: true, expiresAt: result.grant.expiresAt, ...notification });
       }
 
       if (payload.action === 'delete' || payload.action === 'delete-expired') {
-        if (authorization.session?.email !== ADMIN_EMAIL) {
+        if (!isSuperAdmin) {
           return jsonResponse({ error: 'Super Admin access is required.' }, 403);
         }
         if (payload.action === 'delete' &&
@@ -1059,9 +1207,6 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           return jsonResponse({ error: 'Invalid grant.' }, 400);
         }
         const grantStore = await getGrants();
-        if (payload.action === 'reset-devices' && authorization.session?.email !== ADMIN_EMAIL) {
-          return jsonResponse({ error: 'Super Admin access is required.' }, 403);
-        }
         if (payload.action === 'reset-devices' && (payload.confirmed !== true ||
             typeof payload.operationId !== 'string' ||
             !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(payload.operationId) ||
@@ -1069,7 +1214,9 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           return jsonResponse({ error: 'Explicit confirmation is required.' }, 400);
         }
         const result = await updateGuestGrant(grantStore, payload.grantId, async (grant) => {
+          if (!ownsRecord(grant)) return { forbidden: true };
           if (payload.action === 'revoke') {
+            if (sellerMode && (grant.status !== 'active' || !getActiveGrant(grant, now()))) return { inactive: true };
             if (grant.revokedAt) return { alreadyRevoked: true };
             return { grant: { ...grant, revokedAt: now(), revokedBy: authorization.session?.email || ADMIN_EMAIL } };
           }
@@ -1079,7 +1226,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
             if (previous.emailRequested !== payload.sendLink) return { conflict: true };
             return { duplicate: true, emailStatus: previous.emailStatus };
           }
-          if (!getActiveGrant(grant, now())) return { inactive: true };
+          if ((sellerMode && grant.status !== 'active') || !getActiveGrant(grant, now())) return { inactive: true };
           const version = grant.deviceVersion || 0;
           if (!Number.isSafeInteger(version) || version < 0 || version >= Number.MAX_SAFE_INTEGER) {
             throw new Error('Invalid guest device version.');
@@ -1095,12 +1242,20 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
             }]
           } };
         });
-        if (result.missing) return jsonResponse({ error: 'Access grant was not found.' }, 404);
+        if (result.missing || result.forbidden) return jsonResponse({ error: 'Access grant was not found.' }, 404);
         if (result.inactive) return jsonResponse({ error: 'Only active catalog access can be reset.' }, 409);
         if (result.conflict) return jsonResponse({ error: 'This reset operation does not match the previous request.' }, 409);
-        if (payload.action === 'revoke') return jsonResponse({ revoked: true });
+        if (payload.action === 'revoke') {
+          const copyStatus = sellerMode && result.grant
+            ? await sendCatalogManagementCopies(result.grant, 'revoked', actor, dependencies) : undefined;
+          return jsonResponse({ revoked: true, ...(copyStatus ? { copyStatus } : {}) });
+        }
         if (result.duplicate) return jsonResponse({ devicesReset: true, emailStatus: result.emailStatus });
-        if (!payload.sendLink) return jsonResponse({ devicesReset: true, emailStatus: 'not_requested' });
+        if (!payload.sendLink) {
+          const copyStatus = sellerMode
+            ? await sendCatalogManagementCopies(result.grant, 'reset', actor, dependencies) : undefined;
+          return jsonResponse({ devicesReset: true, emailStatus: 'not_requested', ...(copyStatus ? { copyStatus } : {}) });
+        }
 
         let emailStatus = 'failed';
         let link;
@@ -1122,7 +1277,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           emailStatus = 'unknown';
           const sendEmail = dependencies.sendRecoveryEmail || (message =>
             sendGuestEmailWithResult(message, `catalog-reset/${payload.operationId}`));
-          const delivery = await sendVerificationEmail(selected.email, [link], { ...dependencies, sendEmail });
+          const delivery = await sendVerificationEmail(selected.email, [link], { ...dependencies, sendEmail, recoveryAction: 'reset' });
           if (!delivery || !['accepted', 'failed', 'unknown'].includes(delivery.status)) {
             throw new Error('The catalog recovery email result is unavailable.');
           }
@@ -1145,20 +1300,21 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           console.error('Catalog reset email status could not be recorded.');
           emailStatus = 'unknown';
         }
-        return jsonResponse({ devicesReset: true, emailStatus });
+        const copyStatus = await sendCatalogRecoveryCopies(result.grant.email, [result.grant], {
+          action: 'reset', actor: authorization.session?.email, status: emailStatus
+        }, dependencies);
+        return jsonResponse({ devicesReset: true, emailStatus, ...(sellerMode ? { copyStatus } : {}) });
       }
 
       const invitationStore = await getInvitations();
       if (payload.action === 'reissue') {
-        if (payload.duration !== undefined && authorization.session?.email !== ADMIN_EMAIL) {
-          return jsonResponse({ error: 'Super Admin access is required to change the duration.' }, 403);
-        }
         if (typeof payload.invitationId !== 'string' || !/^[0-9a-f-]{36}$/i.test(payload.invitationId)) {
           return jsonResponse({ error: 'Invalid invitation.' }, 400);
         }
         const key = `invitation:${payload.invitationId}`;
         const previousRecord = await invitationStore.getWithMetadata(key, { type: 'json' });
         const previous = previousRecord?.data;
+        if (!ownsRecord(previous)) return jsonResponse({ error: 'Record was not found.' }, 404);
         if (!previous || previous.status !== 'pending' || previous.usedAt) {
           return jsonResponse({ error: 'This invitation cannot be reissued.' }, 409);
         }
@@ -1222,7 +1378,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         let sent;
         try {
           sent = await (dependencies.sendInvitation || sendCatalogInvitationEmail)(
-            created.invitation, created.token, dependencies
+            created.invitation, created.token, { ...dependencies, notificationAction: 'reissued' }
           );
         } catch (error) {
           console.error('Replacement invitation email outcome is unknown.', error);
@@ -1233,6 +1389,15 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           await discardReplacement();
           return jsonResponse({ error: 'The invitation email could not be confirmed. The previous invitation was not changed by reissue.' }, 502);
         }
+        const recipients = [...new Set([ADMIN_EMAIL, owner])].filter(to => to !== customerEmail);
+        const copies = await Promise.all(recipients.map(async to => {
+          try {
+            return await (dependencies.sendNotification || sendCatalogShareNotification)(created.invitation, to, {
+              ...dependencies, notificationAction: 'reissued', notificationActor: authorization.session?.email
+            });
+          } catch { return false; }
+        }));
+        if (!copies.every(Boolean)) console.error('One or more catalog reissue notifications could not be sent.');
         const replacement = await invitationStore.get(`invitation:${created.invitation.id}`, { type: 'json' });
         if (!replacement || replacement.status !== 'pending' || replacement.usedAt) {
           return jsonResponse({ error: 'The invitation was sent, but its access was changed. Refresh before retrying.' }, 409);
@@ -1256,7 +1421,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
           console.error('The replacement invitation was sent, but the previous invitation cleanup failed.', error);
           return jsonResponse({ invited: true, cleanupFailed: true });
         }
-        return jsonResponse({ invited: true });
+        return jsonResponse({ invited: true, ...(sellerMode ? { copyStatus: copies.every(Boolean) ? 'accepted' : 'failed' } : {}) });
       }
 
       return jsonResponse({ error: 'Invalid request.' }, 400);

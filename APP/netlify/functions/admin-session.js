@@ -1,3 +1,4 @@
+import { sellerSessionStatus } from '../shared/catalog-seller-auth.js';
 import { adaptNetlifyHandler } from '../shared/adapt-netlify-handler.js';
 import {
   ADMIN_EMAIL,
@@ -7,6 +8,7 @@ import {
 } from '../shared/admin-auth.js';
 
 const handler = async (event) => {
+  if (event.queryStringParameters?.scope === 'mine') return sellerSessionStatus(event);
   if (event.httpMethod !== 'GET') return jsonResponse({ error: 'Method not allowed.' }, 405);
 
   try {

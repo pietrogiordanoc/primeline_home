@@ -10,7 +10,7 @@ import {
   normalizeEmail,
   parseBody
 } from '../shared/catalog-guest-access.js';
-import { createGuestVerification, removeGuestVerification, sendVerificationEmail } from '../shared/catalog-guest-verification.js';
+import { createGuestVerification, removeGuestVerification, sendVerificationEmail, sendCatalogRecoveryCopies } from '../shared/catalog-guest-verification.js';
 
 const genericResponse = () => jsonResponse({
   message: 'If active catalog access exists, you may receive a one-time verification link. If you do not receive one, contact the employee who invited you.'
@@ -48,6 +48,7 @@ export const createCatalogGuestRequestLinkHandler = (dependencies = {}) => async
       for (const link of links) await removeGuestVerification(link, dependencies);
       console.error('Resend rejected a catalog guest verification email.');
     }
+    await sendCatalogRecoveryCopies(email, activeGrants, { action: 'recovery', status: sent ? 'accepted' : 'failed' }, dependencies);
     return genericResponse();
   } catch {
     console.error('Catalog guest verification link request failed.');

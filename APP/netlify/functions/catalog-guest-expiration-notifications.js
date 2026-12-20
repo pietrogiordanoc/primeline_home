@@ -3,6 +3,7 @@ import { ADMIN_EMAIL } from '../shared/admin-auth.js';
 import {
   acquireGuestCustomerLock,
   escapeHtml,
+  renderCatalogEmail,
   getActiveGrant,
   getGrantStore,
   getInvitationStore,
@@ -31,9 +32,9 @@ const buildExpirationEmail = ({ customerName, customerEmail, salespersonName, sa
   ];
   const historyText = history.join('\n');
   const text = `${details.map(([label, value]) => `${label}: ${value}`).join('\n')}\n\nAccess history:\n${historyText}`;
-  const html = `<div style="font-family:Arial,Helvetica,sans-serif;color:#17284d;"><h2>PDF Catalog access expired</h2><dl>${details
+  const html = renderCatalogEmail({ heading: 'PDF Catalog access expired', eyebrow: 'Catalog Administration', body: `<dl>${details
     .map(([label, value]) => `<dt><strong>${escapeHtml(label)}</strong></dt><dd>${escapeHtml(value)}</dd>`)
-    .join('')}</dl><h3>Access history</h3><ul>${history.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul></div>`;
+    .join('')}</dl><h3>Access history</h3><ul>${history.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`, footer: 'Review the customer with the responsible salesperson before renewing access.' });
   return {
     to: ADMIN_EMAIL,
     subject: `PDF Catalog access expired | ${customerEmail}`,

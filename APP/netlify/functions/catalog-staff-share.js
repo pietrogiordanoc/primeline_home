@@ -194,7 +194,7 @@ export const createCatalogStaffShareHandler = (dependencies = {}) => async (even
         if (!grant || selected.inactive) {
           return jsonResponse({ error: 'Catalog access changed. Please refresh and try again.' }, 409);
         }
-        const notification = await sendAdminAccessEmails(grant, 'resent', grantStore, dependencies, now);
+        const notification = await sendAdminAccessEmails(grant, selected.unchanged ? 'resent' : 'extended', grantStore, dependencies, now, profile.email);
         const cleanupFailed = notification.emailStatus === 'accepted' && await retirePendingInvitations(
           invitations.filter(item => normalizeEmail(item.customerEmail) === customerEmail), store, grantStore, now, dependencies
         );
@@ -230,7 +230,7 @@ export const createCatalogStaffShareHandler = (dependencies = {}) => async (even
       const cleanupFailed = await retirePendingInvitations(
         invitations.filter(item => normalizeEmail(item.customerEmail) === customerEmail), store, grantStore, now, dependencies
       );
-      const notificationRecipients = [...new Set([profile.email.toLowerCase(), ADMIN_EMAIL.toLowerCase()])];
+      const notificationRecipients = [...new Set([profile.email.toLowerCase(), ADMIN_EMAIL.toLowerCase()])].filter(to => to !== customerEmail);
       const notificationResults = await Promise.all(notificationRecipients.map(async (recipient) => {
         try {
           return await (dependencies.sendNotification || ((invitation, to) =>
