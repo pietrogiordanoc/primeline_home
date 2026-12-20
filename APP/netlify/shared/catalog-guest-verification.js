@@ -79,7 +79,7 @@ export const sendVerificationEmail = async (email, links, dependencies = {}) => 
   });
 };
 
-/** Send internal copies without bearer tokens, limiting sellers to their own grants. */
+/** Send internal copies without customer access tokens, limiting sellers to their own grants. */
 export const sendCatalogRecoveryCopies = async (email, grants, { action, actor, status }, dependencies = {}) => {
   const customer = normalizeEmail(email);
   const recipients = [...new Set([ADMIN_EMAIL, ...grants.map(grant => normalizeEmail(grant.sharedBy))]
@@ -97,7 +97,7 @@ export const sendCatalogRecoveryCopies = async (email, grants, { action, actor, 
     const text = [`${heading} for ${customer}.`, `Initiated by: ${initiated}`, `Customer email status: ${outcome}.`, ...details,
       'The private link is not included in this copy. Access duration has not changed.'].join('\n');
     try {
-      const managementLink = catalogSellerEmailLink(to, visible.find(grant => normalizeEmail(grant.sharedBy) === to)?.sharedBy, dependencies);
+      const managementLink = await catalogSellerEmailLink(to, visible.find(grant => normalizeEmail(grant.sharedBy) === to)?.sharedBy, dependencies);
       return await (dependencies.sendAccessCopyEmail || sendGuestEmail)({
         to, subject: `Prime Line | ${heading} for ${customer}`, text: text + managementLink.text,
         html: renderCatalogEmail({ heading, eyebrow: 'Catalog Sharing Copy', baseUrl: (dependencies.getPublicBaseUrl || getPublicBaseUrl)(),

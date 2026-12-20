@@ -158,6 +158,10 @@
 
       <section class="admin-config" id="guestAccessConfig" role="tabpanel" tabindex="0" hidden aria-labelledby="catalogTab guestAccessTitle">
         <div class="admin-config-block">
+          <div class="guest-supervision-banner" id="sellerSupervisionBanner" hidden>
+            <div><strong id="sellerSupervisionLabel"></strong><span>Super Admin supervision · Actions are recorded under your identity.</span></div>
+            <a class="admin-secondary-button" href="/admin/?view=catalog">Return to Super Admin</a>
+          </div>
           <div class="admin-config-heading">
             <div>
               <span class="eyebrow">Catalog</span>
@@ -188,6 +192,8 @@
           <div class="guest-access-toolbar">
             <p class="guest-access-count" id="guestAccessCount" role="status" aria-live="polite"></p>
             <div class="guest-access-toolbar-actions">
+              <button class="admin-secondary-button" id="viewAsSalesperson" type="button" hidden>View as Salesperson</button>
+              <button class="admin-secondary-button" id="bulkTransferCustomers" type="button" hidden>Bulk Transfer Customers</button>
               <button class="admin-secondary-button" id="cleanUpDuplicates" type="button" hidden>Clean Up Duplicates</button>
               <button class="admin-secondary-button" id="recoverCustomerLock" type="button" hidden>Recover Customer Lock</button>
               <button class="admin-secondary-button" id="deleteExpiredGuests" type="button" disabled>Delete Expired Records</button>
@@ -262,6 +268,17 @@
           <label for="transferCustomerEmail">New salesperson email</label>
           <input id="transferCustomerEmail" type="email" maxlength="254" autocomplete="off" placeholder="name@primelinedist.com">
         </div>
+        <div class="guest-extension-options" id="bulkTransferOptions" hidden>
+          <label for="bulkTransferSource">From salesperson</label>
+          <input id="bulkTransferSource" type="email" maxlength="254" list="bulkTransferSuggestions" autocomplete="off" placeholder="name@primelinedist.com">
+          <datalist id="bulkTransferSuggestions"></datalist>
+          <label for="bulkTransferTarget">To salesperson</label>
+          <input id="bulkTransferTarget" type="email" list="bulkTransferSuggestions" maxlength="254" autocomplete="off" placeholder="name@primelinedist.com">
+        </div>
+        <div class="guest-extension-options" id="viewAsSalespersonOptions" hidden>
+          <label for="viewAsSalespersonEmail">Salesperson</label>
+          <select id="viewAsSalespersonEmail"></select>
+        </div>
         <p id="guestActionProgress" role="status" aria-live="polite"></p>
         <div class="admin-rule-editor-actions">
           <button class="admin-secondary-button" id="cancelDeleteGuests" type="button" autofocus>Cancel</button>
@@ -302,6 +319,10 @@
         <h1 id="authTitle">Admin Sign In</h1>
         <p>Verify your email to access the Prime Line administration portal.</p>
 
+        <div id="sellerMagicForm" class="admin-auth-form" hidden>
+          <button type="button" id="continueSellerMagic" class="admin-primary-button">Open My Customers</button>
+          <button type="button" id="useSellerEmail" class="admin-text-button">Sign in with email instead</button>
+        </div>
         <form id="emailForm" class="admin-auth-form">
           <label for="adminEmail">Email address</label>
           <input id="adminEmail" name="email" type="email" autocomplete="email" maxlength="254" required>

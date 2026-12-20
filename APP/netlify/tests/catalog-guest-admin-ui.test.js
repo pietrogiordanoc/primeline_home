@@ -911,3 +911,96 @@ test('Super Admin can transfer a customer through the existing dialog', async ()
   assert.deepEqual(posts, [{ action: 'transfer-customer', customerEmail: 'buyer@example.com', confirmed: true, newSellerEmail: 'new@primelinedist.com' }]);
   assert.match(element('#guestAccessStatus').textContent, /Customer transferred/);
 });
+
+test('Super Admin previews and confirms bulk transfer, processes all customers and shows summary outcome', async () => {
+  const elements = new Map(), posts = [];
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, createElement());
+    return elements.get(selector);
+  };
+  const script = readFileSync(new URL('../../assets/js/catalog-guest-admin.js', import.meta.url), 'utf8')
+    .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
+  let processed = 0;
+  const context = {
+    document: { querySelector: element, querySelectorAll: () => [], createElement },
+    fetch: async (url, options) => {
+      if (options.method === 'GET') return { ok: true, json: async () => url.includes('bulkTransferPreview=1')
+        ? { total: 2, skipped: [], fingerprint: 'preview' }
+        : { entries: [], isSuperAdmin: true, salespeople: ['sales@primelinedist.com'] } };
+      const body = JSON.parse(options.body); posts.push(body);
+      if (body.action === 'bulk-transfer-step') processed++;
+      return { ok: true, json: async () => ({ id: 'job', total: 2, processed: Math.min(2, processed),
+        transferred: Math.min(2, processed), issues: [], done: processed === 3 }) };
+    }
+  };
+  runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
+  await context.initialize();
+  assert.equal(element('#bulkTransferCustomers').hidden, false);
+  element('#bulkTransferCustomers').listeners.click();
+  element('#bulkTransferSource').value = 'sales@primelinedist.com';
+  element('#bulkTransferTarget').value = 'new@primelinedist.com';
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.equal(posts.length, 0);
+  assert.match(element('#deleteGuestCount').textContent, /2 customer/);
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.deepEqual(posts.map(p => p.action), ['bulk-transfer-start', 'bulk-transfer-step', 'bulk-transfer-step', 'bulk-transfer-step']);
+  assert.match(element('#guestAccessStatus').textContent, /2 customer\(s\) transferred/);
+});
+
+test('View as Salesperson opens selected scope and does not issue a mutation or use seller authentication', async () => {
+  const elements = new Map(), requests = [];
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, createElement());
+    return elements.get(selector);
+  };
+  const script = readFileSync(new URL('../../assets/js/catalog-guest-admin.js', import.meta.url), 'utf8')
+    .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
+  const context = { window: { location: { search: '' } }, URLSearchParams,
+    document: { querySelector: element, querySelectorAll: () => [], createElement },
+    fetch: async (url, options) => {
+      requests.push({ url, options });
+      return { ok: true, json: async () => ({ entries: [], isSuperAdmin: true, salespeople: ['sales@primelinedist.com', 'other@primelinedist.com'] }) };
+    }
+  };
+  runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
+  await context.initialize();
+  assert.equal(element('#viewAsSalesperson').hidden, false);
+  element('#viewAsSalesperson').listeners.click();
+  assert.equal(element('#viewAsSalespersonOptions').hidden, false);
+  element('#viewAsSalespersonEmail').value = 'sales@primelinedist.com';
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.equal(context.window.location.href, '/admin/?view=as-salesperson&seller=sales%40primelinedist.com');
+  assert.ok(requests.every(request => request.options.method === 'GET'));
+});
+
+test('supervision UI uses explicit selected seller scope and hides all Super Admin tools', async () => {
+  const elements = new Map(), requests = [];
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, createElement());
+    return elements.get(selector);
+  };
+  const entry = { id: 'grant', recordType: 'grant', customerEmail: 'buyer@example.com', sharedBy: 'sales@primelinedist.com',
+    status: 'active', canRevoke: true, canExtend: true };
+  const script = readFileSync(new URL('../../assets/js/catalog-guest-admin.js', import.meta.url), 'utf8')
+    .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
+  const context = { window: { location: { search: '?view=as-salesperson&seller=sales%40primelinedist.com' } }, URLSearchParams,
+    document: { querySelector: element, querySelectorAll: () => [], createElement },
+    fetch: async (url, options) => {
+      requests.push({ url, options });
+      return { ok: true, json: async () => options.method === 'GET'
+        ? { entries: [entry], isSuperAdmin: false, sellerMode: true, supervisorMode: true, viewedSeller: entry.sharedBy }
+        : { extended: true, emailStatus: 'accepted', copyStatus: 'accepted' } };
+    }
+  };
+  runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
+  await context.initialize();
+  assert.equal(element('#viewAsSalesperson').hidden, true);
+  assert.equal(element('#bulkTransferCustomers').hidden, true);
+  assert.equal(element('#cleanUpDuplicates').hidden, true);
+  const actions = menuActions(element('#guestAccessList').children[0]);
+  assert.deepEqual(actions.map(button => button.textContent), ['Extend Access', 'Revoke access']);
+  actions[0].listeners.click();
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.ok(requests.every(request => request.url.includes('scope=supervise&seller=sales%40primelinedist.com')));
+  assert.equal(JSON.parse(requests.find(request => request.options.method === 'POST').options.body).action, 'extend');
+});

@@ -1,5 +1,7 @@
 // A scoped six-digit email login reuses Admin's store and OTP utilities, but
 // cannot create, read, overwrite or revoke a Super Admin session.
+import { getEmployeeCatalogSession } from './catalog-guest-access.js';
+import { consumeSellerMagicToken } from './catalog-seller-link.js';
 import { randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   ADMIN_SESSION_LIFETIME_SECONDS, checkRateLimit, getAdminStore, hashOtp,
@@ -41,10 +43,43 @@ export const requestSellerCode = async (event, dependencies = {}) => {
   }
 };
 
+const createSellerSession = async (store, email, now, maxAge = ADMIN_SESSION_LIFETIME_SECONDS, source = {}) => {
+  const sessionId = randomUUID();
+  await store.setJSON(`seller:session:${sessionId}`, { email, resource: SELLER_RESOURCE,
+    createdAt: now, expiresAt: now + maxAge * 1000, ...source });
+  return jsonResponse({ authenticated: true }, 200, [
+    makeCookie(SELLER_SESSION_COOKIE, sessionId, maxAge),
+    makeCookie(SELLER_CHALLENGE_COOKIE, '', 0)
+  ]);
+};
+const verifySellerBridge = async (event, payload, dependencies) => {
+  try {
+    const now = (dependencies.now || Date.now)();
+    const store = await (dependencies.getStore || getAdminStore)();
+    if (payload.staffSession === true) {
+      const staff = await (dependencies.getEmployeeSession || getEmployeeCatalogSession)(
+        event, dependencies.getEmployeeStore, now);
+      const email = staff?.email?.trim().toLowerCase();
+      const maxAge = Math.min(ADMIN_SESSION_LIFETIME_SECONDS, Math.floor((staff?.expiresAt - now) / 1000));
+      if (!validEmail(email) || staff.resource !== 'catalog-pdf' || !validId(staff.sessionId) || !Number.isFinite(maxAge) || maxAge <= 0) return invalid();
+      return await createSellerSession(store, email, now, maxAge, { source: 'staff-catalog', staffSessionId: staff.sessionId });
+    }
+    const email = await consumeSellerMagicToken(payload.sellerToken, store, now);
+    if (!email) return jsonResponse({ error: 'This sign-in link is expired or has already been used. Sign in with your company email.' }, 401);
+    return await createSellerSession(store, email, now);
+  } catch {
+    console.error('Catalog seller sign-in bridge failed.');
+    return jsonResponse({ error: 'Sign-in is temporarily unavailable.' }, 503);
+  }
+};
+
 export const verifySellerCode = async (event, dependencies = {}) => {
   if (event.httpMethod !== 'POST') return jsonResponse({ error: 'Method not allowed.' }, 405);
   if (!isSameOrigin(event)) return jsonResponse({ error: 'Request could not be completed.' }, 403);
   const { payload, error } = parseJsonBody(event);
+  if (!error && (payload.staffSession === true || typeof payload.sellerToken === 'string')) {
+    return verifySellerBridge(event, payload, dependencies);
+  }
   const id = readCookie(event, SELLER_CHALLENGE_COOKIE);
   if (error || !validId(id) || typeof payload.code !== 'string' || !/^\d{6}$/.test(payload.code)) return invalid();
   try {
@@ -66,14 +101,9 @@ export const verifySellerCode = async (event, dependencies = {}) => {
       const updated = { ...challenge, attempts: challenge.attempts + 1, ...(match ? { consumed: true } : {}) };
       if (!(await store.setJSON(key, updated, { onlyIfMatch: current.etag }))?.modified) continue;
       if (!match) return invalid();
-      const sessionId = randomUUID();
-      await store.setJSON(`seller:session:${sessionId}`, { email, resource: SELLER_RESOURCE,
-        createdAt: now, expiresAt: now + ADMIN_SESSION_LIFETIME_SECONDS * 1000 });
+      const response = await createSellerSession(store, email, now);
       await store.delete(key);
-      return jsonResponse({ authenticated: true }, 200, [
-        makeCookie(SELLER_SESSION_COOKIE, sessionId, ADMIN_SESSION_LIFETIME_SECONDS),
-        makeCookie(SELLER_CHALLENGE_COOKIE, '', 0)
-      ]);
+      return response;
     }
     return invalid();
   } catch {
@@ -89,6 +119,12 @@ export const getSellerAdminSession = async (event, dependencies = {}) => {
   const session = await store.get(`seller:session:${sessionId}`, { type: 'json' });
   if (!session || session.resource !== SELLER_RESOURCE || !validEmail(session.email) ||
       !Number.isFinite(session.expiresAt) || session.expiresAt <= (dependencies.now || Date.now)()) return null;
+  if (session.source === 'staff-catalog') {
+    const staff = await (dependencies.getEmployeeSession || getEmployeeCatalogSession)(
+      event, dependencies.getEmployeeStore, (dependencies.now || Date.now)());
+    if (!staff || staff.resource !== 'catalog-pdf' || staff.sessionId !== session.staffSessionId ||
+        staff.email?.trim().toLowerCase() !== session.email) return null;
+  }
   return { session, sessionId, store };
 };
 
@@ -106,8 +142,8 @@ export const logoutSeller = async event => {
   if (event.httpMethod !== 'POST') return jsonResponse({ error: 'Method not allowed.' }, 405);
   if (!isSameOrigin(event)) return jsonResponse({ error: 'Request could not be completed.' }, 403);
   try {
-    const authenticated = await getSellerAdminSession(event);
-    if (authenticated) await authenticated.store.delete(`seller:session:${authenticated.sessionId}`);
+    const sessionId = readCookie(event, SELLER_SESSION_COOKIE);
+    if (validId(sessionId)) await (await getAdminStore()).delete(`seller:session:${sessionId}`);
     return jsonResponse({ authenticated: false }, 200, clearCookies());
   } catch { return jsonResponse({ error: 'Sign out is temporarily unavailable.' }, 503); }
 };
