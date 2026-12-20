@@ -1,3 +1,4 @@
+import { issueSellerMagicToken } from '../shared/catalog-seller-link.js';
 import { getSellerAdminSession } from '../shared/catalog-seller-auth.js';
 import { createHash } from 'node:crypto';
 import { adaptNetlifyHandler } from '../shared/adapt-netlify-handler.js';
@@ -106,7 +107,7 @@ const transferCustomer = async (email, owner, actor, dependencies, invitationSto
     .map(normalizeEmail).filter(to => to && /^[^\s@]+@primelinedist\.com$/i.test(to) && to !== email);
   const results = await Promise.all([...new Set(recipients)].map(async to => {
     try {
-      const link = catalogSellerEmailLink(to, owner, dependencies);
+      const link = await catalogSellerEmailLink(to, owner, dependencies);
       return await (dependencies.sendAccessCopyEmail || sendGuestEmail)({
         to, subject: `Prime Line | ${heading} for ${email}`, text: message + link.text,
         html: renderCatalogEmail({ heading, eyebrow: 'Catalog Sharing',
@@ -161,7 +162,7 @@ const sendBulkTransferSummary = async (job, dependencies) => {
     const heading = receiving && received ? 'Your catalog customers have been transferred' : 'Catalog customer transfer summary';
     const intro = receiving && received ? 'Your newly assigned customers are available in My Customers. You can manage their catalog access directly.' : 'Super Admin has processed a bulk reassignment of catalog customers.';
     const text = `${intro}\nTransferred from: ${job.source}\nTransferred to: ${job.target}\nCustomers transferred: ${received}\nRequires review: ${failed + job.skipped.length}\nExisting links, access and expiration dates remain unchanged.`;
-    const link = catalogSellerEmailLink(to, job.target, dependencies);
+    const link = await catalogSellerEmailLink(to, job.target, { ...dependencies, sellerMagicToken: job.sellerSignInToken });
     const body = `<p style="color:#555;line-height:1.6;">${escapeHtml(intro)}</p>
       <div style="background:#f7f6f2;border:1px solid #e7e3dc;padding:20px;margin:24px 0;text-align:left;">
         <div style="font-size:11px;color:#a77b32;letter-spacing:2px;font-weight:bold;">TRANSFER SUMMARY</div>
@@ -250,11 +251,12 @@ export const sendAdminAccessEmails = async (selected, kind, grantStore, dependen
   const copyText = `Catalog access ${description} for ${selected.email}.\nPerformed by: ${normalizeEmail(administrator) || 'Not recorded'}.\nOriginal salesperson: ${salesperson || 'Not recorded'}.\nCustomer email status: ${outcome}.\nExpiration: ${selected.expiresAt === null ? 'Permanent' : new Date(selected.expiresAt).toUTCString()}.\nThe private access link is not included in this copy.`;
   const results = await Promise.all(recipients.map(async (recipient, index) => {
     try {
+      const managementLink = await catalogSellerEmailLink(recipient, selected.sharedBy, dependencies);
       const delivery = await send({
         to: recipient,
         subject: `Prime Line | Catalog access ${description} for ${selected.email}`,
-        text: copyText + catalogSellerEmailLink(recipient, selected.sharedBy, dependencies).text,
-        html: renderCatalogEmail({ heading: `Catalog access ${description}`, eyebrow: 'Catalog Sharing Copy', baseUrl: (dependencies.getPublicBaseUrl || getPublicBaseUrl)(), body: `<p style="line-height:1.7;">${escapeHtml(copyText).replaceAll('\n', '<br>')}</p>${catalogSellerEmailLink(recipient, selected.sharedBy, dependencies).html}` })
+        text: copyText + managementLink.text,
+        html: renderCatalogEmail({ heading: `Catalog access ${description}`, eyebrow: 'Catalog Sharing Copy', baseUrl: (dependencies.getPublicBaseUrl || getPublicBaseUrl)(), body: `<p style="line-height:1.7;">${escapeHtml(copyText).replaceAll('\n', '<br>')}</p>${managementLink.html}` })
       }, `catalog-access/${operationId}/copy-${index}`);
       if (['accepted', 'failed', 'unknown'].includes(delivery?.status)) return delivery.status;
       console.error('Catalog access copy email status is unavailable.');
@@ -815,7 +817,8 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
     if (sellerAuthMode) {
       if (method === 'POST' && !isSameOrigin(event)) return jsonResponse({ error: 'Request could not be completed.' }, 403);
       const authenticated = await (dependencies.getSellerSession || getSellerAdminSession)(event, {
-        getStore: dependencies.getSellerAuthStore, now: dependencies.now
+        getStore: dependencies.getSellerAuthStore, now: dependencies.now,
+        getEmployeeSession: dependencies.getEmployeeSession, getEmployeeStore: dependencies.getEmployeeStore
       });
       authorization = authenticated ? { ok: true, session: authenticated.session } : { ok: false, reason: 'unauthorized' };
     } else {
@@ -1017,9 +1020,18 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         return write.modified ? jsonResponse(bulkTransferView(updated)) : jsonResponse({ error: 'Transfer progress could not be saved. Review again to resume.' }, 409);
       }
       // A stable provider idempotency key prevents duplicate summaries on retries.
-      const summary = await sendBulkTransferSummary(job, dependencies);
-      const updated = { ...job, ...summary };
-      const write = await storage.setJSON(key, updated, { onlyIfMatch: current.etag });
+      let notificationJob = job, notificationEtag = current.etag;
+      if (!job.sellerSignInToken && job.copyOutcomes?.[job.target] !== 'accepted') {
+        const sellerSignInToken = await issueSellerMagicToken(job.target, dependencies);
+        notificationJob = { ...job, sellerSignInToken };
+        const prepared = await storage.setJSON(key, notificationJob, { onlyIfMatch: current.etag });
+        if (!prepared.modified || !prepared.etag) return jsonResponse({ error: 'Transfer changed. Review again to resume notification.' }, 409);
+        notificationEtag = prepared.etag;
+      }
+      const summary = await sendBulkTransferSummary(notificationJob, dependencies);
+      const updated = { ...notificationJob, ...summary };
+      if (summary.copyOutcomes?.[job.target] === 'accepted') delete updated.sellerSignInToken;
+      const write = await storage.setJSON(key, updated, { onlyIfMatch: notificationEtag });
       return write.modified ? jsonResponse(bulkTransferView(updated)) : jsonResponse({ error: 'Summary status could not be saved. Review again to resume.' }, 409);
     }
 

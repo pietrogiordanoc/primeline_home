@@ -6,8 +6,17 @@ const adminView = new URLSearchParams(window.location.search);
 const sellerMode = adminView.get('view') === 'my-customers';
 const supervisorMode = adminView.get('view') === 'as-salesperson';
 const scopedCatalog = sellerMode || supervisorMode;
+const sellerFromStaff = sellerMode && adminView.get('from') === 'staff';
+let sellerMagicToken = sellerMode ? new URLSearchParams(window.location.hash.slice(1)).get('seller') : null;
+// Credentials stay out of requests, history, and the address bar after reading.
+if (sellerMode && (sellerMagicToken || sellerFromStaff)) {
+  window.history.replaceState(null, '', '/admin/?view=my-customers');
+}
 const authDialog = document.querySelector('#authDialog');
 const dashboard = document.querySelector('#dashboard');
+const sellerMagicForm = document.querySelector('#sellerMagicForm');
+const continueSellerMagic = document.querySelector('#continueSellerMagic');
+const useSellerEmail = document.querySelector('#useSellerEmail');
 const emailForm = document.querySelector('#emailForm');
 const codeForm = document.querySelector('#codeForm');
 const emailInput = document.querySelector('#adminEmail');
@@ -467,12 +476,13 @@ const showSignedOut = () => {
   dashboard.hidden = true;
   adminSessionActions.hidden = true;
   if (!authDialog.open) authDialog.showModal();
+  sellerMagicForm.hidden = true;
   emailForm.hidden = false;
   codeForm.hidden = true;
   codeInput.value = '';
 };
 
-const loadSession = async () => {
+const loadSession = async (expectedSellerHash = null) => {
   const response = await fetch(sellerMode ? '/api/admin/session?scope=mine' : '/api/admin/session', {
     method: 'GET',
     credentials: 'same-origin',
@@ -482,6 +492,12 @@ const loadSession = async () => {
   if (!response.ok) throw new Error('session-unavailable');
   const result = await response.json();
   if (result.authenticated !== true || (sellerMode && result.resource !== 'catalog-seller')) return false;
+  if (expectedSellerHash) {
+    if (typeof result.email !== 'string') return false;
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(result.email.trim().toLowerCase()));
+    const actual = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('');
+    if (actual !== expectedSellerHash) return false;
+  }
   dashboard.hidden = false;
   if (sellerMode && result.email) adminSessionActions.querySelector('span').textContent = result.email;
   adminSessionActions.hidden = false;
@@ -739,9 +755,63 @@ signOutButton.addEventListener('click', async () => {
   }
 });
 
-loadSession().then((authenticated) => {
-  if (!authenticated) showSignedOut();
-}).catch(() => {
+const openSellerBridge = async payload => {
+  const response = await fetch('/api/admin/verify-code?scope=mine', {
+    method: 'POST', credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+  });
+  if (!response.ok) return false;
+  return await loadSession();
+};
+
+continueSellerMagic.addEventListener('click', async () => {
+  if (!sellerMode || !sellerMagicToken) return;
+  continueSellerMagic.disabled = true;
+  const token = sellerMagicToken;
+  sellerMagicToken = null;
+  try {
+    if (await openSellerBridge({ sellerToken: token })) { showStatus(''); return; }
+    showSignedOut();
+    showStatus('This sign-in link has expired or already been used. You can sign in with your company email.', true);
+  } catch {
+    showSignedOut();
+    showStatus('Sign-in could not be confirmed. Please sign in with your company email.', true);
+  } finally { continueSellerMagic.disabled = false; }
+});
+useSellerEmail.addEventListener('click', () => {
+  sellerMagicToken = null;
+  showSignedOut();
+  showStatus('');
+  emailInput.focus();
+});
+
+const initializeAdminSession = async () => {
+  if (sellerMagicToken) {
+    const expectedSellerHash = sellerMagicToken.split('.')[0];
+    if (/^[a-f0-9]{64}$/.test(expectedSellerHash)) {
+      try {
+        if (await loadSession(expectedSellerHash)) { sellerMagicToken = null; return; }
+      } catch { /* Offer personal link confirmation instead. */ }
+    }
+    // A GET or email scanner cannot consume the link. A deliberate continue
+    // action redeems it in a same-origin POST, without any verification code.
+    showSignedOut();
+    emailForm.hidden = true;
+    sellerMagicForm.hidden = false;
+    showStatus('Your personal sign-in link is ready. Continue to your customers.');
+    continueSellerMagic.focus();
+    return;
+  }
+  if (sellerFromStaff) {
+    if (await openSellerBridge({ staffSession: true })) return;
+    showSignedOut();
+    showStatus('Your staff session is no longer available. Sign in with your company email.');
+    return;
+  }
+  if (!await loadSession()) showSignedOut();
+};
+
+initializeAdminSession().catch(() => {
   showSignedOut();
   showStatus('Session status is temporarily unavailable. Try again shortly.', true);
 });

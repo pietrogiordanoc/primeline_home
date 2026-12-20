@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { ADMIN_EMAIL, hashValue } from './admin-auth.js';
+import { issueSellerMagicToken } from './catalog-seller-link.js';
 import { verifyTransferredStaffSession } from './catalog-web-staff.js';
 
 export const GUEST_INVITATION_STORE = 'prime-line-guest-invitations';
@@ -535,16 +536,23 @@ export const renderCatalogEmail = ({ heading, body, footer = '', eyebrow = 'Cata
       </div>
     `;
 
-// The management URL has no bearer token and always requires an employee session.
-export const catalogSellerEmailLink = (recipient, owner, dependencies = {}) => {
+// Only the responsible seller receives a personal, one-use sign-in link.
+// The guest catalog token and Super Admin credentials are never included.
+export const catalogSellerEmailLink = async (recipient, owner, dependencies = {}) => {
   const email = normalizeEmail(recipient);
   if (!email || !STAFF_EMAIL_PATTERN.test(email) || email !== normalizeEmail(owner)) return { text: '', html: '' };
-  const url = `${(dependencies.getPublicBaseUrl || getPublicBaseUrl)()}/admin/?view=my-customers`;
+  const base = `${(dependencies.getPublicBaseUrl || getPublicBaseUrl)()}/admin/?view=my-customers`;
+  let token;
+  try {
+    token = dependencies.sellerMagicToken || await issueSellerMagicToken(email, dependencies);
+  } catch {
+    console.error('Seller sign-in link could not be created; using normal sign-in.');
+  }
+  const url = token ? `${base}#seller=${encodeURIComponent(token)}` : base;
+  const note = token ? 'Personal sign-in link, valid for 72 hours and one use. Do not forward. If expired, sign in with your company email.' : 'Sign in with your company email.';
   return {
-    text: `
-
-Manage My Customers: ${url}`,
-    html: `<p><a href="${escapeHtml(url)}" style="display:inline-block;padding:14px 22px;background:#17284d;color:#fff;text-decoration:none;font-size:12px;font-weight:bold;letter-spacing:1px;">MANAGE MY CUSTOMERS</a></p>`
+    text: `\n\nManage My Customers: ${url}\n${note}`,
+    html: `<p><a href="${escapeHtml(url)}" style="display:inline-block;padding:14px 22px;background:#17284d;color:#fff;text-decoration:none;font-size:12px;font-weight:bold;letter-spacing:1px;">MANAGE MY CUSTOMERS</a></p><p style="color:#969ba3;font-size:11px;line-height:1.5;">${escapeHtml(note)}</p>`
   };
 };
 
@@ -560,7 +568,7 @@ Access expiration: ${grant.expiresAt === null ? 'Permanent' : new Date(grant.exp
 No customer access email was requested.`;
   const results = await Promise.all(recipients.map(async to => {
     try {
-      const link = catalogSellerEmailLink(to, owner, dependencies);
+      const link = await catalogSellerEmailLink(to, owner, dependencies);
       return await (dependencies.sendAccessCopyEmail || sendGuestEmail)({
         to, subject: `Prime Line | ${heading} for ${grant.email}`, text: text + link.text,
         html: renderCatalogEmail({ heading, eyebrow: 'Catalog Sharing Copy', baseUrl: (dependencies.getPublicBaseUrl || getPublicBaseUrl)(),
@@ -627,7 +635,7 @@ export const sendCatalogShareNotification = async (invitation, recipient, depend
   const heading = reissued ? 'Catalog invitation reissued' : 'Catalog invitation sent';
   const actor = reissued ? normalizeEmail(dependencies.notificationActor) : '';
   const actionText = actor ? `Reissued by: ${actor}.` : '';
-  const managementLink = catalogSellerEmailLink(recipient, staffEmail, dependencies);
+  const managementLink = await catalogSellerEmailLink(recipient, staffEmail, dependencies);
   return (dependencies.sendEmail || sendGuestEmail)({
     to: recipient,
     subject: `Copy: ${heading} to ${invitation.customerEmail}`,

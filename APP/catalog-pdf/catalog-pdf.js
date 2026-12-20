@@ -18,6 +18,7 @@ const retryWeeklySpecials = document.querySelector('#retryWeeklySpecials');
 const catalogMode = document.querySelector('#catalogMode');
 const staffDownloadButton = document.querySelector('#staffDownloadButton');
 const shareCatalogButton = document.querySelector('#shareCatalogButton');
+const staffCustomersButton = document.querySelector('#staffCustomersButton');
 const shareCatalogDialog = document.querySelector('#shareCatalogDialog');
 const shareCatalogForm = document.querySelector('#shareCatalogForm');
 const shareCatalogFields = document.querySelector('#shareCatalogFields');
@@ -148,6 +149,7 @@ const validateCatalogSession = async () => {
 
     staffDownloadButton.hidden = false;
     shareCatalogButton.hidden = false;
+    if (staffCustomersButton) staffCustomersButton.hidden = false;
     catalogMode.hidden = false;
     setAccessStatus('');
     loadViewer();
