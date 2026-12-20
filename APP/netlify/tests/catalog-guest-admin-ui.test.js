@@ -911,3 +911,38 @@ test('Super Admin can transfer a customer through the existing dialog', async ()
   assert.deepEqual(posts, [{ action: 'transfer-customer', customerEmail: 'buyer@example.com', confirmed: true, newSellerEmail: 'new@primelinedist.com' }]);
   assert.match(element('#guestAccessStatus').textContent, /Customer transferred/);
 });
+
+test('Super Admin previews and confirms bulk transfer, processes all customers and shows summary outcome', async () => {
+  const elements = new Map(), posts = [];
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, createElement());
+    return elements.get(selector);
+  };
+  const script = readFileSync(new URL('../../assets/js/catalog-guest-admin.js', import.meta.url), 'utf8')
+    .replace('export const initializeCatalogGuestAdmin', 'const initializeCatalogGuestAdmin');
+  let processed = 0;
+  const context = {
+    document: { querySelector: element, querySelectorAll: () => [], createElement },
+    fetch: async (url, options) => {
+      if (options.method === 'GET') return { ok: true, json: async () => url.includes('bulkTransferPreview=1')
+        ? { total: 2, skipped: [], fingerprint: 'preview' }
+        : { entries: [], isSuperAdmin: true, salespeople: ['sales@primelinedist.com'] } };
+      const body = JSON.parse(options.body); posts.push(body);
+      if (body.action === 'bulk-transfer-step') processed++;
+      return { ok: true, json: async () => ({ id: 'job', total: 2, processed: Math.min(2, processed),
+        transferred: Math.min(2, processed), issues: [], done: processed === 3 }) };
+    }
+  };
+  runInNewContext(`${script}\nglobalThis.initialize = initializeCatalogGuestAdmin;`, context);
+  await context.initialize();
+  assert.equal(element('#bulkTransferCustomers').hidden, false);
+  element('#bulkTransferCustomers').listeners.click();
+  element('#bulkTransferSource').value = 'sales@primelinedist.com';
+  element('#bulkTransferTarget').value = 'new@primelinedist.com';
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.equal(posts.length, 0);
+  assert.match(element('#deleteGuestCount').textContent, /2 customer/);
+  await element('#confirmDeleteGuests').listeners.click();
+  assert.deepEqual(posts.map(p => p.action), ['bulk-transfer-start', 'bulk-transfer-step', 'bulk-transfer-step', 'bulk-transfer-step']);
+  assert.match(element('#guestAccessStatus').textContent, /2 customer\(s\) transferred/);
+});

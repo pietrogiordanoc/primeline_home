@@ -4117,3 +4117,94 @@ test('interrupted transfer is explicit and retry completes without altering the 
   assert.equal(grant.expiresAt, original.expiresAt);
   assert.equal(responseBody(await admin(makeEvent('POST', payload))).changed, 0);
 });
+
+test('bulk transfer previews unique customers, resumes safely, skips mixed owners and sends one branded summary per recipient', async () => {
+  const state = fixture(), source = 'sales@primelinedist.com', target = 'new@primelinedist.com';
+  const token = await inviteCustomer(state, '3-months', 'first@example.com');
+  const redemption = await createCatalogGuestRedeemHandler(state.dependencies)(makeEvent('POST', { token, purpose: 'invite' }));
+  const cookies = redemption.multiValueHeaders['Set-Cookie'].map(value => value.split(';')[0]).join('; ');
+  const pointer = await state.stores.invitations.get(`token:${hashToken(token)}`, { type: 'json' });
+  const invitation = await state.stores.invitations.get(`invitation:${pointer.invitationId}`, { type: 'json' });
+  const grantKey = `grant:${invitation.grantId}`;
+  const original = await state.stores.grants.get(grantKey, { type: 'json' });
+  await createLegacyInvitation(state, '7-days', 'second@example.com', source, 'Taylor');
+  await createLegacyInvitation(state, '7-days', 'second@example.com', source, 'Taylor');
+  await createLegacyInvitation(state, '7-days', 'mixed@example.com', source, 'Taylor');
+  await createLegacyInvitation(state, '7-days', 'mixed@example.com', 'other@primelinedist.com', 'Other');
+  const messages = [];
+  let rejectTarget = true;
+  const admin = createCatalogGuestAdminHandler({ ...state.dependencies,
+    authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } }),
+    sendBulkTransferEmail: async (message, key) => {
+      messages.push({ ...message, key });
+      return { status: rejectTarget && message.to === target ? 'failed' : 'accepted' };
+    } });
+  const pair = { source, target };
+  const previewEvent = { ...makeEvent('GET'), queryStringParameters: { ...pair, bulkTransferPreview: '1' } };
+  const seller = createCatalogGuestAdminHandler({ ...state.dependencies, getSellerSession: sellerSession(source) });
+  assert.equal((await seller({ ...previewEvent, queryStringParameters: { ...previewEvent.queryStringParameters, scope: 'mine' } })).statusCode, 403);
+  assert.equal((await seller(sellerEvent('POST', { ...pair, action: 'bulk-transfer-start' }))).statusCode, 403);
+  const plan = responseBody(await admin(previewEvent));
+  assert.equal(plan.total, 2);
+  assert.deepEqual(plan.skipped, ['mixed@example.com']);
+  assert.equal((await admin(makeEvent('POST', { ...pair, action: 'bulk-transfer-start', confirmed: true, fingerprint: 'bad' }))).statusCode, 409);
+  let job = responseBody(await admin(makeEvent('POST', { ...pair, action: 'bulk-transfer-start', confirmed: true, fingerprint: plan.fingerprint })));
+  assert.equal(job.processed, 0);
+  const advance = () => admin(makeEvent('POST', { ...pair, action: 'bulk-transfer-step', id: job.id }));
+  const release = await acquireGuestCustomerLock('first@example.com', state.dependencies);
+  assert.equal((await advance()).statusCode, 409);
+  await release();
+  job = responseBody(await advance());
+  assert.equal(job.processed, 1);
+  assert.equal(job.transferred, 1);
+  assert.equal(messages.length, 0);
+  assert.equal(responseBody(await admin(previewEvent)).resume.id, job.id);
+  const grant = await state.stores.grants.get(grantKey, { type: 'json' });
+  assert.equal(grant.sharedBy, target);
+  assert.equal(grant.expiresAt, original.expiresAt);
+  assert.equal(grant.id, original.id);
+  assert.equal((await createCatalogGuestSessionHandler(state.dependencies)(makeEvent('GET', undefined, cookies))).statusCode, 200);
+  job = responseBody(await advance());
+  assert.equal(job.processed, 2);
+  assert.equal(job.transferred, 2);
+  assert.equal(job.issues.length, 1);
+  assert.equal(messages.length, 0);
+  job = responseBody(await advance());
+  assert.equal(job.copyStatus, 'failed');
+  assert.equal(job.done, false);
+  assert.deepEqual(messages.map(m => m.to).sort(), [ADMIN_EMAIL, source, target].sort());
+  const targetEmail = messages.find(m => m.to === target);
+  assert.match(targetEmail.html, /Your catalog customers have been transferred/);
+  assert.match(targetEmail.html, /MANAGE MY CUSTOMERS/);
+  assert.ok(messages.every(m => !/#invite=|#verify=/.test(m.text + m.html)));
+  rejectTarget = false;
+  job = responseBody(await advance());
+  assert.equal(job.done, true);
+  assert.equal(messages.filter(m => m.to === target).at(-1).key, targetEmail.key);
+  assert.equal(messages.length, 4); // Only the failed recipient is retried.
+  const count = messages.length;
+  assert.equal(responseBody(await advance()).done, true);
+  assert.equal(messages.length, count);
+  assert.equal(responseBody(await admin(previewEvent)).total, 0);
+});
+
+test('bulk transfer resumes after a partial record write without taking unrelated ownership', async () => {
+  const state = fixture(), source = 'sales@primelinedist.com', target = 'new@primelinedist.com';
+  const token = await inviteCustomer(state);
+  await createCatalogGuestRedeemHandler(state.dependencies)(makeEvent('POST', { token, purpose: 'invite' }));
+  const admin = createCatalogGuestAdminHandler({ ...state.dependencies,
+    authorizeAdmin: async () => ({ ok: true, session: { email: ADMIN_EMAIL } }),
+    sendBulkTransferEmail: async () => ({ status: 'accepted' }) });
+  const pair = { source, target };
+  const preview = responseBody(await admin({ ...makeEvent('GET'), queryStringParameters: { ...pair, bulkTransferPreview: '1' } }));
+  const job = responseBody(await admin(makeEvent('POST', { ...pair, action: 'bulk-transfer-start', confirmed: true, fingerprint: preview.fingerprint })));
+  const step = () => admin(makeEvent('POST', { ...pair, action: 'bulk-transfer-step', id: job.id }));
+  const set = state.stores.grants.setJSON;
+  state.stores.grants.setJSON = async () => { throw new Error('temporary storage failure'); };
+  assert.equal((await step()).statusCode, 503);
+  state.stores.grants.setJSON = set;
+  const result = responseBody(await step());
+  assert.equal(result.transferred, 1);
+  assert.equal(result.processed, 1);
+  assert.equal(responseBody(await step()).done, true);
+});

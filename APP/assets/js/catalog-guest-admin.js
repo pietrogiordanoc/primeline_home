@@ -14,6 +14,12 @@ const guestAccessPrevious = document.querySelector('#guestAccessPrevious');
 const guestAccessNext = document.querySelector('#guestAccessNext');
 const guestAccessPage = document.querySelector('#guestAccessPage');
 const deleteExpiredGuests = document.querySelector('#deleteExpiredGuests');
+const bulkTransferCustomers = document.querySelector('#bulkTransferCustomers');
+const bulkTransferOptions = document.querySelector('#bulkTransferOptions');
+const bulkTransferSource = document.querySelector('#bulkTransferSource');
+const bulkTransferTarget = document.querySelector('#bulkTransferTarget');
+const bulkTransferSuggestions = document.querySelector('#bulkTransferSuggestions');
+let bulkSalespeople = [];
 const cleanUpDuplicates = document.querySelector('#cleanUpDuplicates');
 const recoverCustomerLock = document.querySelector('#recoverCustomerLock');
 const deleteGuestDialog = document.querySelector('#deleteGuestDialog');
@@ -421,6 +427,8 @@ const loadGuestEntries = async (successMessage = '', refresh = false) => {
     bulkEligibleCount = Number.isSafeInteger(result.bulkEligibleCount) ? result.bulkEligibleCount
       : result.entries.filter(entry => entry.canBulkDelete).length;
     bulkReviewCount = Number.isSafeInteger(result.bulkReviewCount) ? result.bulkReviewCount : bulkEligibleCount;
+    bulkTransferCustomers.hidden = result.isSuperAdmin !== true;
+    bulkSalespeople = Array.isArray(result.salespeople) ? result.salespeople : result.entries.map(entry => entry.sharedBy);
     cleanUpDuplicates.hidden = result.isSuperAdmin !== true;
     recoverCustomerLock.hidden = result.isSuperAdmin !== true;
     isSuperAdmin = result.isSuperAdmin === true;
@@ -440,6 +448,7 @@ const loadGuestEntries = async (successMessage = '', refresh = false) => {
     guestPages = 0;
     bulkEligibleCount = 0;
     bulkReviewCount = 0;
+    bulkTransferCustomers.hidden = true;
     cleanUpDuplicates.hidden = true;
     recoverCustomerLock.hidden = true;
     isSuperAdmin = false;
@@ -473,6 +482,18 @@ const openGuestDialog = (action, trigger) => {
   recoverCustomerLockEmail.value = '';
   transferCustomerOptions.hidden = action.payload.action !== 'transfer-customer';
   transferCustomerEmail.value = '';
+  bulkTransferOptions.hidden = action.payload.action !== 'bulk-transfer';
+  if (!bulkTransferOptions.hidden) {
+    // Free-text source remains available to resume a transfer after the former seller has no records.
+    bulkTransferSuggestions.replaceChildren();
+    for (const email of [...new Set(bulkSalespeople)].filter(email => typeof email === 'string' && email.endsWith('@primelinedist.com'))) {
+      const option = document.createElement('option');
+      option.value = email;
+      bulkTransferSuggestions.append(option);
+    }
+    bulkTransferSource.value = guestAccessSharedByFilter.value || '';
+    bulkTransferTarget.value = '';
+  }
   extendAccessDuration.value = '7-days';
   extendNotifyCustomer.checked = true;
   extendAccessDate.value = '';
@@ -560,9 +581,86 @@ const deleteExpiredIndividually = async (payload) => {
   return { deleted, skipped, failed };
 };
 
+const bulkTransferRequest = async (payload) => {
+  const response = await fetch(guestApiUrl(), { method: 'POST', credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'Transfer could not be completed.');
+  return result;
+};
+
+const confirmBulkTransferAction = async (action) => {
+  if (submitting) return;
+  const source = normalizeEmail(bulkTransferSource.value), target = normalizeEmail(bulkTransferTarget.value);
+  if (!/^[^\s@]+@primelinedist\.com$/i.test(source) || !/^[^\s@]+@primelinedist\.com$/i.test(target) || source === target || source.length > 254 || target.length > 254) {
+    guestActionProgress.textContent = 'Enter two different Prime Line salesperson emails.';
+    return;
+  }
+  submitting = true;
+  bulkTransferSource.disabled = true;
+  bulkTransferTarget.disabled = true;
+  confirmDeleteGuests.disabled = true;
+  cancelDeleteGuests.disabled = true;
+  guestActionProgress.textContent = 'Processing...';
+  deleteGuestDialog.setAttribute('aria-busy', 'true');
+  try {
+    if (!action.plan || action.plan.source !== source || action.plan.target !== target) {
+      const response = await fetch(guestApiUrl(`bulkTransferPreview=1&source=${encodeURIComponent(source)}&target=${encodeURIComponent(target)}`),
+        { method: 'GET', credentials: 'same-origin', cache: 'no-store' });
+      const plan = await response.json();
+      if (!response.ok) throw new Error(plan.error || 'Transfer preview failed.');
+      const total = plan.resume?.total ?? plan.total;
+      if (!Number.isInteger(total)) throw new Error('Transfer preview failed.');
+      action.plan = { ...plan, source, target };
+      showBulkDetails(plan.resume?.issues?.map(issue => ({ ...issue, recordType: 'customer', id: '' })) ||
+        (plan.skipped || []).map(customerEmail => ({ customerEmail, recordType: 'customer', id: '', reason: 'Multiple owners or customer email matches the destination.' })));
+      deleteGuestCount.textContent = plan.resume
+        ? `Resume transfer: ${plan.resume.processed} of ${total} customers processed.`
+        : `${total} customer(s) to transfer. ${plan.skipped?.length || 0} require individual review.`;
+      confirmDeleteGuests.textContent = plan.resume ? 'Resume Transfer' : 'Confirm Transfer';
+      guestActionProgress.textContent = total ? 'Review and confirm. Keep this page open until the summary is sent.' : 'No customers eligible for transfer.';
+      if (!total) action.plan = null;
+      return;
+    }
+    const plan = action.plan;
+    let result = await bulkTransferRequest({ action: 'bulk-transfer-start', source, target, confirmed: true,
+      fingerprint: plan.fingerprint, resumeId: plan.resume?.id });
+    if (!result.id || !Number.isInteger(result.total)) throw new Error('Transfer could not be confirmed.');
+    bulkTransferSource.disabled = true;
+    bulkTransferTarget.disabled = true;
+    while (result.processed < result.total) {
+      guestActionProgress.textContent = `Processing customer ${result.processed + 1} of ${result.total}...`;
+      const previous = result.processed;
+      result = await bulkTransferRequest({ action: 'bulk-transfer-step', source, target, id: result.id });
+      if (result.processed !== previous + 1) throw new Error('Transfer progress could not be confirmed.');
+    }
+    guestActionProgress.textContent = 'Sending transfer summary...';
+    if (!result.done) result = await bulkTransferRequest({ action: 'bulk-transfer-step', source, target, id: result.id });
+    if (!result.done) throw new Error('Customers processed, but one or more summary emails could not be sent. Review the same pair to retry the summary.');
+    deleteGuestDialog.close();
+    pendingAction = null;
+    guestPage = 1;
+    showBulkDetails((result.issues || []).map(issue => ({ ...issue, recordType: 'customer', id: '', reason: issue.reason })));
+    await loadGuestEntries(`${result.transferred} customer(s) transferred. ${result.issues?.length || 0} require review. Summary emails accepted by Resend.`, true);
+  } catch (error) {
+    action.plan = null;
+    confirmDeleteGuests.textContent = 'Review / Resume';
+    guestActionProgress.textContent = `${error.message} Review the same salesperson pair to resume; completed customer transfers are retained.`;
+    await loadGuestEntries('', true);
+  } finally {
+    submitting = false;
+    confirmDeleteGuests.disabled = false;
+    cancelDeleteGuests.disabled = false;
+    bulkTransferSource.disabled = false;
+    bulkTransferTarget.disabled = false;
+    deleteGuestDialog.removeAttribute('aria-busy');
+  }
+};
+
 const confirmGuestAction = async (sendLink = false) => {
   if (submitting || !pendingAction) return;
   const action = pendingAction;
+  if (action.payload.action === 'bulk-transfer') return confirmBulkTransferAction(action);
   if (action.payload.action === 'reset-devices') action.payload.sendLink = sendLink;
   if (action.payload.action === 'extend') {
     action.payload.duration = extendAccessDuration.value;
@@ -843,6 +941,15 @@ const confirmDuplicateCleanupAction = async () => {
 
 export const initializeCatalogGuestAdmin = async () => {
   if (!initialized) {
+    bulkTransferCustomers.addEventListener('click', () => {
+      if (!isSuperAdmin) return;
+      openGuestDialog({
+        payload: { action: 'bulk-transfer' },
+        title: 'Bulk Transfer Customers',
+        message: 'Transfer all customers from one salesperson to another. Access, expiration dates and existing links remain unchanged. A summary is sent to both salespeople and Super Admin.',
+        confirmLabel: 'Review Transfer'
+      }, bulkTransferCustomers);
+    });
     cleanUpDuplicates.addEventListener('click', openDuplicateCleanup);
     recoverCustomerLock.addEventListener('click', () => openGuestDialog({
       payload: { action: 'recover-customer-lock', confirmed: true },

@@ -42,7 +42,7 @@ import { createGuestVerification, removeGuestVerification, sendVerificationEmail
 import { INDEX_VERSION, getGuestAdminIndexStore, invalidateGuestAdminIndex, loadGuestAdminIndex, tryInvalidateGuestAdminIndex } from '../shared/catalog-guest-admin-index.js';
 
 // A transfer changes ownership, never access credentials or expiry.
-const transferCustomer = async (email, owner, actor, dependencies, invitationStore, grantStore, now) => {
+const transferCustomer = async (email, owner, actor, dependencies, invitationStore, grantStore, now, bulk = null) => {
   const profile = await getEmployeeProfile(owner, dependencies.getEmployeeProfileStore);
   const groups = await Promise.all([
     listStoreRecords(invitationStore, 'invitation:', 10),
@@ -54,6 +54,12 @@ const transferCustomer = async (email, owner, actor, dependencies, invitationSto
   if (!records.length) return { error: 'Customer was not found.', status: 404 };
   const formerOwners = new Set();
   let changed = 0;
+  // A bulk move must never take records belonging to an unrelated salesperson.
+  const eligible = data => normalizeEmail(data.sharedBy) === bulk.source ||
+    (normalizeEmail(data.sharedBy) === owner && data.lastBulkTransferId === bulk.id);
+  if (bulk && records.some(({ record }) => !eligible(record))) {
+    return { error: 'Customer has records assigned to another salesperson. Review individually.', status: 409, changed };
+  }
   try {
     for (const { record, type, store } of records) {
       const key = `${type}:${record.id}`;
@@ -65,6 +71,7 @@ const transferCustomer = async (email, owner, actor, dependencies, invitationSto
             normalizeEmail(type === 'grant' ? data.email : data.customerEmail) !== email || data.status === 'deleted') {
           throw new Error('Customer record changed.');
         }
+        if (bulk && !eligible(data)) throw new Error('Customer ownership changed.');
         const previous = normalizeEmail(data.sharedBy);
         if (previous === owner) {
           // Include owners from a previously interrupted transfer to the same seller.
@@ -76,7 +83,7 @@ const transferCustomer = async (email, owner, actor, dependencies, invitationSto
           originalSharedBy: data.originalSharedBy ?? data.sharedBy ?? null,
           originalSharedByName: data.originalSharedByName ?? data.sharedByName ?? null,
           previousSharedBy: previous || null, lastTransferredAt: now(),
-          lastTransferredTo: owner, lastTransferredBy: actor };
+          lastTransferredTo: owner, lastTransferredBy: actor, ...(bulk ? { lastBulkTransferId: bulk.id } : {}) };
         const result = await store.setJSON(key, updated, { onlyIfMatch: current.etag });
         if (result?.modified) {
           if (previous) formerOwners.add(previous);
@@ -91,6 +98,7 @@ const transferCustomer = async (email, owner, actor, dependencies, invitationSto
     console.error('Catalog ownership transfer incomplete.', error);
     return { error: 'Transfer could not be completed. Refresh and retry with the same salesperson. Customer access was not changed.', status: 503, changed };
   }
+  if (bulk) return { transferred: true, changed, copyStatus: 'not_requested' };
   if (!changed) return { transferred: true, changed: 0, copyStatus: 'not_requested' };
   const heading = 'Catalog customer transferred';
   const message = `Customer: ${email}\nPrevious salesperson: ${[...formerOwners].join(', ') || 'Not recorded'}\nNew salesperson: ${owner}\nTransferred by: ${actor}\nExisting catalog access, links and expiration remain unchanged.`;
@@ -108,6 +116,70 @@ const transferCustomer = async (email, owner, actor, dependencies, invitationSto
     } catch { return false; }
   }));
   return { transferred: true, changed, copyStatus: results.every(Boolean) ? 'accepted' : 'failed' };
+};
+
+// The existing index store holds one resumable operation per salesperson pair.
+const bulkTransferKey = (source, target) => `bulk-transfer:${hashEmail(source + '|' + target)}`;
+const validSeller = email => /^[^\s@]+@primelinedist\.com$/i.test(email);
+const bulkTransferView = job => ({
+  id: job.id, source: job.source, target: job.target, total: job.customers.length,
+  processed: job.results.length, transferred: job.results.filter(r => r.transferred).length,
+  issues: [...job.skipped.map(customerEmail => ({ customerEmail, reason: 'Multiple owners or customer email matches the destination.' })), ...job.results.filter(r => !r.transferred)], copyStatus: job.copyStatus || 'pending',
+  done: job.results.length === job.customers.length && job.copyStatus === 'accepted'
+});
+const collectBulkTransfer = async (source, target, invitationStore, grantStore) => {
+  const [invitations, grants] = await Promise.all([
+    listStoreRecords(invitationStore, 'invitation:', 10), listStoreRecords(grantStore, 'grant:', 10)
+  ]);
+  const owners = new Map();
+  for (const [records, emailKey] of [[invitations, 'customerEmail'], [grants, 'email']]) {
+    for (const record of records) {
+      if (record.status === 'deleted') continue;
+      const email = normalizeEmail(record[emailKey]);
+      if (!email) continue;
+      if (!owners.has(email)) owners.set(email, new Set());
+      owners.get(email).add(normalizeEmail(record.sharedBy));
+    }
+  }
+  const customers = [], skipped = [];
+  for (const [email, assigned] of owners) {
+    if (!assigned.has(source)) continue;
+    if (assigned.size !== 1 || email === target) skipped.push(email);
+    else customers.push(email);
+  }
+  customers.sort(); skipped.sort();
+  const fingerprint = createHash('sha256').update(JSON.stringify([source, target, customers, skipped])).digest('hex');
+  return { customers, skipped, fingerprint };
+};
+const sendBulkTransferSummary = async (job, dependencies) => {
+  const received = job.results.filter(r => r.transferred).length;
+  const failed = job.results.length - received;
+  const recipients = [...new Set([ADMIN_EMAIL, job.source, job.target])];
+  const outcomes = await Promise.all(recipients.map(async to => {
+    if (job.copyOutcomes?.[to] === 'accepted') return [to, 'accepted'];
+    const receiving = to === job.target;
+    const heading = receiving && received ? 'Your catalog customers have been transferred' : 'Catalog customer transfer summary';
+    const intro = receiving && received ? 'Your newly assigned customers are available in My Customers. You can manage their catalog access directly.' : 'Super Admin has processed a bulk reassignment of catalog customers.';
+    const text = `${intro}\nTransferred from: ${job.source}\nTransferred to: ${job.target}\nCustomers transferred: ${received}\nRequires review: ${failed + job.skipped.length}\nExisting links, access and expiration dates remain unchanged.`;
+    const link = catalogSellerEmailLink(to, job.target, dependencies);
+    const body = `<p style="color:#555;line-height:1.6;">${escapeHtml(intro)}</p>
+      <div style="background:#f7f6f2;border:1px solid #e7e3dc;padding:20px;margin:24px 0;text-align:left;">
+        <div style="font-size:11px;color:#a77b32;letter-spacing:2px;font-weight:bold;">TRANSFER SUMMARY</div>
+        <p style="margin:12px 0 4px;font-size:13px;">From: ${escapeHtml(job.source)}</p>
+        <p style="margin:4px 0;font-size:13px;">To: ${escapeHtml(job.target)}</p>
+        <p style="margin:20px 0 4px;font-family:Georgia,serif;font-size:32px;color:#17284d;">${received}</p>
+        <p style="margin:0;font-size:13px;">Customers transferred · ${failed + job.skipped.length} require review</p>
+      </div><p style="font-size:13px;color:#555;line-height:1.6;">Existing links, access and expiration dates remain unchanged.</p>${link.html}`;
+    try {
+      const message = { to, subject: `Prime Line | ${heading}`, text: text + link.text,
+        html: renderCatalogEmail({ heading, eyebrow: 'Catalog Management', body,
+          baseUrl: (dependencies.getPublicBaseUrl || getPublicBaseUrl)(), footer: 'Prime Line Distributors · Catalog Access' }) };
+      const result = await (dependencies.sendBulkTransferEmail || sendGuestEmailWithResult)(message, `catalog-bulk-transfer/${job.id}/${hashEmail(to)}`);
+      return [to, result?.status === 'accepted' ? 'accepted' : 'failed'];
+    } catch { return [to, 'failed']; }
+  }));
+  const copyOutcomes = Object.fromEntries(outcomes);
+  return { copyOutcomes, copyStatus: outcomes.every(([, status]) => status === 'accepted') ? 'accepted' : 'failed' };
 };
 
 export const sendAdminAccessEmails = async (selected, kind, grantStore, dependencies, now, administrator) => {
@@ -772,6 +844,16 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
     if (method === 'GET') {
       const [invitationStore, grantStore] = await Promise.all([getInvitations(), getGrants()]);
       const query = event.queryStringParameters || {};
+      if (query.bulkTransferPreview === '1') {
+        if (!isSuperAdmin) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
+        const source = normalizeEmail(query.source), target = normalizeEmail(query.target);
+        if (!validSeller(source) || !validSeller(target) || source === target) return jsonResponse({ error: 'Choose two different Prime Line salespeople.' }, 400);
+        const storage = await (dependencies.getGuestAdminIndexStore || getGuestAdminIndexStore)();
+        const previous = await storage.get(bulkTransferKey(source, target), { type: 'json' });
+        if (previous && !bulkTransferView(previous).done) return jsonResponse({ resume: bulkTransferView(previous) });
+        const plan = await collectBulkTransfer(source, target, invitationStore, grantStore);
+        return jsonResponse({ fingerprint: plan.fingerprint, total: plan.customers.length, skipped: plan.skipped });
+      }
       if (query.cleanupPreview === '1') {
         if (!isSuperAdmin) {
           return jsonResponse({ error: 'Super Admin access is required.' }, 403);
@@ -852,7 +934,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
 
     if (!isSameOrigin(event)) return jsonResponse({ error: 'Request could not be completed.' }, 403);
     const payload = (dependencies.parseBody || parseBody)(event, 5 * 1024 * 1024);
-    if (!payload || !['revoke', 'reissue', 'reset-devices', 'extend', 'resend-access', 'delete', 'delete-expired', 'cleanup-duplicates', 'retry-cleanup', 'recover-customer-lock', 'mark-awaiting-response', 'clear-awaiting-response', 'transfer-customer'].includes(payload.action)) {
+    if (!payload || !['revoke', 'reissue', 'reset-devices', 'extend', 'resend-access', 'delete', 'delete-expired', 'cleanup-duplicates', 'retry-cleanup', 'recover-customer-lock', 'mark-awaiting-response', 'clear-awaiting-response', 'transfer-customer', 'bulk-transfer-start', 'bulk-transfer-step'].includes(payload.action)) {
       return jsonResponse({ error: 'Invalid request.' }, 400);
     }
 
@@ -883,6 +965,53 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
         return jsonResponse({ error: 'Only active catalog access can be sent.' }, 409);
       }
       return jsonResponse(await sendAdminAccessEmails(grant, 'resent', grantStore, dependencies, now, authorization.session.email));
+    }
+
+    if (['bulk-transfer-start', 'bulk-transfer-step'].includes(payload.action)) {
+      if (!isSuperAdmin) return jsonResponse({ error: 'Super Admin access is required.' }, 403);
+      const source = normalizeEmail(payload.source), target = normalizeEmail(payload.target);
+      if (!validSeller(source) || !validSeller(target) || source === target) return jsonResponse({ error: 'Choose two different Prime Line salespeople.' }, 400);
+      const storage = await (dependencies.getGuestAdminIndexStore || getGuestAdminIndexStore)();
+      const key = bulkTransferKey(source, target);
+      const current = await storage.getWithMetadata(key, { type: 'json' });
+      if (payload.action === 'bulk-transfer-start') {
+        if (payload.confirmed !== true) return jsonResponse({ error: 'Confirm the transfer first.' }, 400);
+        if (current?.data && !bulkTransferView(current.data).done) {
+          if (payload.resumeId !== current.data.id) return jsonResponse({ error: 'A transfer is already in progress. Review again to resume.' }, 409);
+          return jsonResponse(bulkTransferView(current.data));
+        }
+        const plan = await collectBulkTransfer(source, target, await getInvitations(), await getGrants());
+        if (payload.fingerprint !== plan.fingerprint || !plan.customers.length) return jsonResponse({ error: 'The customer list changed or is empty. Review again.' }, 409);
+        const job = { id: createId(), source, target, customers: plan.customers, skipped: plan.skipped, results: [], createdAt: now() };
+        const write = await storage.setJSON(key, job, current?.etag ? { onlyIfMatch: current.etag } : { onlyIfNew: true });
+        return write.modified ? jsonResponse(bulkTransferView(job)) : jsonResponse({ error: 'Transfer changed. Review again.' }, 409);
+      }
+      const job = current?.data;
+      if (!job || !current.etag || job.id !== payload.id) return jsonResponse({ error: 'Transfer was not found. Review again.' }, 404);
+      if (bulkTransferView(job).done) return jsonResponse(bulkTransferView(job));
+      if (job.results.length < job.customers.length) {
+        const email = job.customers[job.results.length];
+        releaseCustomerLock = await acquireGuestCustomerLock(email, { ...dependencies, boundedCustomerLock: true });
+        if (!releaseCustomerLock) return jsonResponse({ error: 'A customer is currently being updated. Resume the transfer shortly.' }, 409);
+        const latest = await storage.getWithMetadata(key, { type: 'json' });
+        if (latest?.etag !== current.etag) return jsonResponse({ error: 'Transfer changed. Review again to resume.' }, 409);
+        await invalidateGuestAdminIndex(dependencies);
+        let outcome;
+        try {
+          outcome = await transferCustomer(email, target, actor, dependencies, await getInvitations(), await getGrants(), now, { source, id: job.id });
+        } finally { await tryInvalidateGuestAdminIndex(dependencies); }
+        // Storage failures may have changed only some records. Leave the job pending for safe retry.
+        if (outcome.status === 503) return jsonResponse({ error: outcome.error }, 503);
+        const result = { customerEmail: email, transferred: outcome.transferred === true, ...(outcome.error ? { reason: outcome.error } : {}) };
+        const updated = { ...job, results: [...job.results, result] };
+        const write = await storage.setJSON(key, updated, { onlyIfMatch: current.etag });
+        return write.modified ? jsonResponse(bulkTransferView(updated)) : jsonResponse({ error: 'Transfer progress could not be saved. Review again to resume.' }, 409);
+      }
+      // A stable provider idempotency key prevents duplicate summaries on retries.
+      const summary = await sendBulkTransferSummary(job, dependencies);
+      const updated = { ...job, ...summary };
+      const write = await storage.setJSON(key, updated, { onlyIfMatch: current.etag });
+      return write.modified ? jsonResponse(bulkTransferView(updated)) : jsonResponse({ error: 'Summary status could not be saved. Review again to resume.' }, 409);
     }
 
     if (payload.action === 'transfer-customer') {

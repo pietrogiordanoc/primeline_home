@@ -188,6 +188,7 @@
           <div class="guest-access-toolbar">
             <p class="guest-access-count" id="guestAccessCount" role="status" aria-live="polite"></p>
             <div class="guest-access-toolbar-actions">
+              <button class="admin-secondary-button" id="bulkTransferCustomers" type="button" hidden>Bulk Transfer Customers</button>
               <button class="admin-secondary-button" id="cleanUpDuplicates" type="button" hidden>Clean Up Duplicates</button>
               <button class="admin-secondary-button" id="recoverCustomerLock" type="button" hidden>Recover Customer Lock</button>
               <button class="admin-secondary-button" id="deleteExpiredGuests" type="button" disabled>Delete Expired Records</button>
@@ -261,6 +262,13 @@
         <div class="guest-extension-options" id="transferCustomerOptions" hidden>
           <label for="transferCustomerEmail">New salesperson email</label>
           <input id="transferCustomerEmail" type="email" maxlength="254" autocomplete="off" placeholder="name@primelinedist.com">
+        </div>
+        <div class="guest-extension-options" id="bulkTransferOptions" hidden>
+          <label for="bulkTransferSource">From salesperson</label>
+          <input id="bulkTransferSource" type="email" maxlength="254" list="bulkTransferSuggestions" autocomplete="off" placeholder="name@primelinedist.com">
+          <datalist id="bulkTransferSuggestions"></datalist>
+          <label for="bulkTransferTarget">To salesperson</label>
+          <input id="bulkTransferTarget" type="email" list="bulkTransferSuggestions" maxlength="254" autocomplete="off" placeholder="name@primelinedist.com">
         </div>
         <p id="guestActionProgress" role="status" aria-live="polite"></p>
         <div class="admin-rule-editor-actions">
