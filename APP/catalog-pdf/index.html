@@ -9,6 +9,7 @@
   <meta name="referrer" content="no-referrer">
   <script>
     (() => {
+      if (['as-salesperson', 'my-customers'].includes(new URLSearchParams(location.search).get('view'))) return;
       const params = new URLSearchParams(location.hash.slice(1));
       if (!params.has('web_transfer')) return;
       const credentials = params.getAll('web_transfer');
@@ -77,6 +78,9 @@
   </header>
 
   <main class="catalog-main">
+    <p id="catalogSupervisionBanner" hidden class="catalog-access-status">
+      <strong id="catalogSupervisionLabel"></strong> · Super Admin preview. No invitations or downloads are performed in this view.
+    </p>
     <p class="catalog-access-status" id="catalogAccessStatus" role="status" aria-live="polite">
       Verifying your Catalog PDF access...
     </p>
@@ -119,7 +123,7 @@
     <form class="catalog-share-form" id="shareCatalogForm">
       <span class="catalog-eyebrow">EMPLOYEE ACCESS</span>
       <h2 id="shareCatalogTitle">Share the private catalog</h2>
-      <a class="catalog-header-button" href="/admin/?view=my-customers&amp;from=staff">Manage My Customers</a>
+      <a class="catalog-header-button" id="shareManageCustomers" href="/admin/?view=my-customers&amp;from=staff">Manage My Customers</a>
       <div class="catalog-share-fields" id="shareCatalogFields">
         <label for="staffFullName">Staff full name</label>
         <input id="staffFullName" name="staffFullName" type="text" autocomplete="name" maxlength="120" required>
