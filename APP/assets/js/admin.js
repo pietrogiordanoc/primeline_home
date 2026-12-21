@@ -14,9 +14,6 @@ if (sellerMode && (sellerMagicToken || sellerFromStaff)) {
 }
 const authDialog = document.querySelector('#authDialog');
 const dashboard = document.querySelector('#dashboard');
-const sellerMagicForm = document.querySelector('#sellerMagicForm');
-const continueSellerMagic = document.querySelector('#continueSellerMagic');
-const useSellerEmail = document.querySelector('#useSellerEmail');
 const emailForm = document.querySelector('#emailForm');
 const codeForm = document.querySelector('#codeForm');
 const emailInput = document.querySelector('#adminEmail');
@@ -74,7 +71,11 @@ if (scopedCatalog) {
   } else {
     document.querySelector('#guestAccessTitle + p').textContent = 'Review and manage access for the selected salesperson.';
     document.querySelector('#sellerSupervisionBanner').hidden = false;
-    document.querySelector('#sellerSupervisionLabel').textContent = 'Viewing as: ' + (adminView.get('seller') || 'No salesperson selected');
+    const seller = adminView.get('seller') || '';
+    document.querySelector('#sellerSupervisionLabel').textContent = 'Viewing as: ' + (seller || 'No salesperson selected');
+    const previewUrl = '/catalog-pdf/?view=as-salesperson&seller=' + encodeURIComponent(seller);
+    document.querySelector('#staffViewCatalog').href = previewUrl;
+    document.querySelector('#staffMyCustomers').href = '/admin/?view=as-salesperson&seller=' + encodeURIComponent(seller);
   }
 }
 
@@ -476,7 +477,6 @@ const showSignedOut = () => {
   dashboard.hidden = true;
   adminSessionActions.hidden = true;
   if (!authDialog.open) authDialog.showModal();
-  sellerMagicForm.hidden = true;
   emailForm.hidden = false;
   codeForm.hidden = true;
   codeInput.value = '';
@@ -501,6 +501,7 @@ const loadSession = async (expectedSellerHash = null) => {
   dashboard.hidden = false;
   if (sellerMode && result.email) adminSessionActions.querySelector('span').textContent = result.email;
   adminSessionActions.hidden = false;
+  document.querySelector('#staffCatalogMenu').hidden = !scopedCatalog;
   loadedAdminTabs.clear();
   if (authDialog.open) authDialog.close();
   await activateAdminTab(scopedCatalog || adminView.get('view') === 'catalog' ? 'catalogTab' : 'contactTab');
@@ -755,51 +756,36 @@ signOutButton.addEventListener('click', async () => {
   }
 });
 
-const openSellerBridge = async payload => {
+const openSellerBridge = async (payload, expectedSellerHash = null) => {
   const response = await fetch('/api/admin/verify-code?scope=mine', {
     method: 'POST', credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
   });
   if (!response.ok) return false;
-  return await loadSession();
+  return await loadSession(expectedSellerHash);
 };
-
-continueSellerMagic.addEventListener('click', async () => {
-  if (!sellerMode || !sellerMagicToken) return;
-  continueSellerMagic.disabled = true;
-  const token = sellerMagicToken;
-  sellerMagicToken = null;
-  try {
-    if (await openSellerBridge({ sellerToken: token })) { showStatus(''); return; }
-    showSignedOut();
-    showStatus('This sign-in link has expired or already been used. You can sign in with your company email.', true);
-  } catch {
-    showSignedOut();
-    showStatus('Sign-in could not be confirmed. Please sign in with your company email.', true);
-  } finally { continueSellerMagic.disabled = false; }
-});
-useSellerEmail.addEventListener('click', () => {
-  sellerMagicToken = null;
-  showSignedOut();
-  showStatus('');
-  emailInput.focus();
-});
 
 const initializeAdminSession = async () => {
   if (sellerMagicToken) {
-    const expectedSellerHash = sellerMagicToken.split('.')[0];
+    const token = sellerMagicToken;
+    sellerMagicToken = null;
+    const expectedSellerHash = token.split('.')[0];
     if (/^[a-f0-9]{64}$/.test(expectedSellerHash)) {
       try {
-        if (await loadSession(expectedSellerHash)) { sellerMagicToken = null; return; }
-      } catch { /* Offer personal link confirmation instead. */ }
+        if (await loadSession(expectedSellerHash)) return;
+      } catch { /* Redeem the personal link below. */ }
     }
-    // A GET or email scanner cannot consume the link. A deliberate continue
-    // action redeems it in a same-origin POST, without any verification code.
+    // The personal fragment token is redeemed in a same-origin POST.
+    // Plain GET/email link scanners do not see the fragment on the server.
+    try {
+      if (await openSellerBridge({ sellerToken: token }, expectedSellerHash)) return;
+    } catch {
+      showSignedOut();
+      showStatus('Sign-in could not be confirmed. Please sign in with your company email.', true);
+      return;
+    }
     showSignedOut();
-    emailForm.hidden = true;
-    sellerMagicForm.hidden = false;
-    showStatus('Your personal sign-in link is ready. Continue to your customers.');
-    continueSellerMagic.focus();
+    showStatus('This sign-in link has expired or already been used. Sign in with your company email.', true);
     return;
   }
   if (sellerFromStaff) {

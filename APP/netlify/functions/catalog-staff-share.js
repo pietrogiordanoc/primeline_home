@@ -1,3 +1,4 @@
+import { getScopedCatalogEmployeeSession } from '../shared/catalog-seller-auth.js';
 import { adaptNetlifyHandler } from '../shared/adapt-netlify-handler.js';
 import { ADMIN_EMAIL, isSameOrigin } from '../shared/admin-auth.js';
 import { tryInvalidateGuestAdminIndex } from '../shared/catalog-guest-admin-index.js';
@@ -9,7 +10,6 @@ import {
   completeGuestArtifactCleanup,
   createGuestInvitationRecord,
   getEmployeeProfile,
-  getEmployeeCatalogSession,
   getEmployeeProfileStore,
   getInvitationStore,
   getGrantStore,
@@ -76,11 +76,7 @@ export const createCatalogStaffShareHandler = (dependencies = {}) => async (even
 
   const now = dependencies.now || Date.now;
   try {
-    const employee = await (dependencies.getEmployeeSession || getEmployeeCatalogSession)(
-      event,
-      dependencies.getEmployeeStore,
-      now()
-    );
+    const employee = await getScopedCatalogEmployeeSession(event, dependencies);
     if (!employee) return jsonResponse({ error: 'Authorized employee catalog access is required.' }, 401);
 
     if (method === 'GET') {

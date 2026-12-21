@@ -4321,3 +4321,26 @@ test('staff PDF bridge reuses verified staff identity, caps expiry and stops whe
   assert.equal(await getSellerAdminSession(makeEvent('GET', undefined, cookie), deps), null);
   assert.equal((await verifySellerCode(event, deps)).statusCode, 401);
 });
+
+test('staff catalog endpoints reuse the selected seller session and reject missing seller authorization', async () => {
+  const state = fixture();
+  const seller = 'sales@primelinedist.com';
+  const other = 'other@primelinedist.com';
+  const deps = {
+    ...state.dependencies,
+    getEmployeeSession: async () => ({ email: other }),
+    getSellerSession: async () => ({ session: { email: seller, resource: 'catalog-seller' } }),
+    getEmployeeProfile: async email => ({ email, fullName: 'Seller' })
+  };
+  const event = makeEvent('GET');
+  event.queryStringParameters = { scope: 'mine' };
+  const share = await createCatalogStaffShareHandler(deps)(event);
+  assert.equal(share.statusCode, 200);
+  assert.equal(JSON.parse(share.body).email, seller);
+  assert.equal((await createCatalogStaffDownloadHandler(deps)(event)).statusCode, 302);
+  const missing = { ...deps, getSellerSession: async () => null };
+  assert.equal((await createCatalogStaffShareHandler(missing)(event)).statusCode, 401);
+  assert.equal((await createCatalogStaffDownloadHandler(missing)(event)).statusCode, 401);
+  event.queryStringParameters = null;
+  assert.equal(JSON.parse((await createCatalogStaffShareHandler(deps)(event)).body).email, other);
+});

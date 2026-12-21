@@ -1,18 +1,14 @@
+import { getScopedCatalogEmployeeSession } from '../shared/catalog-seller-auth.js';
 import { adaptNetlifyHandler } from '../shared/adapt-netlify-handler.js';
 import {
   CATALOG_PUBLIC_URL,
-  getEmployeeCatalogSession,
   jsonResponse
 } from '../shared/catalog-guest-access.js';
 
 export const createCatalogStaffDownloadHandler = (dependencies = {}) => async (event) => {
   if (event.httpMethod !== 'GET') return jsonResponse({ error: 'Method not allowed.' }, 405);
   try {
-    const session = await (dependencies.getEmployeeSession || getEmployeeCatalogSession)(
-      event,
-      dependencies.getEmployeeStore,
-      (dependencies.now || Date.now)()
-    );
+    const session = await getScopedCatalogEmployeeSession(event, dependencies);
     if (!session) return jsonResponse({ error: 'Employee catalog access is required.' }, 401);
 
     const url = new URL(CATALOG_PUBLIC_URL);
