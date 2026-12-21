@@ -147,3 +147,17 @@ export const logoutSeller = async event => {
     return jsonResponse({ authenticated: false }, 200, clearCookies());
   } catch { return jsonResponse({ error: 'Sign out is temporarily unavailable.' }, 503); }
 };
+
+// Catalog navigation from My Customers uses the exact same authenticated seller.
+// The existing employee session path remains unchanged for all normal catalog visits.
+export const getScopedCatalogEmployeeSession = async (event, dependencies = {}) => {
+  const now = (dependencies.now || Date.now)();
+  if (event.queryStringParameters?.scope === 'mine') {
+    const auth = await (dependencies.getSellerSession || getSellerAdminSession)(event, {
+      getStore: dependencies.getSellerAuthStore, now: dependencies.now,
+      getEmployeeSession: dependencies.getEmployeeSession, getEmployeeStore: dependencies.getEmployeeStore
+    });
+    return auth?.session || null;
+  }
+  return (dependencies.getEmployeeSession || getEmployeeCatalogSession)(event, dependencies.getEmployeeStore, now);
+};
