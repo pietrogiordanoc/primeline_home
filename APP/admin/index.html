@@ -16,6 +16,10 @@
       <span>Administration</span>
     </a>
     <div class="admin-session-actions" id="adminSessionActions" hidden>
+      <nav id="staffCatalogMenu" class="admin-rule-actions" aria-label="Catalog navigation" hidden>
+        <a id="staffViewCatalog" class="admin-secondary-button" href="/catalog-pdf/?view=my-customers">View Catalog</a>
+        <a class="admin-secondary-button" id="staffMyCustomers" href="/admin/?view=my-customers" aria-current="page">My Customers</a>
+      </nav>
       <span>SUPER ADMIN</span>
       <button class="admin-signout" id="signOutButton" type="button">Sign Out</button>
     </div>
@@ -319,10 +323,6 @@
         <h1 id="authTitle">Admin Sign In</h1>
         <p>Verify your email to access the Prime Line administration portal.</p>
 
-        <div id="sellerMagicForm" class="admin-auth-form" hidden>
-          <button type="button" id="continueSellerMagic" class="admin-primary-button">Open My Customers</button>
-          <button type="button" id="useSellerEmail" class="admin-text-button">Sign in with email instead</button>
-        </div>
         <form id="emailForm" class="admin-auth-form">
           <label for="adminEmail">Email address</label>
           <input id="adminEmail" name="email" type="email" autocomplete="email" maxlength="254" required>
