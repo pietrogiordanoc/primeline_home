@@ -206,3 +206,14 @@
 .guest-supervision-banner strong{ font-size:13px; }
 .guest-supervision-banner span{ margin-top:4px; font-size:11px; color:#647184; }
 .guest-supervision-banner a{ text-decoration:none; }
+
+/* Keep the staff navigation visible on desktop and small screens. */
+#staffCatalogMenu[hidden]{ display:none; }
+#staffCatalogMenu a{ white-space:nowrap; }
+#staffCatalogMenu a[aria-current="page"]{ background:#e7edf5; }
+.admin-session-actions:has(#staffCatalogMenu:not([hidden])){ flex-wrap:wrap; justify-content:flex-end; }
+@media(max-width:900px){
+  .admin-header:has(#staffCatalogMenu:not([hidden])){ flex-wrap:wrap; }
+  .admin-session-actions:has(#staffCatalogMenu:not([hidden])){ width:100%; justify-content:space-between; gap:8px; }
+  .admin-session-actions:has(#staffCatalogMenu:not([hidden]))>span{ overflow-wrap:anywhere; }
+}
