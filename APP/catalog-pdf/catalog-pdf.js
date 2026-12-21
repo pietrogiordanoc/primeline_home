@@ -31,6 +31,13 @@ const cancelShareCatalog = document.querySelector('#cancelShareCatalog');
 const doneShareCatalog = document.querySelector('#doneShareCatalog');
 const staffFullName = document.querySelector('#staffFullName');
 const staffCorporateEmail = document.querySelector('#staffCorporateEmail');
+const catalogView = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+const supervisorMode = catalogView?.get('view') === 'as-salesperson';
+const sellerCatalogMode = catalogView?.get('view') === 'my-customers';
+const staffShareEndpoint = '/api/catalog/staff/share' + (sellerCatalogMode ? '?scope=mine' : '');
+const viewedSeller = (catalogView?.get('seller') || '').trim().toLowerCase();
+const supervisorCustomersUrl = '/admin/?view=as-salesperson&seller=' + encodeURIComponent(viewedSeller);
+let supervisionAuthorized = false;
 let loadTimeout;
 let specialsLoadId = 0;
 
@@ -121,14 +128,57 @@ const returnToMagazine = () => {
 backToMagazine.addEventListener('click', returnToMagazine);
 retryWeeklySpecials.addEventListener('click', loadWeeklySpecials);
 
+const validateSupervisorSession = async () => {
+  supervisionAuthorized = false;
+  shareCatalogButton.hidden = true;
+  staffDownloadButton.hidden = true;
+  staffCustomersButton.hidden = true;
+  catalogMode.hidden = true;
+  viewer.hidden = true;
+  document.querySelector('#catalogSupervisionBanner').hidden = true;
+  accessRetry.hidden = true;
+  setAccessStatus('Verifying your Super Admin access...');
+  try {
+    const response = await fetch('/api/admin/session', {
+      method: 'GET', credentials: 'same-origin', cache: 'no-store'
+    });
+    if (!response.ok) throw new Error('supervision-session-unavailable');
+    const result = await response.json();
+    if (result.authenticated !== true || !/^[^\s@]+@primelinedist\.com$/.test(viewedSeller)) {
+      setAccessStatus('Super Admin access and a valid salesperson are required.', true);
+      return;
+    }
+    supervisionAuthorized = true;
+    const banner = document.querySelector('#catalogSupervisionBanner');
+    document.querySelector('#catalogSupervisionLabel').textContent = 'Viewing as: ' + viewedSeller;
+    banner.hidden = false;
+    staffDownloadButton.removeAttribute('href');
+    staffDownloadButton.setAttribute('aria-disabled', 'true');
+    staffDownloadButton.title = 'Download is disabled in Super Admin preview.';
+    staffDownloadButton.hidden = false;
+    shareCatalogButton.hidden = false;
+    staffCustomersButton.href = supervisorCustomersUrl;
+    staffCustomersButton.hidden = false;
+    document.querySelector('#shareManageCustomers').href = supervisorCustomersUrl;
+    catalogMode.hidden = false;
+    setAccessStatus('');
+    loadViewer();
+    if (catalogView.get('open') === 'share' && !shareCatalogDialog.open) shareCatalogButton.click();
+  } catch {
+    setAccessStatus('We could not verify your Super Admin access. Please try again.', true);
+    accessRetry.hidden = false;
+  }
+};
+
 const validateCatalogSession = async () => {
+  if (supervisorMode) return validateSupervisorSession();
   accessRetry.hidden = true;
   openWeeklySpecials.hidden = true;
   catalogMode.hidden = true;
   setAccessStatus('Verifying your Catalog PDF access...');
 
   try {
-    const response = await fetch('/api/access/catalog-session', {
+    const response = await fetch(sellerCatalogMode ? '/api/admin/session?scope=mine' : '/api/access/catalog-session', {
       method: 'GET',
       credentials: 'include',
       cache: 'no-store',
@@ -136,17 +186,27 @@ const validateCatalogSession = async () => {
     });
 
     if (response.status === 401) {
+      if (sellerCatalogMode) { window.location.replace('/admin/?view=my-customers'); return; }
       setAccessStatus('Your Catalog PDF session is missing or expired. Please return home and request a new access code.', true);
       return;
     }
     if (!response.ok) throw new Error('session-validation-failed');
 
     const result = await response.json();
-    if (result.authenticated !== true || result.resource !== 'catalog-pdf' || result.role !== 'staff') {
+    if (sellerCatalogMode && (result.authenticated !== true || result.resource !== 'catalog-seller')) {
+      window.location.replace('/admin/?view=my-customers');
+      return;
+    }
+    if (!sellerCatalogMode && (result.authenticated !== true || result.resource !== 'catalog-pdf' || result.role !== 'staff')) {
       setAccessStatus('This catalog is available only to authorized Prime Line employees.', true);
       return;
     }
 
+    if (sellerCatalogMode) {
+      staffDownloadButton.href = '/api/catalog/staff/download?scope=mine';
+      staffCustomersButton.href = '/admin/?view=my-customers';
+      document.querySelector('#shareManageCustomers').href = '/admin/?view=my-customers';
+    }
     staffDownloadButton.hidden = false;
     shareCatalogButton.hidden = false;
     if (staffCustomersButton) staffCustomersButton.hidden = false;
@@ -167,7 +227,7 @@ const loadStaffProfile = async () => {
   shareCatalogStatus.textContent = 'Loading verified staff details...';
   shareCatalogStatus.classList.remove('is-error');
   try {
-    const response = await fetch('/api/catalog/staff/share', {
+    const response = await fetch(staffShareEndpoint, {
       method: 'GET',
       credentials: 'same-origin',
       cache: 'no-store',
@@ -194,6 +254,7 @@ const loadStaffProfile = async () => {
 };
 
 shareCatalogButton.addEventListener('click', () => {
+  if (supervisorMode && !supervisionAuthorized) return;
   shareCatalogFields.hidden = false;
   shareCatalogSuccess.hidden = true;
   shareCatalogEyebrow.textContent = 'EMPLOYEE ACCESS';
@@ -206,7 +267,16 @@ shareCatalogButton.addEventListener('click', () => {
   shareCatalogStatus.hidden = false;
   shareCatalogSuccess.classList.remove('is-warning');
   shareCatalogDialog.showModal();
-  loadStaffProfile();
+  if (supervisorMode) {
+    staffCorporateEmail.value = viewedSeller;
+    staffFullName.value = '';
+    staffFullName.disabled = false;
+    staffFullName.placeholder = 'Staff name (preview only)';
+    shareCatalogForm.querySelector('button[type="submit"]').disabled = false;
+    shareCatalogStatus.textContent = 'Super Admin preview only. No invitation will be sent.';
+  } else {
+    loadStaffProfile();
+  }
 });
 
 cancelShareCatalog.addEventListener('click', () => shareCatalogDialog.close());
@@ -214,6 +284,10 @@ doneShareCatalog.addEventListener('click', () => shareCatalogDialog.close());
 
 shareCatalogForm.addEventListener('submit', async (event) => {
   event.preventDefault();
+  if (supervisorMode) {
+    if (supervisionAuthorized) shareCatalogStatus.textContent = 'Preview only. No invitation was sent.';
+    return;
+  }
   if (!shareCatalogForm.reportValidity()) return;
 
   const submitButton = shareCatalogForm.querySelector('button[type="submit"]');
@@ -221,7 +295,7 @@ shareCatalogForm.addEventListener('submit', async (event) => {
   shareCatalogStatus.textContent = 'Sending private invitation...';
   shareCatalogStatus.classList.remove('is-error');
   try {
-    const response = await fetch('/api/catalog/staff/share', {
+    const response = await fetch(staffShareEndpoint, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
@@ -272,6 +346,7 @@ shareCatalogForm.addEventListener('submit', async (event) => {
 accessRetry.addEventListener('click', validateCatalogSession);
 viewerRetry.addEventListener('click', validateCatalogSession);
 const initialize = async () => {
+  if (supervisorMode || sellerCatalogMode) return validateCatalogSession();
   const transfer = typeof window !== 'undefined' ? window.catalogWebTransfer : null;
   if (!transfer) return validateCatalogSession();
   delete window.catalogWebTransfer;
