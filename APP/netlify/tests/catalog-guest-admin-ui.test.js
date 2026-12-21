@@ -1004,3 +1004,105 @@ test('supervision UI uses explicit selected seller scope and hides all Super Adm
   assert.ok(requests.every(request => request.url.includes('scope=supervise&seller=sales%40primelinedist.com')));
   assert.equal(JSON.parse(requests.find(request => request.options.method === 'POST').options.body).action, 'extend');
 });
+
+test('supervisor staff catalog and share preview require admin session and cannot send invitations', async () => {
+  const script = readFileSync(new URL('../../catalog-pdf/catalog-pdf.js', import.meta.url), 'utf8');
+  for (const [authenticated, seller, permitted] of [
+    [true, 'sales@primelinedist.com', true],
+    [false, 'sales@primelinedist.com', false],
+    [true, 'outside@example.com', false]
+  ]) {
+    const elements = new Map(), requests = [];
+    const element = selector => {
+      if (!elements.has(selector)) {
+        const node = createElement();
+        node.hidden = true;
+        node.classList.add = node.classList.remove = () => {};
+        node.querySelector = child => element(selector + ' ' + child);
+        node.click = () => node.listeners.click?.();
+        elements.set(selector, node);
+      }
+      return elements.get(selector);
+    };
+    const search = '?view=as-salesperson&seller=' + encodeURIComponent(seller) + '&open=share';
+    runInNewContext(script, {
+      window: { location: { search } }, URLSearchParams, document: { querySelector: element },
+      fetch: async (url, options) => {
+        requests.push({ url, method: options.method });
+        return { ok: true, json: async () => ({ authenticated }) };
+      },
+      setTimeout: () => 1, clearTimeout() {}
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(element('#catalogViewer').hidden, !permitted);
+    assert.equal(element('#shareCatalogButton').hidden, !permitted);
+    assert.equal(element('#catalogSupervisionBanner').hidden, !permitted);
+    if (permitted) {
+      assert.equal(element('#staffCustomersButton').href, '/admin/?view=as-salesperson&seller=sales%40primelinedist.com');
+      assert.equal(element('#shareManageCustomers').href, element('#staffCustomersButton').href);
+      assert.equal(element('#staffDownloadButton').attributes['aria-disabled'], 'true');
+      assert.equal(element('#staffCorporateEmail').value, seller);
+      assert.equal(element('#shareCatalogDialog').open, true);
+    }
+    await element('#shareCatalogForm').listeners.submit({ preventDefault() {} });
+    if (permitted) assert.match(element('#shareCatalogStatus').textContent, /No invitation was sent/);
+    assert.deepEqual(requests, [{ url: '/api/admin/session', method: 'GET' }]);
+  }
+});
+
+test('seller catalog uses seller scope for navigation and sharing without another sign-in', async () => {
+  const elements = new Map(), requests = [];
+  const element = selector => {
+    if (!elements.has(selector)) {
+      const node = createElement();
+      node.hidden = true;
+      node.classList.add = node.classList.remove = () => {};
+      node.querySelector = child => element(selector + ' ' + child);
+      node.reportValidity = () => true;
+      elements.set(selector, node);
+    }
+    return elements.get(selector);
+  };
+  const script = readFileSync(new URL('../../catalog-pdf/catalog-pdf.js', import.meta.url), 'utf8');
+  runInNewContext(script, {
+    window: { location: { search: '?view=my-customers' } }, URLSearchParams,
+    document: { querySelector: element },
+    fetch: async (url, options) => {
+      requests.push({ url, method: options.method });
+      return { ok: true, json: async () => url.includes('session')
+        ? { authenticated: true, resource: 'catalog-seller' }
+        : { email: 'sales@primelinedist.com', fullName: 'Seller' } };
+    },
+    setTimeout: () => 1, clearTimeout() {}
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(element('#catalogViewer').hidden, false);
+  assert.equal(element('#staffCustomersButton').href, '/admin/?view=my-customers');
+  assert.equal(element('#staffDownloadButton').href, '/api/catalog/staff/download?scope=mine');
+  element('#shareCatalogButton').listeners.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(element('#staffCorporateEmail').value, 'sales@primelinedist.com');
+  assert.deepEqual(requests, [
+    { url: '/api/admin/session?scope=mine', method: 'GET' },
+    { url: '/api/catalog/staff/share?scope=mine', method: 'GET' }
+  ]);
+});
+
+test('personal seller link automatically redeems without confirmation screen', async () => {
+  const script = readFileSync(new URL('../../assets/js/admin.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('../../admin/index.html', import.meta.url), 'utf8');
+  const initialize = script.slice(script.indexOf('const initializeAdminSession = async () =>'), script.indexOf('initializeAdminSession().catch'));
+  const calls = [];
+  const token = 'a'.repeat(64) + '.123.secret';
+  const context = {
+    sellerMagicToken: token, sellerFromStaff: false,
+    loadSession: async hash => { calls.push(['check', hash]); return false; },
+    openSellerBridge: async (body, hash) => { calls.push(['redeem', body.sellerToken, hash]); return true; },
+    showSignedOut: () => assert.fail('No confirmation or login should appear'),
+    showStatus: () => assert.fail('No confirmation or login should appear')
+  };
+  await runInNewContext(initialize + '\ninitializeAdminSession();', context);
+  assert.deepEqual(calls, [['check', 'a'.repeat(64)], ['redeem', token, 'a'.repeat(64)]]);
+  assert.doesNotMatch(html, /id="continueSellerMagic"/);
+  assert.match(html, /id="staffCatalogMenu"/);
+});
