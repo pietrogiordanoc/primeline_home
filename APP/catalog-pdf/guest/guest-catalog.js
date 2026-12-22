@@ -140,7 +140,7 @@ guestViewerRetry.addEventListener('click', loadCatalogViewer);
 
 guestWebTransfer.addEventListener('click', async () => {
   if (webCustomerMode) {
-    window.location.assign('https://catalog.primelinedist.com/');
+    window.location.assign('https://catalog.primelinedist.com/?from=magazine');
     return;
   }
   guestWebTransfer.disabled = true;
