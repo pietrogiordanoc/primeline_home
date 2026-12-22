@@ -85,7 +85,7 @@ const fixture = () => {
       getEmployeeStore: async () => employees,
       getEmployeeSession: async () => null,
       verifyStaff: async () => true,
-      verifyCustomer: async () => true
+      verifyCustomer: async () => ({ expiresAt: null })
     }
   };
 };
@@ -107,7 +107,7 @@ test('approved Web customer opens magazine independently of any Home invitation'
     const handler = createCatalogWebTransferHandler({
       ...f.deps, verifyCustomer: async identity => {
         assert.deepEqual(identity, { email, authUserId, customerId: 'customer-id' });
-        return true;
+        return { expiresAt: null };
       },
       getGrantStore: async () => { throw new Error('Registered access must not read grants'); }
     });
@@ -143,7 +143,7 @@ test('Web customer transfer requires live approval and fails closed if unavailab
   }
   let time = now;
   const response = await createCatalogWebTransferHandler({
-    ...f.deps, now: () => time, verifyCustomer: async () => { time += 120000; return true; }
+    ...f.deps, now: () => time, verifyCustomer: async () => { time += 120000; return { expiresAt: null }; }
   })(event(sign(makeClaims())));
   assert.equal(response.statusCode, 401);
   assert.equal(response.multiValueHeaders, undefined);
@@ -170,7 +170,7 @@ test('Web customer verification binds auth identity, account ID and live approva
   try {
     const identity = { email, authUserId, customerId: 'customer-id' };
     let user = { id: authUserId, email };
-    let customer = { id: 'customer-id', auth_user_id: authUserId, email, status: 'Approved' };
+    let customer = { id: 'customer-id', auth_user_id: authUserId, email, status: 'Approved', web_independently_approved: true };
     const create = () => ({
       auth: { admin: { getUserById: async () => ({ data: { user }, error: null }) } },
       from: table => {
@@ -179,13 +179,13 @@ test('Web customer verification binds auth identity, account ID and live approva
           async maybeSingle() { return { data: customer, error: null }; } };
       }
     });
-    assert.equal(await verifyWebCustomer(identity, create), true);
+    assert.deepEqual(await verifyWebCustomer(identity, create), { expiresAt: null });
     for (const status of ['Pending', 'Inactive', 'Rejected']) {
       customer.status = status;
       assert.equal(await verifyWebCustomer(identity, create), false);
     }
     customer.status = 'Active';
-    assert.equal(await verifyWebCustomer(identity, create), true);
+    assert.deepEqual(await verifyWebCustomer(identity, create), { expiresAt: null });
     customer.email = 'other@example.com';
     assert.equal(await verifyWebCustomer(identity, create), false);
     customer.email = email;
@@ -581,5 +581,65 @@ test('registered magazine viewer uses only its own session and returns directly 
     await element('#guestWebTransfer').listeners.click();
     assert.deepEqual(redirects, ['https://catalog.primelinedist.com/']);
     assert.equal(requests.length, 1);
+  }
+});
+
+test('PDF-origin Web approval requires an exact live linked grant and never upgrades the duration', async () => {
+  const f = fixture();
+  const id = randomUUID();
+  const seller = 'seller@primelinedist.com';
+  const identity = { email, authUserId, customerId: 'customer-id' };
+  const oldUrl = process.env.WEB_CATALOG_SUPABASE_URL;
+  const oldKey = process.env.WEB_CATALOG_SUPABASE_SERVICE_ROLE_KEY;
+  process.env.WEB_CATALOG_SUPABASE_URL = 'https://example.invalid';
+  process.env.WEB_CATALOG_SUPABASE_SERVICE_ROLE_KEY = 'test-key';
+  try {
+    let customer = { id: identity.customerId, auth_user_id: authUserId, email, status: 'Approved', web_independently_approved: false };
+    let links = [{ pdf_grant_id: id, customer_email: email, inviting_staff_email: seller }];
+    let time = now;
+    const grant = { id, email, sharedBy: seller, status: 'active', expiresAt: now + 60000 };
+    const auth = { admin: { getUserById: async () => ({ data: { user: { id: authUserId, email } }, error: null }) } };
+    const create = () => ({ auth, from: table => ({
+      select() { return this; },
+      eq(field,value) {
+        if (table === 'customers') return this;
+        assert.equal(field, 'customer_id'); assert.equal(value, identity.customerId);
+        return Promise.resolve({ data: links, error: null });
+      },
+      async maybeSingle() { return { data: customer, error: null }; }
+    }) });
+    const deps = { ...f.deps, now: () => time };
+    const verify = identity => verifyWebCustomer(identity, create, deps);
+    assert.equal(await verify(identity), false); // no grant
+    await f.grants.setJSON('grant:' + id, grant);
+    assert.deepEqual(await verify(identity), { expiresAt: grant.expiresAt });
+    const handler = createCatalogWebTransferHandler({ ...deps, verifyCustomer: verify });
+    const response = await handler(event(sign(makeClaims())));
+    assert.equal(response.statusCode, 200);
+    const cookie = response.multiValueHeaders['Set-Cookie'][0];
+    assert.match(cookie, /Max-Age=60;/);
+    const req = { httpMethod: 'GET', headers: { cookie: cookie.split(';')[0] } };
+    const viewer = createWebCustomerSessionHandler({ ...deps, verifyCustomer: verify });
+    assert.equal(parse(await viewer(req)).expiresAt, grant.expiresAt);
+    await f.grants.setJSON('grant:' + id, { ...grant, revokedAt: now });
+    assert.equal((await viewer(req)).statusCode, 401);
+    await f.grants.setJSON('grant:' + id, grant);
+    time = now + 60000;
+    assert.equal(await verify(identity), false);
+    assert.equal((await viewer(req)).statusCode, 401);
+    time = now;
+    await f.grants.setJSON('grant:' + id, { ...grant, expiresAt: null });
+    assert.deepEqual(await verify(identity), { expiresAt: null }); // authorized by a permanent PDF grant
+    links[0].inviting_staff_email = 'other@primelinedist.com';
+    assert.equal(await verify(identity), false);
+    customer.web_independently_approved = null;
+    assert.equal(await verify(identity), false);
+    customer.web_independently_approved = true;
+    assert.deepEqual(await verify(identity), { expiresAt: null });
+  } finally {
+    if (oldUrl === undefined) delete process.env.WEB_CATALOG_SUPABASE_URL;
+    else process.env.WEB_CATALOG_SUPABASE_URL = oldUrl;
+    if (oldKey === undefined) delete process.env.WEB_CATALOG_SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.WEB_CATALOG_SUPABASE_SERVICE_ROLE_KEY = oldKey;
   }
 });
