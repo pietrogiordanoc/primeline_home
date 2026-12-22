@@ -112,6 +112,10 @@ const loadCatalogViewer = async () => {
       if (session.authenticated !== true || session.resource !== 'catalog-web-customer') {
         throw new Error('Catalog access could not be verified. Please try again.');
       }
+      if (session.expiresAt === null) {
+        guestAccessNote.textContent = 'Catalog Access · No Expiration';
+        guestAccessNote.hidden = false;
+      } else if (Number.isFinite(session.expiresAt)) setAccessNote(session.expiresAt);
     }
 
     catalogMode.hidden = false;
@@ -233,11 +237,6 @@ const initialize = async () => {
   if (webCustomerMode) {
     setInviterDetails(null, null);
     await loadCatalogViewer();
-    // Only the independently authorized viewer can display this label.
-    if (!guestViewer.hidden && guestViewerError.hidden && !catalogMode.hidden) {
-      guestAccessNote.textContent = 'Catalog Access · Registered Customer';
-      guestAccessNote.hidden = false;
-    }
     return;
   }
   if (magicToken) {

@@ -7,7 +7,7 @@ export const createWebCustomerSessionHandler = (dependencies = {}) => async even
   try {
     const session = await validateWebCustomerSession(event, dependencies);
     if (!session) return jsonResponse({ authenticated: false }, 401, [clearWebCustomerCookie()]);
-    return jsonResponse({ authenticated: true, resource: 'catalog-web-customer' });
+    return jsonResponse({ authenticated: true, resource: 'catalog-web-customer', expiresAt: session.accessExpiresAt });
   } catch {
     return jsonResponse({ error: 'Catalog access could not be verified.' }, 503);
   }

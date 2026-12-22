@@ -104,12 +104,12 @@ export const createCatalogWebTransferHandler = (dependencies = {}) => async (eve
     // Identity-only credentials come from an approved, authenticated Web customer.
     // Keep this authorization independent of guest invitations and their expiration.
     if (!claims.pdfGrantId) {
-      const verified = await (dependencies.verifyCustomer || verifyWebCustomer)({
+      const verified = await (dependencies.verifyCustomer || (identity => verifyWebCustomer(identity, undefined, dependencies)))({
         email: claims.email, authUserId: claims.sub, customerId: claims.customerId
       });
       if (claims.exp * 1000 <= now()) return jsonResponse({ error: 'This transfer is invalid or expired.' }, 401);
-      if (!verified) return jsonResponse({ error: 'Web customer catalog access could not be authorized.' }, 403);
-      return jsonResponse({ resource: 'catalog-web-customer' }, 200, [createWebCustomerCookie(claims, secret, now())]);
+      if (!verified || (verified.expiresAt !== null && (!Number.isFinite(verified.expiresAt) || verified.expiresAt - now() < 1000))) return jsonResponse({ error: 'Web customer catalog access could not be authorized.' }, 403);
+      return jsonResponse({ resource: 'catalog-web-customer' }, 200, [createWebCustomerCookie(claims, secret, now(), verified.expiresAt)]);
     }
 
     const deviceId = readCookie(event, GUEST_DEVICE_COOKIE);
