@@ -352,6 +352,10 @@ const initialize = async () => {
   delete window.catalogWebTransfer;
   setAccessStatus('Checking your catalog access...');
   const result = await transfer;
+  if (result.ok && result.data?.resource === 'catalog-web-customer') {
+    window.location.replace('/catalog-pdf/guest/?view=web-customer');
+    return;
+  }
   if (result.ok && result.data?.resource === 'catalog-guest') {
     window.location.replace('/catalog-pdf/guest/');
     return;

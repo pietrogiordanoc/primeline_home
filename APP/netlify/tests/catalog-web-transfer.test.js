@@ -12,6 +12,8 @@ import {
   GUEST_DEVICE_COOKIE, GUEST_SESSION_COOKIE, getEmployeeCatalogSession, hashDeviceId, validateGuestSession
 } from '../shared/catalog-guest-access.js';
 import { verifyTransferredStaffSession, verifyWebStaff } from '../shared/catalog-web-staff.js';
+import { WEB_CUSTOMER_COOKIE, validateWebCustomerSession, verifyWebCustomer } from '../shared/catalog-web-customer.js';
+import { createWebCustomerSessionHandler } from '../functions/catalog-web-customer-session.js';
 
 const secret = 'a-test-secret-at-least-32-bytes-long';
 const now = Date.UTC(2026, 10, 25);
@@ -82,116 +84,121 @@ const fixture = () => {
       getGuestSessionStore: async () => sessions,
       getEmployeeStore: async () => employees,
       getEmployeeSession: async () => null,
-      verifyStaff: async () => true
+      verifyStaff: async () => true,
+      verifyCustomer: async () => true
     }
   };
 };
 const deviceCookie = `${GUEST_DEVICE_COOKIE}=${deviceId}`;
 const parse = response => JSON.parse(response.body);
 
-test('customer without an active matching grant is denied without an invitation link', async () => {
-  const f = fixture();
-  const response = await createCatalogWebTransferHandler(f.deps)(event(sign(makeClaims()), deviceCookie));
-  assert.equal(response.statusCode, 403);
-  assert.equal(parse(response).code, 'invitation_required');
-  assert.equal(f.sessions.data.size, 0);
-  assert.deepEqual(await f.grants.get('grant:grant-1'), f.grant);
-});
-
-test('verified Web customer can use an existing active Home grant without a link or cookie', async () => {
-  const f = fixture();
-  const selectedId = randomUUID();
-  const selected = { ...f.grant, id: selectedId, sharedBy: 'seller@primelinedist.com', expiresAt: null };
-  await f.grants.setJSON(`grant:${selectedId}`, selected);
-  const temporaryId = randomUUID();
-  await f.grants.setJSON(`grant:${temporaryId}`, { ...f.grant, id: temporaryId });
-  const foreignId = randomUUID();
-  await f.grants.setJSON(`grant:${foreignId}`, { ...f.grant, id: foreignId, email: 'other@example.com' });
-  const handler = createCatalogWebTransferHandler(f.deps);
-  const ticket = sign(makeClaims());
-  const response = await handler(event(ticket));
-  assert.equal(response.statusCode, 200);
-  assert.equal(parse(response).resource, 'catalog-guest');
-  const cookies = response.multiValueHeaders['Set-Cookie'];
-  const sessionId = cookies[0].split(';')[0].split('=')[1];
-  const session = await f.sessions.get(`session:${sessionId}`);
-  assert.equal(session.grantId, selectedId);
-  assert.equal(session.email, email);
-  assert.deepEqual(await f.grants.get(`grant:${selectedId}`), selected);
-  assert.equal((await handler(event(ticket))).statusCode, 409);
-});
-
-test('identity-only transfer deterministically selects a grant without changing its salesperson or expiry', async () => {
-  for (const mode of ['temporary-tie', 'temporary-latest', 'permanent-tie']) {
+test('approved Web customer opens magazine independently of any Home invitation', async () => {
+  for (const state of ['missing', 'active', 'expired', 'revoked', 'pending', 'foreign']) {
     const f = fixture();
-    const ids = [randomUUID(), randomUUID()].sort();
-    const grants = ids.map((id, index) => ({
-      ...f.grant, id,
-      expiresAt: mode === 'permanent-tie' ? null : now + 600000 * (mode === 'temporary-latest' ? index + 1 : 1),
-      sharedBy: `seller${index}@primelinedist.com`
-    }));
-    const selected = grants[mode === 'temporary-latest' ? 1 : 0];
-    for (const grant of grants) await f.grants.setJSON(`grant:${grant.id}`, grant);
-    for (const listed of [grants, [...grants].reverse()]) {
-      const handler = createCatalogWebTransferHandler({ ...f.deps, listRecords: async () => listed });
-      const response = await handler(event(sign(makeClaims())));
-      assert.equal(response.statusCode, 200);
-      const cookies = response.multiValueHeaders['Set-Cookie'].map(value => value.split(';')[0]).join('; ');
-      const session = await validateGuestSession({ headers: { cookie: cookies } }, f.deps);
-      assert.equal(session.grant.id, selected.id);
-      assert.equal(session.grant.sharedBy, selected.sharedBy);
-      assert.equal(session.grant.expiresAt, selected.expiresAt);
-    }
-    for (const grant of grants) assert.deepEqual(await f.grants.get(`grant:${grant.id}`), grant);
-  }
-});
-
-test('identity-only transfer fails closed when Home lookup fails or the ticket expires', async () => {
-  const f = fixture();
-  const unavailable = createCatalogWebTransferHandler({
-    ...f.deps, listRecords: async () => { throw new Error('offline'); }
-  });
-  assert.equal((await unavailable(event(sign(makeClaims())))).statusCode, 503);
-  let time = now;
-  const delayed = createCatalogWebTransferHandler({
-    ...f.deps, now: () => time,
-    listRecords: async () => { time += 120000; return []; }
-  });
-  assert.equal((await delayed(event(sign(makeClaims())))).statusCode, 401);
-  assert.equal(f.sessions.data.size, 0);
-});
-
-test('identity-only transfer rejects revoked, expired, pending and foreign Home grants', async () => {
-  for (const change of ['revoked', 'expired', 'pending', 'foreign']) {
-    const f = fixture();
+    f.grants.data.clear();
     const id = randomUUID();
     const grant = { ...f.grant, id };
-    if (change === 'revoked') grant.revokedAt = now - 1;
-    if (change === 'expired') grant.expiresAt = now - 1;
-    if (change === 'pending') grant.status = 'pending';
-    if (change === 'foreign') grant.email = 'other@example.com';
-    await f.grants.setJSON(`grant:${id}`, grant);
-    const response = await createCatalogWebTransferHandler(f.deps)(event(sign(makeClaims())));
-    assert.equal(response.statusCode, 403, change);
-    assert.equal(parse(response).code, 'invitation_required', change);
-    assert.equal(f.sessions.data.size, 0, change);
+    if (state === 'expired') grant.expiresAt = now - 1;
+    if (state === 'revoked') grant.revokedAt = now - 1;
+    if (state === 'pending') grant.status = 'pending';
+    if (state === 'foreign') grant.email = 'other@example.com';
+    if (state !== 'missing') await f.grants.setJSON('grant:' + id, grant);
+    const before = structuredClone(f.grants.data);
+    const handler = createCatalogWebTransferHandler({
+      ...f.deps, verifyCustomer: async identity => {
+        assert.deepEqual(identity, { email, authUserId, customerId: 'customer-id' });
+        return true;
+      },
+      getGrantStore: async () => { throw new Error('Registered access must not read grants'); }
+    });
+    const ticket = sign(makeClaims());
+    const response = await handler(event(ticket, deviceCookie));
+    assert.equal(response.statusCode, 200, state);
+    assert.equal(parse(response).resource, 'catalog-web-customer');
+    const cookies = response.multiValueHeaders['Set-Cookie'];
+    assert.equal(cookies.length, 1);
+    assert.match(cookies[0], /HttpOnly; Secure; SameSite=Strict/);
+    const cookie = cookies[0].split(';')[0];
+    assert.ok(cookie.startsWith(WEB_CUSTOMER_COOKIE + '='));
+    const req = { httpMethod: 'GET', headers: { cookie } };
+    assert.equal((await createWebCustomerSessionHandler(f.deps)(req)).statusCode, 200);
+    assert.equal(await validateGuestSession(req, f.deps), null);
+    assert.equal(await getEmployeeCatalogSession(req, f.deps.getEmployeeStore, now), null);
+    assert.deepEqual(f.grants.data, before);
+    assert.equal(f.sessions.data.size, 0);
+    assert.equal(f.employees.data.size, 0);
+    assert.equal((await handler(event(ticket))).statusCode, 409);
   }
 });
 
-test('identity-only transfer rechecks a discovered grant after revocation', async () => {
+test('Web customer transfer requires live approval and fails closed if unavailable or expired', async () => {
   const f = fixture();
-  const id = randomUUID();
-  const grant = { ...f.grant, id };
-  await f.grants.setJSON(`grant:${id}`, grant);
+  for (const [verifyCustomer, status] of [
+    [async () => false, 403],
+    [async () => { throw new Error('offline'); }, 503]
+  ]) {
+    const response = await createCatalogWebTransferHandler({ ...f.deps, verifyCustomer })(event(sign(makeClaims())));
+    assert.equal(response.statusCode, status);
+    assert.equal(response.multiValueHeaders, undefined);
+  }
+  let time = now;
   const response = await createCatalogWebTransferHandler({
-    ...f.deps,
-    listRecords: async () => {
-      await f.grants.setJSON(`grant:${id}`, { ...grant, revokedAt: now });
-      return [grant];
-    }
+    ...f.deps, now: () => time, verifyCustomer: async () => { time += 120000; return true; }
   })(event(sign(makeClaims())));
-  assert.equal(response.statusCode, 403);
-  assert.equal(f.sessions.data.size, 0);
+  assert.equal(response.statusCode, 401);
+  assert.equal(response.multiValueHeaders, undefined);
+});
+
+test('registered customer session rejects tampering, expiry and account deactivation', async () => {
+  const f = fixture();
+  const response = await createCatalogWebTransferHandler(f.deps)(event(sign(makeClaims())));
+  const cookie = response.multiValueHeaders['Set-Cookie'][0].split(';')[0];
+  const req = { httpMethod: 'GET', headers: { cookie } };
+  assert.ok(await validateWebCustomerSession(req, f.deps));
+  assert.equal(await validateWebCustomerSession({ headers: { cookie: cookie + 'a' } }, f.deps), null);
+  assert.equal(await validateWebCustomerSession(req, { ...f.deps, now: () => now + 3600000 }), null);
+  assert.equal((await createWebCustomerSessionHandler({ ...f.deps, verifyCustomer: async () => false })(req)).statusCode, 401);
+  assert.equal((await createWebCustomerSessionHandler({ ...f.deps, verifyCustomer: async () => { throw Error('offline'); } })(req)).statusCode, 503);
+  assert.equal((await createWebCustomerSessionHandler(f.deps)({ httpMethod: 'GET', headers: {} })).statusCode, 401);
+});
+
+test('Web customer verification binds auth identity, account ID and live approval', async () => {
+  const oldUrl = process.env.WEB_CATALOG_SUPABASE_URL;
+  const oldKey = process.env.WEB_CATALOG_SUPABASE_SERVICE_ROLE_KEY;
+  process.env.WEB_CATALOG_SUPABASE_URL = 'https://example.invalid';
+  process.env.WEB_CATALOG_SUPABASE_SERVICE_ROLE_KEY = 'test-key';
+  try {
+    const identity = { email, authUserId, customerId: 'customer-id' };
+    let user = { id: authUserId, email };
+    let customer = { id: 'customer-id', auth_user_id: authUserId, email, status: 'Approved' };
+    const create = () => ({
+      auth: { admin: { getUserById: async () => ({ data: { user }, error: null }) } },
+      from: table => {
+        assert.equal(table, 'customers');
+        return { select() { return this; }, eq() { return this; },
+          async maybeSingle() { return { data: customer, error: null }; } };
+      }
+    });
+    assert.equal(await verifyWebCustomer(identity, create), true);
+    for (const status of ['Pending', 'Inactive', 'Rejected']) {
+      customer.status = status;
+      assert.equal(await verifyWebCustomer(identity, create), false);
+    }
+    customer.status = 'Active';
+    assert.equal(await verifyWebCustomer(identity, create), true);
+    customer.email = 'other@example.com';
+    assert.equal(await verifyWebCustomer(identity, create), false);
+    customer.email = email;
+    user = { ...user, banned_until: '2099-01-01' };
+    assert.equal(await verifyWebCustomer(identity, create), false);
+    user = null;
+    assert.equal(await verifyWebCustomer(identity, create), false);
+  } finally {
+    if (oldUrl === undefined) delete process.env.WEB_CATALOG_SUPABASE_URL;
+    else process.env.WEB_CATALOG_SUPABASE_URL = oldUrl;
+    if (oldKey === undefined) delete process.env.WEB_CATALOG_SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.WEB_CATALOG_SUPABASE_SERVICE_ROLE_KEY = oldKey;
+  }
 });
 
 test('signed exact grant creates an isolated session without a prior PDF cookie', async () => {
@@ -341,42 +348,20 @@ test('exact grant transfer fails closed if the ticket expires during session cre
   assert.equal(response.multiValueHeaders, undefined);
 });
 
-test('Web transfer cannot switch grants when a previous session is invalid, expired or revoked', async () => {
-  for (const state of ['invalid', 'expired', 'revoked', 'other-customer']) {
-    const f = fixture();
-    const sessionId = randomUUID();
-    const previousGrant = { ...f.grant, id: 'previous', sharedBy: 'previous@primelinedist.com' };
-    if (state === 'revoked') previousGrant.revokedAt = now - 1;
-    if (state === 'other-customer') previousGrant.email = 'other@example.com';
-    await f.grants.setJSON('grant:previous', previousGrant);
-    if (state !== 'invalid') {
-      await f.sessions.setJSON(`session:${sessionId}`, {
-        resource: 'catalog-guest', email: previousGrant.email, grantId: previousGrant.id,
-        deviceHash: hashDeviceId(deviceId), expiresAt: state === 'expired' ? now - 1 : now + 60000
-      });
-    }
-    const response = await createCatalogWebTransferHandler(f.deps)(
-      event(sign(makeClaims()), `${deviceCookie}; ${GUEST_SESSION_COOKIE}=${sessionId}`)
-    );
-    assert.equal(response.statusCode, 403, state);
-    assert.equal(parse(response).code, state === 'other-customer' ? 'session_conflict' : 'invitation_required');
-    assert.equal(f.sessions.data.size, state === 'invalid' || state === 'expired' ? 0 : 1);
-  }
-});
-
-test('preserves an existing matching guest session and rejects replay concurrently', async () => {
+test('registered mode does not overwrite an existing guest session and rejects replay concurrently', async () => {
   const f = fixture();
   const sessionId = randomUUID();
-  await f.sessions.setJSON(`session:${sessionId}`, {
-    resource: 'catalog-guest', email, grantId: f.grant.id,
+  await f.sessions.setJSON('session:' + sessionId, {
+    resource: 'catalog-guest', email: 'other@example.com', grantId: f.grant.id,
     deviceHash: hashDeviceId(deviceId), expiresAt: now + 60000
   });
-  const request = event(sign(makeClaims()), `${deviceCookie}; ${GUEST_SESSION_COOKIE}=${sessionId}`);
+  const before = structuredClone(f.sessions.data);
+  const request = event(sign(makeClaims()), deviceCookie + '; ' + GUEST_SESSION_COOKIE + '=' + sessionId);
   const responses = await Promise.all(Array.from({ length: 20 }, () => createCatalogWebTransferHandler(f.deps)(request)));
   assert.equal(responses.filter(response => response.statusCode === 200).length, 1);
   assert.equal(responses.filter(response => response.statusCode === 409).length, 19);
-  assert.equal(responses.find(response => response.statusCode === 200).multiValueHeaders, undefined);
-  assert.equal(f.sessions.data.size, 1);
+  assert.ok(responses.find(response => response.statusCode === 200).multiValueHeaders['Set-Cookie'][0].startsWith(WEB_CUSTOMER_COOKIE + '='));
+  assert.deepEqual(f.sessions.data, before);
 });
 
 test('rejects invalid signatures, expired or malformed claims, and unavailable signing', async () => {
@@ -395,21 +380,6 @@ test('rejects invalid signatures, expired or malformed claims, and unavailable s
   assert.equal((await createCatalogWebTransferHandler({ ...f.deps, getSigningSecret: () => '' })(
     event(sign(makeClaims()), deviceCookie)
   )).statusCode, 503);
-});
-
-test('customer needs an active matching guest session rather than only a device cookie', async () => {
-  for (const change of ['missing', 'revoked', 'expired', 'other-email', 'new-device']) {
-    const f = fixture();
-    if (change === 'missing') f.grants.data.clear();
-    if (change === 'revoked') f.grant.revokedAt = now - 1;
-    if (change === 'expired') f.grant.expiresAt = now - 1;
-    if (change === 'other-email') f.grant.email = 'other@example.com';
-    const cookie = change === 'new-device' ? '' : deviceCookie;
-    const response = await createCatalogWebTransferHandler(f.deps)(event(sign(makeClaims()), cookie));
-    assert.equal(response.statusCode, 403, change);
-    assert.equal(parse(response).code, 'invitation_required');
-    assert.equal(f.sessions.data.size, 0);
-  }
 });
 
 test('staff transfer validates identity and creates a tagged HttpOnly session', async () => {
@@ -542,7 +512,7 @@ test('Netlify SDK conditional create rejects conflicts and server errors', async
   }
 });
 
-test('transfer is denied if guest session validation outlasts the credential', async () => {
+test('exact grant transfer is denied if guest session validation outlasts the credential', async () => {
   const f = fixture();
   let time = now;
   const response = await createCatalogWebTransferHandler({
@@ -552,7 +522,7 @@ test('transfer is denied if guest session validation outlasts the credential', a
       time += 120000;
       return { session: { deviceHash: hashDeviceId(deviceId) }, grant: f.grant };
     }
-  })(event(sign(makeClaims()), deviceCookie));
+  })(event(sign(makeClaims({ pdfGrantId: randomUUID() })), deviceCookie));
   assert.equal(response.statusCode, 401);
   assert.equal(response.multiValueHeaders, undefined);
 });
@@ -577,4 +547,39 @@ test('fragment is removed before the exchange and is never placed in the request
   assert.equal(calls[1][1], '/.netlify/functions/catalog-web-transfer');
   assert.equal(calls[1][2].credential, 'abc.def.ghi');
   assert.equal((await context.window.catalogWebTransfer).data.resource, 'catalog-guest');
+});
+
+test('registered magazine viewer uses only its own session and returns directly to Web Catalog', async () => {
+  for (const status of [200, 401, 503]) {
+    const elements = new Map(), requests = [], redirects = [];
+    const element = selector => {
+      if (!elements.has(selector)) elements.set(selector, {
+        hidden: true, listeners: {}, src: '', classList: { toggle() {} },
+        addEventListener(type, handler) { this.listeners[type] = handler; },
+        querySelector() { return { textContent: '' }; }
+      });
+      return elements.get(selector);
+    };
+    const context = {
+      document: { querySelector: element },
+      location: { hash: '', pathname: '/catalog-pdf/guest/', search: '?view=web-customer' },
+      window: { location: { assign: url => redirects.push(url) } },
+      history: { replaceState() {} }, URLSearchParams, setTimeout: () => 1, clearTimeout() {},
+      fetch: async url => {
+        requests.push(url);
+        return { status, ok: status === 200, json: async () => ({ authenticated: true, resource: 'catalog-web-customer' }) };
+      }
+    };
+    const source = readFileSync(new URL('../../catalog-pdf/guest/guest-catalog.js', import.meta.url), 'utf8')
+      .replace('initialize();', 'globalThis.initialization = initialize();');
+    runInNewContext(source, context);
+    await context.initialization;
+    assert.deepEqual(requests, ['/.netlify/functions/catalog-web-customer-session']);
+    assert.equal(element('#guestRenewPanel').hidden, true);
+    assert.equal(element('#catalogMode').hidden, false);
+    assert.equal(Boolean(element('#guestPdfFrame').src), status === 200);
+    await element('#guestWebTransfer').listeners.click();
+    assert.deepEqual(redirects, ['https://catalog.primelinedist.com/']);
+    assert.equal(requests.length, 1);
+  }
 });
