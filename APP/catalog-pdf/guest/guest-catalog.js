@@ -22,6 +22,8 @@ const hashParameters = new URLSearchParams(location.hash.slice(1));
 const invitationToken = hashParameters.get('invite') || '';
 const verificationToken = hashParameters.get('verify') || '';
 const linkPurpose = invitationToken ? 'invite' : verificationToken ? 'verify' : '';
+const webCustomerMode = !linkPurpose && new URLSearchParams(location.search).get('view') === 'web-customer';
+const webCustomerSessionUrl = '/.netlify/functions/catalog-web-customer-session';
 let magicToken = invitationToken || verificationToken;
 let viewerLoadTimeout;
 let redeeming = false;
@@ -68,6 +70,14 @@ const showRenewal = (message = '') => {
   setStatus(message);
 };
 
+const showWebCustomerExpired = (message) => {
+  guestViewer.hidden = true;
+  linkPanel.hidden = true;
+  renewPanel.hidden = true;
+  catalogMode.hidden = false;
+  setStatus(message, true);
+};
+
 const showViewerError = () => {
   clearTimeout(viewerLoadTimeout);
   guestViewerStatus.hidden = true;
@@ -86,16 +96,23 @@ const loadCatalogViewer = async () => {
   guestViewerStatus.textContent = 'Verifying your catalog access...';
 
   try {
-    const response = await fetch('/api/catalog/guest/pdf', {
+    const response = await fetch(webCustomerMode ? webCustomerSessionUrl : '/api/catalog/guest/pdf', {
       credentials: 'same-origin',
       cache: 'no-store',
       headers: { Accept: 'application/json' }
     });
     if (response.status === 401) {
-      showRenewal('Your browser session has expired. Request a fresh verification link to continue.');
+      if (webCustomerMode) showWebCustomerExpired('Please return to Web Catalog to reopen Magazine Mode.');
+      else showRenewal('Your browser session has expired. Request a fresh verification link to continue.');
       return;
     }
     if (!response.ok) throw new Error('Catalog access could not be verified. Please try again.');
+    if (webCustomerMode) {
+      const session = await response.json();
+      if (session.authenticated !== true || session.resource !== 'catalog-web-customer') {
+        throw new Error('Catalog access could not be verified. Please try again.');
+      }
+    }
 
     catalogMode.hidden = false;
     guestViewerStatus.textContent = 'Loading the catalog...';
@@ -105,6 +122,7 @@ const loadCatalogViewer = async () => {
     guestViewerStatus.hidden = true;
     guestViewerError.hidden = false;
     guestViewerError.querySelector('p').textContent = error.message || 'The catalog could not be loaded.';
+    if (webCustomerMode) catalogMode.hidden = false;
   }
 };
 
@@ -117,6 +135,10 @@ pdfFrame.addEventListener('error', showViewerError);
 guestViewerRetry.addEventListener('click', loadCatalogViewer);
 
 guestWebTransfer.addEventListener('click', async () => {
+  if (webCustomerMode) {
+    window.location.assign('https://catalog.primelinedist.com/');
+    return;
+  }
   guestWebTransfer.disabled = true;
   setStatus('Opening the Web Catalog...');
   try {
@@ -208,6 +230,16 @@ requestLinkForm.addEventListener('submit', async (event) => {
 });
 
 const initialize = async () => {
+  if (webCustomerMode) {
+    setInviterDetails(null, null);
+    await loadCatalogViewer();
+    // Only the independently authorized viewer can display this label.
+    if (!guestViewer.hidden && guestViewerError.hidden && !catalogMode.hidden) {
+      guestAccessNote.textContent = 'Catalog Access · Registered Customer';
+      guestAccessNote.hidden = false;
+    }
+    return;
+  }
   if (magicToken) {
     renewPanel.hidden = true;
     if (linkPurpose === 'invite') await redeemLink();

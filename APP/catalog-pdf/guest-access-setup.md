@@ -54,13 +54,13 @@ Web Catalog must remove the fragment before loading analytics or third-party scr
 
 The Web Catalog backend issues a separate HS256 credential with `iss` `https://catalog.primelinedist.com`, `aud` `https://primelinedist.com/.netlify/functions/catalog-web-transfer`, `source` `web_catalog_mode`, identity claims, `iat`, `exp`, and a unique `jti`. Its lifetime is at most 120 seconds. Home removes `#web_transfer` before loading external resources and posts the credential to the transfer function. Home atomically claims the hashed `jti` in the `prime-line-web-transfer-claims` Blobs store; a daily scheduled function removes claims only after expiration plus a safety margin.
 
-For staff, configure these **server-only Netlify Functions** environment variables manually:
+For staff and registered customers, configure these **server-only Netlify Functions** environment variables manually:
 
 - `PDF_CATALOG_TRANSFER_SECRET`: the same dedicated secret configured in the Web Catalog backend.
 - `WEB_CATALOG_SUPABASE_URL`: the URL of the Web Catalog Supabase project.
 - `WEB_CATALOG_SUPABASE_SERVICE_ROLE_KEY`: that project's service-role key. It has broad privileges; never expose it to browsers or commit it.
 
-Home checks the Supabase Auth user and matching active `staff` record before issuing a staff session, then rechecks them for the viewer, downloads, and sharing. Existing OTP sessions keep their existing behavior. For customers, Home requires an existing valid guest session bound to the browser and an active PDF grant matching the Web Catalog email. It reuses that session and never chooses a grant from a device cookie alone. Without a valid session, the customer must reopen the invitation or verify their email. Grant expiration and revocation continue to apply.
+Home checks the Supabase Auth user and matching active `staff` record before issuing a staff session, then rechecks them for the viewer, downloads, and sharing. Existing OTP sessions keep their existing behavior. For registered customers, an identity-only Web credential authorizes Magazine Mode after Home rechecks the Supabase Auth identity and matching Approved or Active customer record. Home issues a separate, signed, one-hour HttpOnly cookie and rechecks the customer when the viewer opens. No invitation, grant, salesperson, or guest session is created or modified. The return button navigates directly to the Web Catalog and reuses the existing Web login. An expired or revoked invitation remains unusable as a guest link; an independently approved Web account can still open the Magazine via its authenticated Web session. This does not confer any employee or administrative privileges.
 
 ### Coordinated exact-grant transfer (unpublished preparation)
 
@@ -68,8 +68,7 @@ The prepared Home changes add `pdfGrantId` to the signed PDF-to-Web ticket and a
 an optional `pdfGrantId` UUID in a signed customer Web-to-PDF ticket. Home looks up
 that exact grant, checks its email and active status, and creates a browser-bound
 session with conditional grant updates. It never searches by email. A different
-valid guest session is rejected rather than silently switched. Without the new claim,
-the existing session requirement remains.
+valid guest session is rejected rather than silently switched. Identity-only Web credentials instead follow the registered customer path above.
 
 The prepared `validate-catalog-grants` endpoint accepts a signed, single-use Web
 request and checks each exact grant ID, owner, original salesperson, status and

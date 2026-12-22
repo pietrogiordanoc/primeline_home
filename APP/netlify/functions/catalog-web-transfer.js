@@ -4,9 +4,10 @@ import { isSameOrigin } from '../shared/admin-auth.js';
 import {
   GUEST_DEVICE_COOKIE, authorizeGuestDevice, getActiveGrant, getEmployeeCatalogSession,
   getGrantStore, getGuestSessionStore, getStore, guestDeviceIdentity, hashDeviceId, hashToken,
-  jsonResponse, listStoreRecords, normalizeEmail, parseBody, readCookie, validateGuestSession
+  jsonResponse, normalizeEmail, parseBody, readCookie, validateGuestSession
 } from '../shared/catalog-guest-access.js';
 import { verifyWebStaff } from '../shared/catalog-web-staff.js';
+import { createWebCustomerCookie, verifyWebCustomer } from '../shared/catalog-web-customer.js';
 
 const ISSUER = 'https://catalog.primelinedist.com';
 const AUDIENCE = 'https://primelinedist.com/.netlify/functions/catalog-web-transfer';
@@ -100,6 +101,17 @@ export const createCatalogWebTransferHandler = (dependencies = {}) => async (eve
       ]);
     }
 
+    // Identity-only credentials come from an approved, authenticated Web customer.
+    // Keep this authorization independent of guest invitations and their expiration.
+    if (!claims.pdfGrantId) {
+      const verified = await (dependencies.verifyCustomer || verifyWebCustomer)({
+        email: claims.email, authUserId: claims.sub, customerId: claims.customerId
+      });
+      if (claims.exp * 1000 <= now()) return jsonResponse({ error: 'This transfer is invalid or expired.' }, 401);
+      if (!verified) return jsonResponse({ error: 'Web customer catalog access could not be authorized.' }, 403);
+      return jsonResponse({ resource: 'catalog-web-customer' }, 200, [createWebCustomerCookie(claims, secret, now())]);
+    }
+
     const deviceId = readCookie(event, GUEST_DEVICE_COOKIE);
     const deviceHash = UUID.test(deviceId) ? hashDeviceId(deviceId) : '';
     const existing = await (dependencies.validateGuestSession || validateGuestSession)(event, {
@@ -118,22 +130,7 @@ export const createCatalogWebTransferHandler = (dependencies = {}) => async (eve
     if (existing) {
       return jsonResponse({ error: 'A different catalog session is active. Contact Customer Service to continue.', code: 'session_conflict' }, 403);
     }
-    let pdfGrantId = claims.pdfGrantId;
-    if (!pdfGrantId) {
-      const grantStore = await (dependencies.getGrantStore || getGrantStore)();
-      const grants = await (dependencies.listRecords || listStoreRecords)(grantStore, 'grant:');
-      const eligible = grants.filter(grant =>
-        UUID.test(grant.id || '') && grant.email === claims.email &&
-        grant.status === 'active' && getActiveGrant(grant, now())
-      );
-      eligible.sort((left, right) => {
-        if (left.expiresAt === null) return right.expiresAt === null ? left.id.localeCompare(right.id) : -1;
-        if (right.expiresAt === null) return 1;
-        return right.expiresAt - left.expiresAt || left.id.localeCompare(right.id);
-      });
-      pdfGrantId = eligible[0]?.id;
-      if (claims.exp * 1000 <= now()) return jsonResponse({ error: 'This transfer is invalid or expired.' }, 401);
-    }
+    const pdfGrantId = claims.pdfGrantId;
     if (pdfGrantId) {
       const identity = guestDeviceIdentity(event);
       const selectedDevice = identity?.deviceId || randomUUID();
