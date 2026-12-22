@@ -85,6 +85,7 @@ const fixture = () => {
       getEmployeeStore: async () => employees,
       getEmployeeSession: async () => null,
       verifyStaff: async () => true,
+      recordMode: async () => {},
       verifyCustomer: async () => ({ expiresAt: null })
     }
   };
@@ -579,7 +580,7 @@ test('registered magazine viewer uses only its own session and returns directly 
     assert.equal(element('#catalogMode').hidden, false);
     assert.equal(Boolean(element('#guestPdfFrame').src), status === 200);
     await element('#guestWebTransfer').listeners.click();
-    assert.deepEqual(redirects, ['https://catalog.primelinedist.com/']);
+    assert.deepEqual(redirects, ['https://catalog.primelinedist.com/?from=magazine']);
     assert.equal(requests.length, 1);
   }
 });
@@ -642,4 +643,31 @@ test('PDF-origin Web approval requires an exact live linked grant and never upgr
     if (oldKey === undefined) delete process.env.WEB_CATALOG_SUPABASE_SERVICE_ROLE_KEY;
     else process.env.WEB_CATALOG_SUPABASE_SERVICE_ROLE_KEY = oldKey;
   }
+});
+
+test('mode activity logs a claimed customer transfer, not viewer rendering or replay', async () => {
+  const f = fixture();
+  const logs = [];
+  const handler = createCatalogWebTransferHandler({ ...f.deps,
+    recordMode: async (claims, action) => logs.push({ id: claims.customerId, action })
+  });
+  const req = event(sign(makeClaims()));
+  assert.equal((await handler(req)).statusCode, 200);
+  assert.equal((await handler(req)).statusCode, 409);
+  assert.equal((await handler(event('invalid'))).statusCode, 401);
+  assert.deepEqual(logs, [{ id: 'customer-id', action: 'Catalog Mode: Web → Magazine | Authorized; viewer unconfirmed' }]);
+});
+
+test('known authorization rejection is logged and logging failure cannot block access', async () => {
+  const f = fixture();
+  const logs = [];
+  const failure = createCatalogWebTransferHandler({ ...f.deps, verifyCustomer: async () => false,
+    recordMode: async (_claims, action) => logs.push(action)
+  });
+  assert.equal((await failure(event(sign(makeClaims())))).statusCode, 403);
+  assert.deepEqual(logs, ['Catalog Mode: Web → Magazine | Failed; transfer HTTP 403']);
+  const working = createCatalogWebTransferHandler({ ...f.deps,
+    recordMode: async () => { throw Error('unavailable'); }
+  });
+  assert.equal((await working(event(sign(makeClaims())))).statusCode, 200);
 });

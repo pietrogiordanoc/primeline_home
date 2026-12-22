@@ -57,6 +57,24 @@ export const verifyTransferCredential = (credential, secret, nowSeconds) => {
   }
 };
 
+// Operational telemetry only. A successful transfer does not prove that the
+// cross-origin Issuu viewer rendered. Never include a credential or session ID.
+export const recordCatalogMode = async (claims, action, now, send = fetch) => {
+  const url = process.env.WEB_CATALOG_SUPABASE_URL;
+  const key = process.env.WEB_CATALOG_SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key || claims.userType !== 'customer') return;
+  const response = await send(`${url.replace(/\/$/, '')}/rest/v1/access_logs`, {
+    method: 'POST',
+    headers: { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+    body: JSON.stringify({
+      customer_id: claims.customerId, customer_name: claims.email,
+      action, timestamp: new Date(now).toISOString(), ip: 'Unknown'
+    }),
+    signal: AbortSignal.timeout(900)
+  });
+  if (!response.ok) throw new Error('Catalog mode log rejected.');
+};
+
 export const createCatalogWebTransferHandler = (dependencies = {}) => async (event) => {
   if (event.httpMethod !== 'POST') return jsonResponse({ error: 'Method not allowed.' }, 405);
   if (!(dependencies.isSameOrigin || isSameOrigin)(event)) return jsonResponse({ error: 'Request could not be completed.' }, 403);
@@ -70,11 +88,26 @@ export const createCatalogWebTransferHandler = (dependencies = {}) => async (eve
   const claims = verifyTransferCredential(payload?.credential, secret, Math.floor(now() / 1000));
   if (!claims) return jsonResponse({ error: 'This transfer is invalid or expired.' }, 401);
 
+  let claimed = false;
+  const finish = async (response) => {
+    if (claimed && claims.userType === 'customer') {
+      const action = response.statusCode === 200
+        ? 'Catalog Mode: Web → Magazine | Authorized; viewer unconfirmed'
+        : `Catalog Mode: Web → Magazine | Failed; transfer HTTP ${response.statusCode}`;
+      try {
+        await (dependencies.recordMode || recordCatalogMode)(claims, action, now());
+      } catch {
+        console.warn('Catalog mode activity could not be recorded.');
+      }
+    }
+    return response;
+  };
   try {
     const claimStore = await (dependencies.getClaimStore || getTransferClaimStore)();
     const claim = await claimStore.setJSON(`claim:${hashToken(claims.jti)}`, { expiresAt: claims.exp * 1000 }, { onlyIfNew: true });
     if (!claim || claim.modified !== true) return jsonResponse({ error: 'This transfer has already been used.' }, 409);
-    if (claims.exp * 1000 <= now()) return jsonResponse({ error: 'This transfer is invalid or expired.' }, 401);
+    claimed = true;
+    if (claims.exp * 1000 <= now()) return finish(jsonResponse({ error: 'This transfer is invalid or expired.' }, 401));
 
     if (claims.userType === 'staff') {
       const verified = await (dependencies.verifyStaff || verifyWebStaff)({
@@ -107,9 +140,9 @@ export const createCatalogWebTransferHandler = (dependencies = {}) => async (eve
       const verified = await (dependencies.verifyCustomer || (identity => verifyWebCustomer(identity, undefined, dependencies)))({
         email: claims.email, authUserId: claims.sub, customerId: claims.customerId
       });
-      if (claims.exp * 1000 <= now()) return jsonResponse({ error: 'This transfer is invalid or expired.' }, 401);
-      if (!verified || (verified.expiresAt !== null && (!Number.isFinite(verified.expiresAt) || verified.expiresAt - now() < 1000))) return jsonResponse({ error: 'Web customer catalog access could not be authorized.' }, 403);
-      return jsonResponse({ resource: 'catalog-web-customer' }, 200, [createWebCustomerCookie(claims, secret, now(), verified.expiresAt)]);
+      if (claims.exp * 1000 <= now()) return finish(jsonResponse({ error: 'This transfer is invalid or expired.' }, 401));
+      if (!verified || (verified.expiresAt !== null && (!Number.isFinite(verified.expiresAt) || verified.expiresAt - now() < 1000))) return finish(jsonResponse({ error: 'Web customer catalog access could not be authorized.' }, 403));
+      return finish(jsonResponse({ resource: 'catalog-web-customer' }, 200, [createWebCustomerCookie(claims, secret, now(), verified.expiresAt)]));
     }
 
     const deviceId = readCookie(event, GUEST_DEVICE_COOKIE);
@@ -119,16 +152,16 @@ export const createCatalogWebTransferHandler = (dependencies = {}) => async (eve
       getGuestSessionStore: dependencies.getGuestSessionStore || getGuestSessionStore,
       now
     });
-    if (claims.exp * 1000 <= now()) return jsonResponse({ error: 'This transfer is invalid or expired.' }, 401);
+    if (claims.exp * 1000 <= now()) return finish(jsonResponse({ error: 'This transfer is invalid or expired.' }, 401));
     if (existing?.session?.deviceHash === deviceHash &&
         normalizeEmail(existing.grant?.email) === claims.email &&
         getActiveGrant(existing.grant, now()) && existing.grant.status === 'active' &&
         (!claims.pdfGrantId || (existing.grant.id === claims.pdfGrantId && existing.grant.status === 'active'))) {
-      if (claims.exp * 1000 <= now()) return jsonResponse({ error: 'This transfer is invalid or expired.' }, 401);
-      return jsonResponse({ resource: 'catalog-guest' });
+      if (claims.exp * 1000 <= now()) return finish(jsonResponse({ error: 'This transfer is invalid or expired.' }, 401));
+      return finish(jsonResponse({ resource: 'catalog-guest' }));
     }
     if (existing) {
-      return jsonResponse({ error: 'A different catalog session is active. Contact Customer Service to continue.', code: 'session_conflict' }, 403);
+      return finish(jsonResponse({ error: 'A different catalog session is active. Contact Customer Service to continue.', code: 'session_conflict' }, 403));
     }
     const pdfGrantId = claims.pdfGrantId;
     if (pdfGrantId) {
@@ -139,18 +172,18 @@ export const createCatalogWebTransferHandler = (dependencies = {}) => async (eve
         { headers: { cookie: `${GUEST_DEVICE_COOKIE}=${selectedDevice}` } },
         { ...dependencies, now, email: claims.email, requireActiveStatus: true }
       );
-      if (claims.exp * 1000 <= now()) return jsonResponse({ error: 'This transfer is invalid or expired.' }, 401);
+      if (claims.exp * 1000 <= now()) return finish(jsonResponse({ error: 'This transfer is invalid or expired.' }, 401));
       if (authorization.grant?.id !== pdfGrantId ||
           !getActiveGrant(authorization.grant, now()) || authorization.grant.status !== 'active' ||
           authorization.grant.email !== claims.email || !authorization.session || !authorization.deviceCookie) {
-        return jsonResponse({ error: 'Catalog invitation access is no longer active.', code: 'invitation_required' }, 403);
+        return finish(jsonResponse({ error: 'Catalog invitation access is no longer active.', code: 'invitation_required' }, 403));
       }
-      return jsonResponse({ resource: 'catalog-guest' }, 200, [authorization.session.cookie, authorization.deviceCookie]);
+      return finish(jsonResponse({ resource: 'catalog-guest' }, 200, [authorization.session.cookie, authorization.deviceCookie]));
     }
-    return jsonResponse({ error: 'No active PDF Catalog access is available. Contact Customer Service.', code: 'invitation_required' }, 403);
+    return finish(jsonResponse({ error: 'No active PDF Catalog access is available. Contact Customer Service.', code: 'invitation_required' }, 403));
   } catch {
     console.error('Web catalog transfer could not be completed.');
-    return jsonResponse({ error: 'Catalog transfer is temporarily unavailable.' }, 503);
+    return finish(jsonResponse({ error: 'Catalog transfer is temporarily unavailable.' }, 503));
   }
 };
 
