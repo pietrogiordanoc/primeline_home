@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { ADMIN_EMAIL } from '../shared/admin-auth.js';
+import { consumeSellerMagicToken } from '../shared/catalog-seller-link.js';
 import { hashEmail } from '../shared/catalog-guest-access.js';
 import { notifyExpiredGuestInvitations } from '../functions/catalog-guest-expiration-notifications.js';
 
@@ -35,10 +36,11 @@ const createStore = () => {
   };
 };
 
-const makeDependencies = ({ invitations = [], grants = [], now, sendExpirationEmail }) => {
+const makeDependencies = ({ invitations = [], grants = [], now, sendExpirationEmail, sendSellerExpirationEmail = async () => ({ status: 'accepted' }) }) => {
   const invitationStore = createStore();
   const grantStore = createStore();
   const notificationStore = createStore();
+  const sellerAuthStore = createStore();
   invitations.forEach(invitation => invitationStore.data.set(
     `invitation:${invitation.id}`, JSON.stringify(invitation)
   ));
@@ -47,12 +49,15 @@ const makeDependencies = ({ invitations = [], grants = [], now, sendExpirationEm
     invitationStore,
     grantStore,
     notificationStore,
+    sellerAuthStore,
     dependencies: {
       getInvitationStore: async () => invitationStore,
       getGrantStore: async () => grantStore,
       getExpirationNotificationStore: async () => notificationStore,
       now: () => now,
       sendExpirationEmail,
+      sendSellerExpirationEmail,
+      getSellerAuthStore: async () => sellerAuthStore,
       listRecords: async (store, prefix) => Promise.all((await store.list({ prefix })).blobs.map(({ key }) =>
         store.get(key, { type: 'json' })
       ))
@@ -322,4 +327,85 @@ test('a concurrent newer expiration watermark cannot be overwritten by an older 
   };
   assert.equal((await notifyExpiredGuestInvitations(state.dependencies)).sent, 0);
   assert.equal(emails, 0);
+});
+
+test('seller gets the branded one-use personal link and admin receives no private token', async () => {
+  const now = Date.UTC(2026, 11, 23);
+  const admin = [], seller = [];
+  const grant = { id: 'expired', invitationId: 'inv', email: 'buyer@example.com', sharedBy: 'new@primelinedist.com', sharedByName: 'New Seller', status: 'active', expiresAt: now - 1 };
+  const state = makeDependencies({
+    now, grants: [grant],
+    invitations: [{ id: 'inv', customerEmail: grant.email, sharedBy: 'old@primelinedist.com', customerName: 'Buyer <Co>' }],
+    sendExpirationEmail: async (message) => { admin.push(message); return { status: 'accepted' }; },
+    sendSellerExpirationEmail: async (message, key) => { seller.push({ message, key }); return { status: 'accepted' }; }
+  });
+  await notifyExpiredGuestInvitations(state.dependencies);
+  await notifyExpiredGuestInvitations(state.dependencies);
+  assert.equal(admin.length, 1);
+  assert.equal(admin[0].to, ADMIN_EMAIL);
+  assert.doesNotMatch(admin[0].html, /#seller=/);
+  assert.equal(seller.length, 1);
+  assert.equal(seller[0].message.to, grant.sharedBy);
+  assert.match(seller[0].message.html, /MANAGE MY CUSTOMERS/);
+  assert.match(seller[0].message.html, /Buyer &lt;Co&gt;/);
+  assert.match(seller[0].message.text, /No access has been renewed automatically/);
+  const token = decodeURIComponent(seller[0].message.text.match(/#seller=([^\s]+)/)[1]);
+  assert.equal(await consumeSellerMagicToken(token, state.sellerAuthStore, now), grant.sharedBy);
+  assert.equal(await consumeSellerMagicToken(token, state.sellerAuthStore, now), null);
+  assert.deepEqual(await state.grantStore.get('grant:expired', { type: 'json' }), grant);
+});
+
+test('recent previously notified expiration is recovered for seller only, older history is not mailed', async () => {
+  const now = Date.UTC(2026, 11, 24, 14);
+  const recent = { id: 'recent', email: 'recent@example.com', sharedBy: 'sales@primelinedist.com', status: 'active', expiresAt: now - 47 * 3600000 };
+  const old = { ...recent, id: 'old', email: 'old@example.com', expiresAt: now - 80 * 3600000 };
+  const seller = [], admin = [];
+  const state = makeDependencies({ now, grants: [recent, old],
+    sendExpirationEmail: async message => { admin.push(message); return { status: 'accepted' }; },
+    sendSellerExpirationEmail: async message => { seller.push(message); return { status: 'accepted' }; }
+  });
+  for (const grant of [recent, old]) await state.notificationStore.setJSON(
+    `customer-expiration:${hashEmail(grant.email)}`, { expiresAt: grant.expiresAt, status: 'sent' });
+  await notifyExpiredGuestInvitations(state.dependencies);
+  await notifyExpiredGuestInvitations(state.dependencies);
+  assert.equal(admin.length, 0);
+  assert.equal(seller.length, 1);
+  assert.match(seller[0].text, /recent@example.com/);
+});
+
+test('seller definite failures retry independently; unknown results never retry', async () => {
+  const now = Date.UTC(2026, 11, 23);
+  const grants = ['retry','unknown'].map((id, i) => ({ id, email: id + '@example.com', sharedBy: 'sales@primelinedist.com', status: 'active', expiresAt: now - i - 1 }));
+  const admin = [], seller = [];
+  const state = makeDependencies({ now, grants,
+    sendExpirationEmail: async message => { admin.push(message); return { status: 'accepted' }; },
+    sendSellerExpirationEmail: async (message, key) => {
+      seller.push({ message, key });
+      if (message.subject.includes('unknown@')) return { status: 'unknown' };
+      return { status: seller.filter(entry => entry.message.subject.includes('retry@')).length === 1 ? 'failed' : 'accepted' };
+    }
+  });
+  for (let i=0; i<3; i++) await notifyExpiredGuestInvitations(state.dependencies);
+  assert.equal(admin.length, 2);
+  assert.equal(seller.length, 3);
+  assert.equal(new Set(seller.map(entry => entry.key)).size, 3);
+});
+
+test('seller is not emailed for a live duplicate, revoked access, awaiting response or admin-owned access', async () => {
+  const now = Date.UTC(2026, 11, 23);
+  const grant = { id: 'expired', email: 'buyer@example.com', sharedBy: 'sales@primelinedist.com', status: 'active', expiresAt: now - 1 };
+  for (const grants of [
+    [grant, { ...grant, id: 'permanent', expiresAt: null }],
+    [{ ...grant, revokedAt: now - 2 }],
+    [{ ...grant, awaitingResponseAt: now }],
+    [{ ...grant, sharedBy: ADMIN_EMAIL }],
+    [{ ...grant, sharedBy: 'external@example.com' }]
+  ]) {
+    const seller = [];
+    const state = makeDependencies({ now, grants, sendExpirationEmail: async () => ({ status: 'accepted' }),
+      sendSellerExpirationEmail: async message => { seller.push(message); return { status: 'accepted' }; }
+    });
+    await notifyExpiredGuestInvitations(state.dependencies);
+    assert.equal(seller.length, 0);
+  }
 });
