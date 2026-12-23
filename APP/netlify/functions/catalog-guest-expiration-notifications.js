@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { ADMIN_EMAIL } from '../shared/admin-auth.js';
+import { issueSellerMagicToken } from '../shared/catalog-seller-link.js';
 import {
   acquireGuestCustomerLock,
+  catalogSellerEmailLink,
   escapeHtml,
   renderCatalogEmail,
   getActiveGrant,
@@ -43,11 +45,35 @@ const buildExpirationEmail = ({ customerName, customerEmail, salespersonName, sa
   };
 };
 
-const getEventKey = (invitationId, expiresAt) => {
+// Separate delivery records keep seller failures from resending the admin email.
+const buildSellerExpirationEmail = async (event, dependencies) => {
+  const { customerName, customerEmail, salespersonName, salespersonEmail, expiresAt } = event;
+  const expirationDate = new Date(expiresAt).toUTCString();
+  const token = await issueSellerMagicToken(salespersonEmail, dependencies);
+  const management = await catalogSellerEmailLink(salespersonEmail, salespersonEmail, { ...dependencies, sellerMagicToken: token });
+  const greeting = salespersonName ? `Hello ${salespersonName},` : 'Hello,';
+  const instructions = 'Please review this customer and decide whether to extend catalog access, make it permanent or leave it expired. You can manage access directly in My Customers. No access has been renewed automatically.';
+  return {
+    to: salespersonEmail,
+    subject: `Prime Line | Customer catalog access expired | ${customerEmail}`,
+    text: `${greeting}\n\nCatalog access has expired for ${customerName || customerEmail}.\nCustomer email: ${customerEmail}\nExpiration: ${expirationDate}\n\n${instructions}${management.text}`,
+    html: renderCatalogEmail({
+      heading: 'Customer catalog access expired', eyebrow: 'Catalog Management',
+      body: `<p>${escapeHtml(greeting)}</p><p style="line-height:1.7;">Your customer's catalog access has expired.</p>
+        <dl><dt><strong>Customer</strong></dt><dd>${escapeHtml(customerName || customerEmail)}</dd>
+        <dt><strong>Customer email</strong></dt><dd>${escapeHtml(customerEmail)}</dd>
+        <dt><strong>Expiration (UTC)</strong></dt><dd>${escapeHtml(expirationDate)}</dd></dl>
+        <p style="line-height:1.7;">${escapeHtml(instructions)}</p>${management.html}`,
+      footer: 'Prime Line Distributors · Catalog Administration'
+    })
+  };
+};
+
+const getEventKey = (invitationId, expiresAt, seller = false) => {
   const digest = createHash('sha256').update(`${invitationId}:${expiresAt}`).digest('hex');
   return {
-    storeKey: `expiration:${digest}`,
-    idempotencyKey: `catalog-expiration/${digest}`
+    storeKey: `${seller ? 'seller-expiration' : 'expiration'}:${digest}`,
+    idempotencyKey: `${seller ? 'catalog-seller-expiration' : 'catalog-expiration'}/${digest}`
   };
 };
 
@@ -104,15 +130,28 @@ const claimExpirationEvent = async (store, storeKey, invitationId, expiresAt, no
   throw new Error('Expiration notification claim conflicted repeatedly.');
 };
 
-const sendExpirationNotification = async (store, event, dependencies, now) => {
-  const { storeKey, idempotencyKey } = getEventKey(event.invitationId, event.expiresAt);
+const sendExpirationNotification = async (store, event, dependencies, now, seller = false) => {
+  const { storeKey, idempotencyKey } = getEventKey(event.invitationId, event.expiresAt, seller);
   const claim = await claimExpirationEvent(store, storeKey, event.invitationId, event.expiresAt, now);
   if (!claim) return 'skipped';
 
   let delivery;
+  // A definite failure creating a personal link is safe to retry. Once a send
+  // has been attempted, unknown delivery outcomes must never be resent.
+  let message;
   try {
-    const sendEmail = dependencies.sendExpirationEmail || sendGuestEmailWithResult;
-    delivery = await sendEmail(buildExpirationEmail(event), idempotencyKey);
+    message = seller ? await buildSellerExpirationEmail(event, dependencies) : buildExpirationEmail(event);
+  } catch {
+    console.error('Catalog expiration email could not be prepared.');
+    delivery = { status: 'failed' };
+  }
+  try {
+    if (message) {
+      const sendEmail = (seller ? dependencies.sendSellerExpirationEmail : dependencies.sendExpirationEmail) || sendGuestEmailWithResult;
+      // Seller retries generate a new short-lived link after a definite rejection.
+      // Give each such attempt its own key; unknown outcomes are not retried.
+      delivery = await sendEmail(message, seller ? `${idempotencyKey}/${claim.data.attempts}` : idempotencyKey);
+    }
   } catch {
     console.error('Catalog expiration notification outcome is unknown.');
     delivery = { status: 'unknown' };
@@ -174,6 +213,19 @@ const createEvent = (invitation, grant, invitationId, expiresAt, history) => {
   };
 };
 
+const finishWatermark = async (store, key, expiresAt, status, etag) => {
+  const recorded = await store.setJSON(key, {
+    expiresAt, status: status === 'skipped' ? 'unknown' : status
+  }, { onlyIfMatch: etag });
+  if (!recorded?.modified) {
+    const current = await store.get(key, { type: 'json' });
+    if (!Number.isFinite(current?.expiresAt) || current.expiresAt < expiresAt ||
+        (current.expiresAt === expiresAt && current.status !== 'unknown')) {
+      throw new Error('Expiration notification watermark could not be updated.');
+    }
+  }
+};
+
 export const notifyExpiredGuestInvitations = async (dependencies = {}) => {
   const now = dependencies.now || Date.now;
   const [invitationStore, grantStore, notificationStore] = await Promise.all([
@@ -231,19 +283,32 @@ export const notifyExpiredGuestInvitations = async (dependencies = {}) => {
 
       const customerKey = `customer-expiration:${hashEmail(email)}`;
       const watermarkEtag = await reserveCustomerExpiration(notificationStore, customerKey, event.expiresAt);
-      if (!watermarkEtag) continue;
-      const status = await sendExpirationNotification(notificationStore, event, dependencies, now);
-      const recorded = await notificationStore.setJSON(customerKey, {
-        expiresAt: event.expiresAt, status: status === 'skipped' ? 'unknown' : status
-      }, { onlyIfMatch: watermarkEtag });
-      if (!recorded?.modified) {
-        const current = await notificationStore.get(customerKey, { type: 'json' });
-        if (!Number.isFinite(current?.expiresAt) || current.expiresAt < event.expiresAt ||
-            (current.expiresAt === event.expiresAt && current.status !== 'unknown')) {
-          throw new Error('Expiration notification watermark could not be updated.');
-        }
+      if (watermarkEtag) {
+        const status = await sendExpirationNotification(notificationStore, event, dependencies, now);
+        await finishWatermark(notificationStore, customerKey, event.expiresAt, status, watermarkEtag);
+        if (Object.hasOwn(summary, status)) summary[status]++;
       }
-      if (Object.hasOwn(summary, status)) summary[status]++;
+
+      // The current grant owner is authoritative after a seller reassignment.
+      const owner = normalizeEmail(grant.sharedBy);
+      if (!owner || !/^[^\s@]+@primelinedist\.com$/.test(owner) ||
+          owner === normalizeEmail(ADMIN_EMAIL) || owner === email) continue;
+      const sellerKey = `customer-expiration-seller:${hashEmail(email)}`;
+      const previousSeller = await notificationStore.get(sellerKey, { type: 'json' });
+      // Never notify an older duplicate after a newer customer expiration.
+      const adminWatermark = await notificationStore.get(customerKey, { type: 'json' });
+      if (adminWatermark?.expiresAt > event.expiresAt) continue;
+      // Recover recent missing seller notices, including the first production
+      // expiration, without mailing the entire historical expired population.
+      if (!watermarkEtag && previousSeller?.expiresAt !== event.expiresAt &&
+          event.expiresAt < currentTime - 72 * 60 * 60 * 1000) continue;
+      const sellerEtag = await reserveCustomerExpiration(notificationStore, sellerKey, event.expiresAt);
+      if (!sellerEtag) continue;
+      const sellerStatus = await sendExpirationNotification(notificationStore, {
+        ...event, salespersonEmail: owner,
+        salespersonName: cleanLabel(grant.sharedByName || (owner === event.salespersonEmail ? event.salespersonName : ''))
+      }, dependencies, now, true);
+      await finishWatermark(notificationStore, sellerKey, event.expiresAt, sellerStatus, sellerEtag);
     } finally {
       await releaseLock();
     }
