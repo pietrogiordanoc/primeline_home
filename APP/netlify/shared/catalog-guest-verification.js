@@ -16,9 +16,9 @@ export const createGuestVerification = async (grant, dependencies = {}) => {
   const now = dependencies.now || Date.now;
   const createdAt = now();
   const lifetime = dependencies.lifetimeMs ?? GUEST_VERIFICATION_LIFETIME_MS;
-  const expiresAt = dependencies.lifetimeMs === undefined
+  const expiresAt = grant.expiresAt === null ? null : dependencies.lifetimeMs === undefined
     ? createdAt + lifetime : Math.min(createdAt + lifetime, grant.expiresAt ?? Infinity);
-  if (!Number.isFinite(expiresAt) || expiresAt <= createdAt) throw new Error('Catalog verification expiration is invalid.');
+  if (expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= createdAt)) throw new Error('Catalog verification expiration is invalid.');
   const token = (dependencies.createToken || createOpaqueToken)();
   const tokenHash = (dependencies.hashToken || hashToken)(token);
   const store = await (dependencies.getVerificationStore || getVerificationStore)();
@@ -50,32 +50,32 @@ export const sendVerificationEmail = async (email, links, dependencies = {}) => 
       : new Date(grant.expiresAt).toLocaleDateString('en-US', { dateStyle: 'long', timeZone: 'UTC' });
     const salesperson = [grant.sharedByName, grant.sharedBy].filter(Boolean).join(' - ') || 'Sales representative unavailable';
     const reference = grant.invitationId || grant.id;
-    return { link, expiration, salesperson, linkExpiration: new Date(expiresAt).toUTCString(), label: links.length === 1 ? 'Your catalog access' : `Invitation ${index + 1} (reference ${reference})` };
+    return { link, expiration, salesperson, linkExpiration: expiresAt === null ? 'Private link: reusable, no expiration while access remains active' : `One-time link expires: ${new Date(expiresAt).toUTCString()}`, label: links.length === 1 ? 'Your catalog access' : `Invitation ${index + 1} (reference ${reference})` };
   });
   const safeEmail = escapeHtml(email);
   const reset = dependencies.recoveryAction === 'reset';
   const heading = reset ? 'Your catalog access has been reset' : 'Verify your catalog access';
   const explanation = reset ? 'Your previous browser sessions have been reset. Use the link below to open your catalog again.' : 'Use the link below to recover access to the Prime Line Specialty Foods Catalog.';
   const textChoices = choices.map(({ label, salesperson, expiration, link, linkExpiration }) =>
-    `${label}\nInvited by: ${salesperson}\nAccess expires: ${expiration}\nOne-time link expires: ${linkExpiration}\n${link}`
+    `${label}\nInvited by: ${salesperson}\nAccess expires: ${expiration}\n${linkExpiration}\n${link}`
   ).join('\n\n');
   const htmlChoices = choices.map(({ label, salesperson, expiration, link, linkExpiration }) => `
     <div style="margin-top:20px;padding:14px;border:1px solid #eeeae3;">
       <strong>${escapeHtml(label)}</strong><br>
       Invited by: ${escapeHtml(salesperson)}<br>
       Access expires: ${escapeHtml(expiration)}<br>
-      One-time link expires: ${escapeHtml(linkExpiration)}<br>
+      ${escapeHtml(linkExpiration)}<br>
       <a href="${link}" style="display:inline-block;margin-top:12px;padding:14px 22px;background:#17284d;color:#fff;text-decoration:none;font-size:12px;font-weight:bold;letter-spacing:1px;">OPEN CATALOG</a>
     </div>
   `).join('');
   return (dependencies.sendEmail || sendGuestEmail)({
     to: email,
     subject: `Prime Line | ${heading}`,
-    text: `${explanation} Each link is valid once and does not extend access. If you did not expect this email, you can ignore it.\n\n${textChoices}`,
+    text: `${explanation} Links do not extend access. Keep your private link confidential. If you did not expect this email, you can ignore it.\n\n${textChoices}`,
     html: renderCatalogEmail({ baseUrl, heading, body: `
       <p style="color:#737984;font-size:14px;line-height:1.6;">${escapeHtml(explanation)}</p>
       <p>For ${safeEmail}</p>
-      ${htmlChoices}`, footer: 'Each verification link can be used once and does not extend access. If you did not expect this email, you can ignore it.' })
+      ${htmlChoices}`, footer: 'Links do not extend access. Keep your private link confidential. If you did not expect this email, you can ignore it.' })
   });
 };
 

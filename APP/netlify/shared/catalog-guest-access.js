@@ -60,6 +60,16 @@ export const normalizeEmail = (value) => {
 
 export const isGuestDuration = (value) => Object.hasOwn(GUEST_DURATIONS, value);
 
+// A still-pending permanent invitation has no deadline, including legacy records.
+export const guestInvitationExpiresAt = invitation =>
+  invitation.status === 'pending' && !invitation.usedAt && invitation.duration === 'permanent'
+    ? null : invitation.expiresAt;
+
+export const isGuestInvitationCurrent = (invitation, now) => {
+  const expiry = guestInvitationExpiresAt(invitation);
+  return expiry === null || (Number.isFinite(expiry) && expiry > now);
+};
+
 export const getGrantExpiresAt = (duration, startTime) => {
   if (duration === 'permanent') return null;
   if (duration === '24-hours') return startTime + 24 * 60 * 60 * 1000;
@@ -256,6 +266,7 @@ export const authorizeGuestDevice = async (grantId, event, options = {}) => {
     if (grant.id !== grantId || !getActiveGrant(grant, now()) ||
         (options.requireActiveStatus && grant.status !== 'active')) return { expired: true };
     if (options.email && grant.email !== options.email) return { expired: true };
+    if (options.requirePermanent && (grant.status !== 'active' || grant.expiresAt !== null)) return { expired: true };
     const version = grant.deviceVersion || 0;
     if (startingVersion === undefined) startingVersion = version;
     else if (startingVersion !== version) return { resetConflict: true };
@@ -512,7 +523,7 @@ export const createGuestInvitationRecord = ({
       duration,
       status: 'pending',
       createdAt: now,
-      expiresAt: now + GUEST_INVITATION_LIFETIME_MS,
+      expiresAt: duration === 'permanent' ? null : now + GUEST_INVITATION_LIFETIME_MS,
       usedAt: null,
       grantId: createId(),
       tokenHash
@@ -597,7 +608,9 @@ export const sendCatalogInvitationEmail = async (invitation, token, dependencies
   const reissued = dependencies.notificationAction === 'reissued';
   const heading = reissued ? 'Your catalog invitation has been reissued' : 'Your catalog invitation';
   const introduction = reissued ? 'Your replacement invitation to the Prime Line Specialty Foods Catalog is ready.' : 'You have been invited to explore the Prime Line Specialty Foods Catalog.';
-  const linkUsageText = 'This invitation link must be opened within 30 days. Once activated, it can be reused on any browser or device while catalog access remains active.';
+  const linkUsageText = invitation.duration === 'permanent'
+    ? 'Your private catalog link has no expiration and can be reused while your access remains active. Keep it private.'
+    : 'This invitation link must be opened within 30 days. Once activated, it can be reused on any browser or device while catalog access remains active.';
   const inviterHtml = inviterEmail
     ? `<div style="max-width:340px;margin:22px auto 0;padding:14px 18px;border:1px solid #eeeae3;background:#faf9f6;text-align:left;">
         <div style="margin-bottom:7px;color:#c4933b;font-size:10px;font-weight:bold;letter-spacing:2px;text-transform:uppercase;">Invited by</div>

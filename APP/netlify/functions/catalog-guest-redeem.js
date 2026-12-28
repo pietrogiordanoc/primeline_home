@@ -17,6 +17,7 @@ import {
   guestDeviceIdentity,
   hashToken,
   isGuestDuration,
+  isGuestInvitationCurrent,
   jsonResponse,
   parseBody
 } from '../shared/catalog-guest-access.js';
@@ -61,7 +62,7 @@ const redeemInvitation = async (token, event, dependencies, now) => {
       await tryInvalidateGuestAdminIndex(dependencies);
     }
     if (invitation.status === 'pending' && !invitation.usedAt) {
-      if (!Number.isFinite(invitation.expiresAt) || invitation.expiresAt <= now()) {
+      if (!isGuestInvitationCurrent(invitation, now())) {
         return jsonResponse({ error: 'This invitation is invalid or has expired.' }, 401);
       }
 
@@ -143,23 +144,29 @@ const redeemVerification = async (token, event, dependencies, now) => {
   if (
     !record ||
     record.tokenHash !== hash ||
-    record.usedAt ||
-    !Number.isFinite(record.expiresAt) ||
-    record.expiresAt <= now()
+    record.grantId !== pointer.grantId
   ) return jsonResponse({ error: 'This verification link is invalid or has expired.' }, 401);
-
-  const legacyClaims = await (dependencies.getClaimStore || getGuestClaimStore)();
-  if (await legacyClaims.get(`claim:${hash}`)) {
-    return jsonResponse({ error: 'This verification link has already been used.' }, 409);
-  }
 
   const grantStore = await (dependencies.getGrantStore || getGrantStore)();
   const grant = await grantStore.get(`grant:${record.grantId}`, { type: 'json' });
   if (!getActiveGrant(grant, now()) || grant.email !== record.email) {
     return jsonResponse({ error: 'Catalog access is no longer active.' }, 401);
   }
+  // The current grant, not the age or original duration of the link, controls
+  // permanent access. Deleted/revoked grants and missing tokens never qualify.
+  const permanent = grant.status === 'active' && grant.expiresAt === null;
+  if (!permanent) {
+    if (record.usedAt || !Number.isFinite(record.expiresAt) || record.expiresAt <= now()) {
+      return jsonResponse({ error: 'This verification link is invalid or has expired.' }, 401);
+    }
+    const legacyClaims = await (dependencies.getClaimStore || getGuestClaimStore)();
+    if (await legacyClaims.get(`claim:${hash}`)) {
+      return jsonResponse({ error: 'This verification link has already been used.' }, 409);
+    }
+  }
   const device = await (dependencies.authorizeDevice || authorizeGuestDevice)(grant.id, event, {
-    ...dependencies, now, email: record.email, verification: { hash, expiresAt: record.expiresAt }
+    ...dependencies, now, email: record.email,
+    ...(permanent ? { requirePermanent: true } : { verification: { hash, expiresAt: record.expiresAt } })
   });
   if (device.resetConflict) return jsonResponse({ error: 'Catalog sessions were invalidated. Please try again.' }, 409);
   if (device.verificationUsed) return jsonResponse({ error: 'This verification link has already been used.' }, 409);
