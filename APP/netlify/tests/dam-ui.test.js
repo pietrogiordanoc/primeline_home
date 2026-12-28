@@ -268,6 +268,8 @@ test('collection sidebar preserves full details and limits editing to administra
   assert.doesNotMatch(text(visitor), /Edit Collection/);
   assert.match(text(admin), /Share Collection/);
   assert.doesNotMatch(text(visitor), /Share Collection/);
+  assert.match(text(collectionSidebar(collection, () => {}, null, true)), /Share Collection/);
+  assert.doesNotMatch(text(collectionSidebar(collection, () => {}, null, true)), /Edit Collection/);
   assert.doesNotMatch(text(collectionSidebar({ ...collection, status: 'draft' }, () => {}, () => {})), /Share Collection/);
 });
 
@@ -1289,4 +1291,50 @@ test('breadcrumbs navigate to each level and Back opens the immediate parent', (
   crumbs.children.find((child) => child.tag === 'button' && child.children[0].textContent === 'Group').listeners.click();
   assert.equal(destination, 'Group');
   assert.equal(crumbs.children.at(-1).attributes['aria-current'], 'page');
+});
+
+
+test('Collections within Groups start alphabetically for both roles and allow manual ordering', () => {
+  for (const isGuest of [false, true]) {
+    const ui = setup();
+    const main = { children: [], replaceChildren(...children) { this.children = children; } };
+    ui.setMain(main);
+    const model = isGuest ? ui.guest : ui.state;
+    model.groups = [{ id: 'g', name: 'Group' }];
+    model.groupId = 'g';
+    model.collections = ['zulu', 'ALPHA', 'Bravo'].map((name, i) => ({ id: 'c'+i, name, groupId: 'g', fileCount: 0, totalBytes: 0, status: 'published' }));
+    (isGuest ? ui.showGuestCollections : ui.renderCollections)();
+    const nodes = (node) => [node, ...(node.children || []).flatMap(nodes)];
+    const names = () => nodes(main).filter((node) => node.tag === 'h3').map((node) => node.children[0].textContent);
+    assert.deepEqual(names(), ['ALPHA', 'Bravo', 'zulu']);
+    const sort = nodes(main).find((node) => node.attributes?.['aria-label'] === 'Sort Collections');
+    sort.value = 'manual'; sort.listeners.change();
+    assert.deepEqual(names(), ['zulu', 'ALPHA', 'Bravo']);
+    assert.ok(!nodes(main).some((node) => node.textContent === 'Preview as Guest'));
+  }
+});
+
+
+test('Collection sharing accepts multiple emails and reports partial failures without widening access', async () => {
+  const requests = [];
+  const ui = setup({ URL, location: { origin: 'https://primelinedist.com' }, fetch: async (url, opts) => {
+    const data = JSON.parse(opts.body);
+    requests.push(data);
+    const ok = data.email !== 'existing@example.com';
+    return { ok, status: ok ? 200 : 409, json: async () => ok ? {} : { error: 'Already authorized' } };
+  } });
+  const nodes = (node) => [node, ...(node.children || []).flatMap(nodes)];
+  const text = (node) => nodes(node).map((child) => child.textContent || '').join(' ');
+  const card = ui.collectionSidebar({ id: 'c', name: 'Artwork', status: 'published' }, () => {}, () => {});
+  nodes(card).find((node) => node.tag === 'button' && text(node).includes('Share Collection')).listeners.click();
+  const field = nodes(ui.body).find((node) => node.tag === 'textarea');
+  field.value = 'Printer@example.com, colleague@example.com; existing@example.com\nprinter@example.com';
+  const save = nodes(ui.body).find((node) => node.tag === 'button' && text(node).includes('Authorize & create link'));
+  await save.listeners.click();
+  assert.deepEqual(requests.map((row) => row.email), ['printer@example.com', 'colleague@example.com', 'existing@example.com']);
+  assert.ok(requests.every((row) => row.action === 'authorizations.save' && row.collections[0] === 'c' &&
+    row.collections.length === 1 && row.scope === 'selected' && row.singleCollectionShare && !row.canDelegate));
+  assert.match(text(ui.body), /2 authorized/);
+  assert.match(text(ui.body), /existing@example.com: Already authorized/);
+  assert.ok(nodes(ui.body).some((node) => node.value === 'https://primelinedist.com/primelinedam/?collection=c'));
 });

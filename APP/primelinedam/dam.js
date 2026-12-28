@@ -513,6 +513,7 @@ const state = {
   groups: [],
   rootOrder: [],
   groupId: null,
+  groupSort: 'name',
   settings: { planCapacityGb: 100, categories: [] },
   usage: { files: 0, bytes: 0 },
   query: '',
@@ -588,7 +589,6 @@ const NAV = [
   ['settings', 'Settings', 'settings']
 ];
 
-const previewButton = (collection = null) => h('button', { class: 'btn small', onClick: () => previewGuest(collection) }, icon('eye'), 'Preview as Guest');
 
 function renderShell() {
   const nav = h('nav', { class: 'nav' }, NAV.map(([id, label, ic]) => {
@@ -881,7 +881,7 @@ function collectionImages(collection, refresh, className) {
   }) : h('div', { class: 'ph' }, icon('image')));
 }
 
-function collectionSidebar(collection, refresh, edit) {
+function collectionSidebar(collection, refresh, edit, canShare = Boolean(edit && collection.status === 'published')) {
   return h('aside', { class: 'panel collection-sidebar', 'aria-label': 'Collection details' },
     collectionImages(collection, refresh, 'explorer-images'),
     h('div', { class: 'collection-details' },
@@ -891,9 +891,9 @@ function collectionSidebar(collection, refresh, edit) {
       collection.category ? h('p', { class: 'collection-meta' }, collection.category) : null,
       collection.description ? h('p', { class: 'collection-description' }, collection.description) : null,
       collection.sharedNote && !edit ? h('p', { class: 'collection-shared-note' }, collection.sharedNote) : null,
-      edit ? h('div', { class: 'actions', style: 'flex-wrap:wrap' },
-        h('button', { class: 'btn', onClick: edit }, icon('edit'), 'Edit Collection'),
-        collection.status === 'published' ? h('button', { class: 'btn primary', onClick: () => shareCollection(collection) }, icon('share'), 'Share Collection') : null) : null));
+      edit || canShare ? h('div', { class: 'actions', style: 'flex-wrap:wrap' },
+        edit ? h('button', { class: 'btn', onClick: edit }, icon('edit'), 'Edit Collection') : null,
+        canShare ? h('button', { class: 'btn primary', onClick: () => shareCollection(collection) }, icon('share'), 'Share Collection') : null) : null));
 }
 
 const refreshAdminImage = async (id, field, force = false) => {
@@ -956,6 +956,19 @@ function explorerCollectionSearch(model, isGuest, content) {
   return [h('div', { class: 'explorer-global-search' }, control), results, content];
 }
 
+function orderedGroupCollections(rows, sort = 'name') {
+  return sort === 'manual' ? rows : [...rows].sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }) || a.id.localeCompare(b.id));
+}
+
+function groupSortControl(model, redraw) {
+  const select = h('select', { 'aria-label': 'Sort Collections' },
+    h('option', { value: 'name' }, 'Name (A–Z)'), h('option', { value: 'manual' }, 'Manual order'));
+  select.value = model.groupSort || 'name';
+  select.addEventListener('change', () => { model.groupSort = select.value; redraw(); });
+  return select;
+}
+
 function renderCollections(title = 'Prime Line DAM', subtitle = 'Digital Asset Management') {
   const group = state.groups.find((entry) => entry.id === state.groupId);
   const root = () => { state.groupId = null; state.query = ''; renderCollections(); };
@@ -978,7 +991,7 @@ function renderCollections(title = 'Prime Line DAM', subtitle = 'Digital Asset M
         h('p', {}, query ? 'Try a different search.' : 'Create a Collection to start uploading assets.')));
       return;
     }
-    if (group) grid.replaceChildren(...rows.map((collection) => collectionCard(collection, !query)));
+    if (group) grid.replaceChildren(...orderedGroupCollections(rows, state.groupSort).map((collection) => collectionCard(collection, !query)));
     else grid.replaceChildren(...orderedRootEntries(groups, rows, state.rootOrder).map((entry) =>
       entry.type === 'group' ? groupCard(entry.item, !query) : collectionCard(entry.item, !query)));
   };
@@ -986,12 +999,12 @@ function renderCollections(title = 'Prime Line DAM', subtitle = 'Digital Asset M
     h('div', { class: 'head' },
       h('div', { class: 'grow title' }, h('h1', {}, group ? group.name : title), h('p', {}, group ? group.description || 'Collection Group' : subtitle)),
       searchControl(search, (value) => { state.query = value; draw(); }),
-      previewButton(),
       h('button', { class: 'admin-chip', onClick: () => go('settings') }, h('span', { class: 'avatar' }, 'PL'), 'Prime Line Admin')),
     ...(group ? [navigationBar([{ name: 'Collections', open: root }, { name: group.name, open: () => renderCollections() }])] : []),
     h('div', { class: 'actions bar-actions' },
       !group ? h('button', { class: 'btn', onClick: () => openGroupModal() }, icon('plus'), 'New Group') : null,
-      h('button', { class: 'btn primary', onClick: () => openCollectionModal() }, icon('plus'), 'New Collection')),
+      h('button', { class: 'btn primary', onClick: () => openCollectionModal() }, icon('plus'), 'New Collection'),
+      group ? groupSortControl(state, draw) : null),
     ...(!group ? [h('p', { class: 'drag-hint', hidden: true }, 'Drop on a Group to move a Collection; use card edges to reorder.')] : []),
     ...(group ? [collectionDropTargets(group.id)] : []),
     grid);
@@ -1252,12 +1265,13 @@ function wireReorder(card, type = 'collection') {
     if (kind === 'group') { await moveCollection(dragId, card.dataset.id); return; }
     if (state.groupId) {
       if (dragType !== 'collection' || type !== 'collection') return;
-      const ids = state.collections.filter((entry) => entry.groupId === state.groupId).map((entry) => entry.id);
+      const ids = orderedGroupCollections(state.collections.filter((entry) => entry.groupId === state.groupId), state.groupSort).map((entry) => entry.id);
       const source = ids.indexOf(dragId);
       if (source < 0 || !ids.includes(card.dataset.id)) return;
       ids.splice(source, 1);
       ids.splice(ids.indexOf(card.dataset.id) + (kind === 'after' ? 1 : 0), 0, dragId);
       await api('collection.reorder', { ids });
+      state.groupSort = 'manual';
     } else {
       const groups = state.groups;
       const groupIds = new Set(groups.map((group) => group.id));
@@ -1486,7 +1500,6 @@ function renderExplorer() {
     h('div', { class: 'seg' }, modeButton('grid', 'grid', 'Grid view'), modeButton('list', 'list', 'List view')),
     h('button', { class: 'btn', onClick: newFolder }, icon('folderplus'), 'New Folder'),
     uploadOptions,
-    previewButton(collection.status === 'published' ? collection : null),
     pickFiles, pickFolder);
 
   const body = h('div', { class: 'drop', id: 'drop' });
@@ -2812,7 +2825,7 @@ function renderSettings() {
     toast('Settings saved.');
   }));
   mainEl.replaceChildren(
-    h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, 'Settings'), h('p', {}, 'Preferences for Prime Line DAM.')), previewButton()),
+    h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, 'Settings'), h('p', {}, 'Preferences for Prime Line DAM.'))),
     h('div', { class: 'settings' },
       h('div', { class: 'panel' },
         h('h3', {}, 'Storage'),
@@ -2827,7 +2840,7 @@ function renderSettings() {
 }
 
 /* ---------- Access and activity ---------- */
-const guest = { session: null, collections: [], groups: [], rootOrder: [], groupId: null, collection: null, items: [], parentId: null,
+const guest = { session: null, collections: [], groups: [], rootOrder: [], groupId: null, groupSort: 'name', collection: null, items: [], parentId: null,
   search: '', selected: new Set(), mode: localStorage.getItem('dam-mode') || 'grid' };
 
 function renderAccess(isGuest = false) {
@@ -2835,8 +2848,7 @@ function renderAccess(isGuest = false) {
   const content = h('div', { class: 'settings' }, h('p', { class: 'hint' }, 'Loading…'));
   mainEl.replaceChildren(
     h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, 'Access & Sharing'),
-      h('p', {}, isGuest ? 'Manage the collaborators you authorized.' : 'Manage authorized collaborators and their access.')),
-    !isGuest ? previewButton() : null),
+      h('p', {}, isGuest ? 'Manage the collaborators you authorized.' : 'Manage authorized collaborators and their access.'))),
     content);
 
   const load = guard(async () => {
@@ -2949,7 +2961,7 @@ const copyLinkControl = (url, label = 'Access link') => {
 };
 
 function shareCollection(collection) {
-  const email = h('input', { type: 'email', placeholder: 'printer@company.com', required: true });
+  const emails = h('textarea', { rows: '4', placeholder: 'printer@company.com, colleague@company.com' });
   const canDelegate = h('input', { type: 'checkbox' });
   const result = h('div', { role: 'status' });
   const save = h('button', { class: 'btn primary' }, 'Authorize & create link');
@@ -2957,48 +2969,46 @@ function shareCollection(collection) {
     title: 'Share Collection',
     body: h('div', { class: 'modal-b' },
       h('b', {}, collection.name),
-      h('p', { class: 'hint' }, 'The recipient can view and download only this Collection after verifying their email. Access remains active until revoked.'),
-      h('label', { class: 'field' }, h('span', {}, 'Recipient email'), email),
+      h('p', { class: 'hint' }, 'Recipients can view and download only this Collection after verifying their email. Access remains active until revoked.'),
+      h('label', { class: 'field' }, h('span', {}, 'Recipient emails'), emails,
+        h('span', { class: 'hint' }, 'Separate addresses with commas, semicolons or new lines.')),
       h('label', {}, canDelegate, ' Can authorize others'),
       result),
     footer: h('div', { class: 'modal-f' },
-      h('button', { class: 'btn', onClick: () => { dialog.close(); previewGuest(collection); } }, icon('eye'), 'Preview as Guest'),
       h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'), save)
   });
   save.addEventListener('click', guard(async () => {
-    if (!email.reportValidity()) return;
-    save.disabled = true;
-    result.replaceChildren();
+    const addresses = [...new Set(emails.value.toLowerCase().split(/[\s,;]+/).filter(Boolean))];
+    if (!addresses.length || addresses.length > 50 || addresses.some((address) =>
+      address.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address))) {
+      result.replaceChildren(h('p', { class: 'err' }, 'Enter between 1 and 50 valid email addresses.'));
+      return;
+    }
+    const delegate = canDelegate.checked === true;
+    save.disabled = emails.disabled = canDelegate.disabled = true;
+    result.replaceChildren(h('p', { class: 'hint' }, 'Authorizing…'));
     try {
-      await accessApi('authorizations.save', { email: email.value, canDelegate: canDelegate.checked,
-        scope: 'selected', collections: [collection.id], singleCollectionShare: true });
-      result.replaceChildren(h('p', {}, 'Access authorized. Copy this link and send it to the recipient.'), copyLinkControl(collectionLink(collection)));
-      toast('Collection access authorized.');
-    } finally { save.disabled = false; }
+      const authorized = [], failed = [];
+      for (const address of addresses) {
+        try {
+          await accessApi('authorizations.save', { email: address, canDelegate: delegate,
+            scope: 'selected', collections: [collection.id], singleCollectionShare: true });
+          authorized.push(address);
+        } catch (error) {
+          failed.push({ address, message: error.message || 'Request failed.' });
+        }
+      }
+      result.replaceChildren(
+        ...(authorized.length ? [h('p', {}, `${authorized.length} authorized. Copy this link and send it to the authorized recipients.`),
+          h('ul', {}, authorized.map((address) => h('li', {}, address))),
+          copyLinkControl(collectionLink(collection))] : []),
+        ...(failed.length ? [h('p', { class: 'err' }, `${failed.length} not authorized:`),
+          h('ul', {}, failed.map(({ address, message }) => h('li', {}, `${address}: ${message}`)))] : []));
+      if (authorized.length) toast('Collection access authorized.');
+    } finally { save.disabled = emails.disabled = canDelegate.disabled = false; }
   }));
 }
 
-const previewGuest = (collection = null) => {
-  const role = h('select', {}, h('option', { value: 'visitor' }, 'Authorized Visitor'), h('option', { value: 'delegator' }, 'Authorized Delegator'));
-  const result = h('div');
-  const button = h('button', { class: 'btn primary' }, 'Generate preview link');
-  const dialog = openModal({
-    title: 'Preview as Guest',
-    body: h('div', { class: 'modal-b' },
-      h('p', { class: 'hint' }, 'Open this single-use link in a private or incognito window. It expires in 15 minutes and cannot change real authorizations.'),
-      collection ? h('p', {}, `Preview only: ${collection.name}`) : null,
-      h('label', { class: 'field' }, h('span', {}, 'Role'), role), result),
-    footer: h('div', { class: 'modal-f' }, h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'), button)
-  });
-  button.addEventListener('click', guard(async () => {
-    button.disabled = true;
-    try {
-      const { token } = await accessApi('preview.create', { role: role.value, ...(collection ? { collectionId: collection.id } : {}) });
-      result.replaceChildren(copyLinkControl(`${collectionLink(collection)}#preview=${token}`, 'Preview link'));
-      result.querySelector('input').select();
-    } finally { button.disabled = false; }
-  }));
-};
 
 const activityLabel = (value) => String(value || 'Unknown').replace(/([a-z])([A-Z])/g, '$1 $2')
   .replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
@@ -3148,7 +3158,7 @@ const renderActivity = guard(async () => {
   } }, 'Reset Filters');
   mainEl.replaceChildren(
     h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, 'Activity Log'),
-      h('p', {}, 'Download events record requests, not completed downloads.')), previewButton()),
+      h('p', {}, 'Download events record requests, not completed downloads.'))),
     h('div', { class: 'panel activity-filters' },
       h('label', { class: 'field' }, h('span', {}, 'User'), user),
       h('label', { class: 'field' }, h('span', {}, 'Activity'), activity),
@@ -3254,7 +3264,7 @@ function showGuestCollections() {
       group ? c.groupId === group.id : !c.groupId || !guest.groups.some((g) => g.id === c.groupId));
     const groups = group ? [] : guest.groups;
     const cards = query ? collectionSearchResults(query, guest, true) :
-      group ? rows.map((collection) => guestCollectionCard(collection)) : orderedRootEntries(groups, rows, guest.rootOrder).map((entry) =>
+      group ? orderedGroupCollections(rows, guest.groupSort).map((collection) => guestCollectionCard(collection)) : orderedRootEntries(groups, rows, guest.rootOrder).map((entry) =>
         entry.type === 'group' ? guestGroupCard(entry.item) : guestCollectionCard(entry.item));
     grid.replaceChildren(...(cards.length ? cards :
       [h('div', { class: 'empty', style: 'grid-column:1/-1' }, h('h3', {}, query ? 'No matching results' : 'No Collections available'))]));
@@ -3262,7 +3272,8 @@ function showGuestCollections() {
   mainEl.replaceChildren(h('div', { class: 'head' },
     h('div', { class: 'grow title' }, h('h1', {}, group ? group.name : 'Prime Line DAM'), h('p', {}, group ? group.description || 'Collection Group' : 'Digital Asset Management')),
     searchControl(search, draw)),
-    ...(group ? [navigationBar([{ name: 'Collections', open: root }, { name: group.name, open: showGuestCollections }])] : []),
+    ...(group ? [navigationBar([{ name: 'Collections', open: root }, { name: group.name, open: showGuestCollections }]),
+      h('div', { class: 'actions bar-actions' }, groupSortControl(guest, draw))] : []),
     grid);
   draw();
 }
@@ -3349,7 +3360,8 @@ function renderGuestExplorer() {
   const fileSearch = searchControl(search, (value) => { guest.search = value; guest.selected.clear(); draw(); });
   const explorerContent = h('div', {}, navigationBar(steps),
     h('div', { class: 'explorer-layout' },
-      collectionSidebar(details, (field, force) => refreshGuestImage(collection.id, field, force)),
+      collectionSidebar(details, (field, force) => refreshGuestImage(collection.id, field, force), null,
+        Boolean(guest.session?.canDelegate && !guest.session.preview)),
       h('div', { class: 'explorer-workspace' },
         guest.parentId === null ? artworkPackages(guest.items, downloadGuestItem) : null,
         h('div', { class: 'panel explorer-files' },

@@ -454,3 +454,21 @@ test('scoped preview links grant only the selected Collection and remain read-on
   assert.deepEqual(body(list).collections.map((c) => c.id), [A]);
   assert.equal((await visitor(request('asset.list', { collectionId: B }, preview))).statusCode, 404);
 });
+
+
+test('delegators can share only a Collection inside their scope and cannot claim another grant', async () => {
+  const s = setup();
+  const options = { scope: 'selected', collections: [A], singleCollectionShare: true };
+  await s.grant('delegate@example.com', { scope: 'selected', collections: [A], canDelegate: true });
+  await s.grant('other@example.com', options);
+  const delegate = await s.login('delegate@example.com');
+  assert.equal((await s.grant('printer@example.com', options, delegate)).statusCode, 200);
+  assert.equal((await s.grant('printer@example.com', options, delegate)).statusCode, 200);
+  assert.equal((await s.grant('outside@example.com', { ...options, collections: [B] }, delegate)).statusCode, 403);
+  assert.equal((await s.grant('other@example.com', options, delegate)).statusCode, 409);
+  const printer = await s.login('printer@example.com');
+  assert.deepEqual(body(await s.call('session', {}, printer)).collections, [A]);
+  assert.equal((await s.grant('child@example.com', options, printer)).statusCode, 403);
+  await s.call('authorizations.revoke', { email: 'delegate@example.com' }, adminCookie);
+  assert.equal(body(await s.call('session', {}, printer)).authenticated, false);
+});

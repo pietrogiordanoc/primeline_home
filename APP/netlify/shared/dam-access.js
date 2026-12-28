@@ -317,7 +317,10 @@ export const createAccess = ({ stores, now = () => Date.now(), sendCode, getProf
       const previous = existing?.data;
       const active = previous?.active && await effectiveGrant(email, previous.id);
       if (input.singleCollectionShare === true) {
-        if (!manager.admin || requested.scope !== 'selected' || requested.collections.length !== 1) deny();
+        if (requested.scope !== 'selected' || requested.collections.length !== 1) deny();
+        if (previous && !manager.admin && (previous.authorizer !== manager.email || (previous.active && previous.parentId !== manager.grantId))) {
+          deny('This email is already managed by another authorizer.', 409);
+        }
         if (previous?.active) {
           if (active && previous.scope === 'selected' && previous.collections.length === 1 &&
               previous.collections[0] === requested.collections[0] && active.scope === 'selected' && active.collections.length === 1 &&
