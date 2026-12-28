@@ -25,9 +25,16 @@ const setListStatus = (message, isError = false) => {
 const formatDate = (value) => (value ? new Date(value).toLocaleString() : '—');
 
 const recordsEndpoint='/.netlify/functions/hr-application-records';
+const viewerEndpoint='/.netlify/functions/hr-viewer-access';
+const accessFragment=new URLSearchParams(location.hash.slice(1));
+const accessToken=accessFragment.get('access');
+if(accessToken)history.replaceState(null,'',location.pathname+location.search);
+const viewerRequest=async body=>{const response=await fetch(viewerEndpoint,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify(body)});const result=await response.json();if(!response.ok)throw Error(result.error||'Access unavailable.');return result;};
+const viewerStatus=document.querySelector('#viewerLinkStatus');
+document.querySelector('#viewerLinkForm').addEventListener('submit',async e=>{e.preventDefault();const button=e.target.querySelector('button');button.disabled=true;viewerStatus.textContent='Requesting access…';try{const result=await viewerRequest({action:'request',email:document.querySelector('#viewerEmail').value});viewerStatus.textContent=result.message;}catch(error){viewerStatus.textContent=error.message;}finally{button.disabled=false;}});
 let mode=null;
 const requestHeaders=async()=>{
-  if(mode==='admin')return {};
+  if(mode==='admin'||mode==='viewer')return {};
   const {data:{session}}=await supabase.auth.getSession();
   return session?.access_token?{Authorization:'Bearer '+session.access_token}:{};
 };
@@ -117,7 +124,7 @@ const loadApplications = async () => {
     [formatDate(row.submitted_at),row.applicant_name,row.applicant_email,row.status].forEach(value=>{const td=document.createElement('td');td.textContent=value;tr.append(td);});
     const pdfCell=document.createElement('td');pdfCell.append(linkButton('Open PDF',row.id,'pdf'));tr.append(pdfCell);
     const resumeCell=document.createElement('td');if(row.hasResume)resumeCell.append(linkButton('Open résumé',row.id,'resume'));else resumeCell.textContent='—';tr.append(resumeCell);
-    const actions=document.createElement('td'),button=document.createElement('button');button.type='button';button.className='hr-button';button.textContent='Resend';button.addEventListener('click',()=>openResend(row.id));actions.append(button);tr.append(actions);
+    if(mode!=='viewer'){const actions=document.createElement('td'),button=document.createElement('button');button.type='button';button.className='hr-button';button.textContent='Resend';button.addEventListener('click',()=>openResend(row.id));actions.append(button);tr.append(actions);}
     applicationsBody.append(tr);
   }
   previous.disabled=page===0;next.disabled=(page+1)*PAGE_SIZE>=count;
@@ -131,7 +138,7 @@ document.querySelector('#reloadApplications').addEventListener('click',loadAppli
 previous.addEventListener('click',()=>{if(page>0){page--;loadApplications();}});
 next.addEventListener('click',()=>{if((page+1)*PAGE_SIZE<count){page++;loadApplications();}});
 const showSignedIn=async session=>{
-  if(mode==='admin')return;
+  if(mode==='admin'||mode==='viewer')return;
   if(!['hr','admin'].includes(session.user.app_metadata?.role)){
     loginSection.hidden=false;listSection.hidden=true;setLoginStatus('An authorized HR account is required.',true);return;
   }
@@ -139,7 +146,7 @@ const showSignedIn=async session=>{
   mode='hr';currentUser=session.user.id;loginSection.hidden=true;listSection.hidden=false;await loadApplications();
 };
 const showSignedOut=()=>{
-  if(mode==='admin')return;mode=null;currentUser=null;loadVersion++;applicationsBody.replaceChildren();if(dialog.open)dialog.close();dialogRecipients.replaceChildren();resendApplication=null;operationId=null;resendVersion++;loginSection.hidden=false;listSection.hidden=true;
+  if(mode==='admin'||mode==='viewer')return;mode=null;currentUser=null;loadVersion++;applicationsBody.replaceChildren();if(dialog.open)dialog.close();dialogRecipients.replaceChildren();resendApplication=null;operationId=null;resendVersion++;loginSection.hidden=false;listSection.hidden=true;
 };
 
 document.querySelector('#loginForm').addEventListener('submit', async (event) => {
@@ -153,16 +160,18 @@ document.querySelector('#loginForm').addEventListener('submit', async (event) =>
 
 document.querySelector('#signOutButton').addEventListener('click',async()=>{
   if(mode==='admin'){location.href='/admin/?view=careers';return;}
+  if(mode==='viewer'){try{await viewerRequest({action:'logout'});location.reload();}catch(error){setListStatus(error.message,true);}return;}
   await supabase.auth.signOut();
 });
 
 // Reuse the existing Super Admin cookie. Only HR staff without that session
 // need the pre-existing HR sign-in page. No second login for Super Admin.
+if(accessToken){try{await viewerRequest({action:'redeem',token:accessToken});}catch(error){viewerStatus.textContent=error.message;}}
 try{
   const response=await fetch(recordsEndpoint+'?action=session',{credentials:'same-origin',cache:'no-store'});
-  if(response.ok){const result=await response.json();if(result.authorized&&result.mode==='admin'){mode='admin';loginSection.hidden=true;listSection.hidden=false;document.querySelector('#signOutButton').textContent='Back to Administration';await loadApplications();}}
+  if(response.ok){const result=await response.json();if(result.authorized&&['admin','viewer'].includes(result.mode)){mode=result.mode;loginSection.hidden=true;listSection.hidden=false;document.querySelector('#resendColumn').hidden=mode==='viewer';document.querySelector('#signOutButton').textContent=mode==='admin'?'Back to Administration':'Sign out';await loadApplications();}}
 }catch{ /* Existing HR sign-in remains available. */ }
-if(mode!=='admin'){
+if(mode!=='admin'&&mode!=='viewer'){
   supabase.auth.onAuthStateChange((_event,session)=>{setTimeout(()=>{if(session?.user)showSignedIn(session);else showSignedOut();},0);});
   const {data:{session}}=await supabase.auth.getSession();
   if(session?.user)await showSignedIn(session);else showSignedOut();

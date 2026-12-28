@@ -3,16 +3,18 @@ import { createHash } from 'node:crypto';
 import { adaptNetlifyHandler } from '../shared/adapt-netlify-handler.js';
 import { loadApplicationNotificationConfig } from '../shared/application-notification-routing.js';
 import { employmentApplicationEmail } from '../shared/employment-application-email.js';
+import { issueHrViewerLink } from '../shared/hr-viewer-access.js';
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ID=/^[a-zA-Z0-9-]{1,64}$/;
 const reply=(body,statusCode=200)=>({statusCode,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify(body)});
 
 
-export const createResendHandler=({clientFactory=createHrClient,authorize=authorizeHrRequest,loadConfig=loadApplicationNotificationConfig,send=fetch,env=process.env}={})=>async(event,context)=>{
+export const createResendHandler=({clientFactory=createHrClient,authorize=authorizeHrRequest,loadConfig=loadApplicationNotificationConfig,issueLink=issueHrViewerLink,send=fetch,env=process.env}={})=>async(event,context)=>{
   const method=event.httpMethod;
   if(!['GET','POST'].includes(method))return reply({error:'Method not allowed.'},405);
   const auth=await authorize(event,{stateChanging:method==='POST',clientFactory});
+  if(auth.mode==='viewer')return reply({error:'Re-sending requires HR or Super Admin access.'},403);
   if(!auth.ok)return reply({error:'Authorized HR or Super Admin access required.'},auth.status);
   const {client}=auth;
   let body={};
@@ -34,10 +36,17 @@ export const createResendHandler=({clientFactory=createHrClient,authorize=author
     const chosen=body.recipientIds.map(id=>allowed.find(r=>r.id===id));
     if(chosen.some(r=>!r))return reply({error:'Recipient permissions changed. Reload and select again.'},409);
     if(!env.RESEND_API_KEY||!env.FROM_EMAIL)return reply({error:'Email service not configured.'},503);
-    const key=createHash('sha256').update(id+':'+body.operationId+':'+[...body.recipientIds].sort().join(',')).digest('hex');
-    const response=await send('https://api.resend.com/emails',{
+    const baseUrl=env.URL||'https://primelinedist.com';
+    const sorted=[...chosen].sort((a,b)=>a.id.localeCompare(b.id));
+    const key=createHash('sha256').update(id+':'+body.operationId+':'+sorted.map(r=>r.id).join(',')).digest('hex');
+    const messages=await Promise.all(sorted.map(async recipient=>{
+      let accessLink=null;
+      try{accessLink=await issueLink({email:recipient.email,config,applicationId:id,baseUrl,operationKey:key,secret:env.RESEND_API_KEY});}catch(error){console.error('Employment access link unavailable:',error?.name||'Error');}
+      return {from:env.FROM_EMAIL,to:[recipient.email],...employmentApplicationEmail({applicantName:data.applicant_name,applicationId:id,baseUrl,resent:true,accessLink})};
+    }));
+    const response=await send('https://api.resend.com/emails'+(messages.length>1?'/batch':''),{
       method:'POST',headers:{Authorization:`Bearer ${env.RESEND_API_KEY}`,'Content-Type':'application/json','Idempotency-Key':`careers-resend-${key}`},
-      body:JSON.stringify({from:env.FROM_EMAIL,to:chosen.map(r=>r.email),...employmentApplicationEmail({applicantName:data.applicant_name,applicationId:id,baseUrl:env.URL||'https://primelinedist.com',resent:true})})
+      body:JSON.stringify(messages.length>1?messages:messages[0])
     });
     if(!response.ok){console.error('HR resend not accepted:',response.status);return reply({error:'Resend did not accept the notification.'},502);}
     console.info('Existing employment application notice accepted by Resend.');

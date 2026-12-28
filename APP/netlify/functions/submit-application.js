@@ -6,6 +6,7 @@ import { createClient } from '@supabase/supabase-js';
 import { adaptNetlifyHandler } from '../shared/adapt-netlify-handler.js';
 import { loadApplicationNotificationConfig, applicationNotificationRecipients } from '../shared/application-notification-routing.js';
 import { employmentApplicationEmail } from '../shared/employment-application-email.js';
+import { issueHrViewerLink } from '../shared/hr-viewer-access.js';
 
 import { TEMPLATE_FILE, TEMPLATE_VERSION, HR_FIELDS, APPLICANT_SIGNATURES, EXTRA_REQUIRED_FIELDS, EXCLUSIVE_GROUPS, getApplicantIdentity, validEmail, isFilled } from '../../assets/js/job-application-fields.js';
 const taskRoot = process.env.LAMBDA_TASK_ROOT || process.cwd();
@@ -90,11 +91,11 @@ export const fillPdf = async (fields, signatures, template = null) => {
 const getSupabase = () => createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, { auth: { autoRefreshToken: false, persistSession: false } });
 
 export const notifyApplicationReceived = async ({
-  applicantName, applicationId, loadConfig=loadApplicationNotificationConfig, send=fetch, env=process.env
+  applicantName, applicationId, issueLink=issueHrViewerLink, loadConfig=loadApplicationNotificationConfig, send=fetch, env=process.env
 }={}) => {
-  let recipients;
+  let recipients,config;
   try {
-    recipients=applicationNotificationRecipients(await loadConfig());
+    config=await loadConfig();recipients=applicationNotificationRecipients(config);
   } catch(error) {
     console.error('Application stored; notification routing could not be loaded.',error?.name||'Error');
     return 'routing_failed';
@@ -109,14 +110,16 @@ export const notifyApplicationReceived = async ({
   }
   try {
     const siteUrl=env.URL || 'https://primelinedist.com';
-    const response=await send('https://api.resend.com/emails',{
+    const messages=await Promise.all(recipients.map(async email=>{
+      let accessLink=null;
+      try{accessLink=await issueLink({email,config,applicationId,baseUrl:siteUrl,operationKey:applicationId,secret:env.RESEND_API_KEY});}catch(error){console.error('Employment access link unavailable:',error?.name||'Error');}
+      return {from:env.FROM_EMAIL,to:[email],...employmentApplicationEmail({applicantName,applicationId,baseUrl:siteUrl,accessLink})};
+    }));
+    const response=await send('https://api.resend.com/emails'+(messages.length>1?'/batch':''),{
       method:'POST',headers:{Authorization:`Bearer ${env.RESEND_API_KEY}`,'Content-Type':'application/json'},
-      body:JSON.stringify({from:env.FROM_EMAIL,to:recipients,...employmentApplicationEmail({applicantName,applicationId,baseUrl:siteUrl})})
+      body:JSON.stringify(messages.length>1?messages:messages[0])
     });
-    if(!response.ok) {
-      console.error('Application stored; HR notification not accepted:',response.status);
-      return 'provider_rejected';
-    }
+    if(!response.ok){console.error('Application stored; HR notification not accepted:',response.status);return 'provider_rejected';}
     console.info('Application stored; HR notification accepted by Resend.');
     return 'accepted';
   } catch(error) {

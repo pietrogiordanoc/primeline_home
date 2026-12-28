@@ -37,3 +37,6 @@
 .hr-recipients{display:grid;gap:10px;margin:16px 0;}
 .hr-recipients label{display:flex;gap:8px;align-items:center;font-size:13px;overflow-wrap:anywhere;}
 .hr-dialog-actions{justify-content:flex-end;margin-top:16px;}
+
+.hr-password-login{margin-top:24px;padding-top:16px;border-top:1px solid var(--pl-line);color:var(--pl-ink-soft);font-size:13px;}
+.hr-password-login summary{cursor:pointer;margin-bottom:12px;}

@@ -5,10 +5,11 @@
 <title>HR Review | Prime Line</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
 <link rel="icon" type="image/gif" href="../../images/favicon.gif">
 <link rel="stylesheet" href="../../assets/css/base.css">
 <link rel="stylesheet" href="../../assets/css/job-application.css">
-<link rel="stylesheet" href="../../assets/css/careers-admin.css?v=20261228b">
+<link rel="stylesheet" href="../../assets/css/careers-admin.css?v=20261228f">
 </head>
 <body class="admin-page">
   <header class="admin-header">
@@ -20,12 +21,19 @@
     <section class="admin-login" id="loginSection" hidden>
       <span class="eyebrow">Authorized Access Only</span>
       <h1>HR Sign In</h1>
-      <p>Sign in with your Prime Line HR account to review submitted applications.</p>
+      <p>Open your personal email access link, or request a new one below.</p>
+      <form id="viewerLinkForm" class="admin-login-form">
+        <label>Corporate email<input type="email" id="viewerEmail" autocomplete="email" required placeholder="name@primelinedist.com"></label>
+        <button type="submit" class="btn-solid">Email me an access link</button>
+      </form>
+      <p class="admin-status" id="viewerLinkStatus" role="status" aria-live="polite"></p>
+      <details class="hr-password-login"><summary>Sign in with HR password</summary>
       <form id="loginForm" class="admin-login-form">
         <label>Email<input type="email" id="loginEmail" autocomplete="username" required></label>
         <label>Password<input type="password" id="loginPassword" autocomplete="current-password" required></label>
         <button type="submit" class="btn-solid">Sign In</button>
       </form>
+      </details>
       <p class="admin-status" id="loginStatus" role="status" aria-live="polite"></p>
     </section>
 
@@ -47,7 +55,7 @@
       <p class="admin-status" id="listStatus" role="status" aria-live="polite"></p>
       <table class="admin-table">
         <thead>
-          <tr><th>Received</th><th>Applicant</th><th>Email</th><th>Status</th><th>Application</th><th>Résumé</th><th>Actions</th></tr>
+          <tr><th>Received</th><th>Applicant</th><th>Email</th><th>Status</th><th>Application</th><th>Résumé</th><th id="resendColumn">Actions</th></tr>
         </thead>
         <tbody id="applicationsBody"></tbody>
       </table>
@@ -65,6 +73,6 @@
     </section>
   </main>
 
-  <script src="../../assets/js/careers-admin.js?v=20261228b" type="module"></script>
+  <script src="../../assets/js/careers-admin.js?v=20261228f" type="module"></script>
 </body>
 </html>
