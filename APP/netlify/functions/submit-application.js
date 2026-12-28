@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { PDFDocument } from 'pdf-lib';
 import { createClient } from '@supabase/supabase-js';
-import { connectLambda } from '@netlify/blobs';
+import { adaptNetlifyHandler } from '../shared/adapt-netlify-handler.js';
 import { loadApplicationNotificationConfig, applicationNotificationRecipients } from '../shared/application-notification-routing.js';
 
 import { TEMPLATE_FILE, TEMPLATE_VERSION, HR_FIELDS, APPLICANT_SIGNATURES, EXTRA_REQUIRED_FIELDS, EXCLUSIVE_GROUPS, getApplicantIdentity, validEmail, isFilled } from '../../assets/js/job-application-fields.js';
@@ -78,14 +78,50 @@ export const fillPdf = async (fields, signatures, template = null) => {
 
 const getSupabase = () => createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, { auth: { autoRefreshToken: false, persistSession: false } });
 
-export const handler = async (event) => {
+export const notifyApplicationReceived = async ({
+  loadConfig=loadApplicationNotificationConfig, send=fetch, env=process.env
+}={}) => {
+  let recipients;
+  try {
+    recipients=applicationNotificationRecipients(await loadConfig());
+  } catch(error) {
+    console.error('Application stored; notification routing could not be loaded.',error?.name||'Error');
+    return 'routing_failed';
+  }
+  if(!recipients.length) {
+    console.info('Application stored; no notification recipients enabled.');
+    return 'disabled';
+  }
+  if(!env.RESEND_API_KEY || !env.FROM_EMAIL) {
+    console.error('Application stored; email transport is not configured.');
+    return 'transport_unconfigured';
+  }
+  try {
+    const siteUrl=env.URL || 'https://primelinedist.com';
+    const response=await send('https://api.resend.com/emails',{
+      method:'POST',headers:{Authorization:`Bearer ${env.RESEND_API_KEY}`,'Content-Type':'application/json'},
+      body:JSON.stringify({from:env.FROM_EMAIL,to:recipients,subject:'New Prime Line job application',text:`A new job application was received.\nReview it in the protected HR area:\n${siteUrl}/careers/admin/\nPlease sign in with your HR account.`})
+    });
+    if(!response.ok) {
+      console.error('Application stored; HR notification not accepted:',response.status);
+      return 'provider_rejected';
+    }
+    console.info('Application stored; HR notification accepted by Resend.');
+    return 'accepted';
+  } catch(error) {
+    console.error('Application stored; HR notification could not be sent.',error?.name||'Error');
+    return 'send_failed';
+  }
+};
+
+export const handleApplication = async (event, context) => {
   if (event.httpMethod !== 'POST') return json({ error: 'Method not allowed.' }, 405);
   let payload;
   try { payload = JSON.parse(event.body || '{}'); } catch { return json({error:'Invalid request.'},400); }
   const fields = payload.fields;
   if (!fields || typeof fields !== 'object' || Array.isArray(fields) || Object.keys(fields).length > MAX_FIELD_COUNT || payload.confirmed !== true) return json({error:'Confirm and complete the application fields.'},400);
   const requestHost=String(event.headers?.host || event.headers?.Host || '').toLowerCase();
-  const previewEnvironment=process.env.CONTEXT==='deploy-preview'||process.env.CONTEXT==='branch-deploy'||/^(deploy-preview-|branch-deploy-)/.test(requestHost)||/^https:\/\/(deploy-preview-|branch-deploy-)/.test(process.env.DEPLOY_PRIME_URL||'');
+  const previewEnvironment=['deploy-preview','branch-deploy'].includes(context?.deploy?.context)||process.env.CONTEXT==='deploy-preview'||process.env.CONTEXT==='branch-deploy'||/^(deploy-preview-|branch-deploy-)/.test(requestHost)||/^https:\/\/(deploy-preview-|branch-deploy-)/.test(process.env.DEPLOY_PRIME_URL||'');
   const testMode=payload.testMode===true;
   if (previewEnvironment && !testMode) return json({error:'This preview only generates test documents. It cannot submit a real application.'},403);
   if (testMode && !previewEnvironment && process.env.ALLOW_TEST_APPLICATIONS!=='true') return json({error:'Test mode is not enabled on this deployment.'},403);
@@ -138,21 +174,9 @@ export const handler = async (event) => {
       throw insertError;
     }
     const { data: download } = await supabase.storage.from(BUCKET).createSignedUrl(pdfPath, 3600);
-    // Long application notifications have their own settings. Never fall back after
-    // an explicit disable, empty recipient list, or failed configuration read.
-    let recipients = [];
-    try {
-      if (event.blobs) connectLambda(event);
-      recipients = applicationNotificationRecipients(await loadApplicationNotificationConfig());
-    } catch { console.error('Application stored; notification routing could not be loaded.'); }
-    // A mail transport error must not delete an already persisted application.
-    if (process.env.RESEND_API_KEY && process.env.FROM_EMAIL && recipients.length) {
-      const siteUrl=process.env.URL || 'https://primelinedist.com';
-      try {
-        const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:`Bearer ${process.env.RESEND_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify({from:process.env.FROM_EMAIL,to:recipients,subject:'New Prime Line job application',text:`A new job application was received.\nReview it in the protected HR area:\n${siteUrl}/careers/admin/\nPlease sign in with your HR account.`})});
-        if(!response.ok) console.error('Application stored; HR notification not accepted:',response.status);
-      } catch { console.error('Application stored; HR notification could not be sent.'); }
-    }
+    // Send only after the application has been persisted. Netlify's modern
+    // request context automatically provides site-scoped Blobs credentials.
+    await notifyApplicationReceived();
     return json({ received: true, downloadUrl: download?.signedUrl || null });
   } catch (error) {
     console.error('Application save failed:', error.code || 'storage or database failure');
@@ -160,3 +184,5 @@ export const handler = async (event) => {
     return json({ error: 'The application could not be saved. Please try again.' }, 502);
   }
 };
+
+export default adaptNetlifyHandler(handleApplication);

@@ -16,7 +16,7 @@ const render=()=>{
     const email=document.createElement('span');email.className='admin-recipient-email';email.textContent=recipient.email;
     const label=document.createElement('label');label.className='admin-toggle-label';
     const check=document.createElement('input');check.type='checkbox';check.checked=recipient.enabled;check.disabled=busy;
-    check.setAttribute('aria-label','Enable '+recipient.email+' for long application');
+    check.setAttribute('aria-label','Enable '+recipient.email+' for Full Application');
     check.addEventListener('change',()=>{recipient.enabled=check.checked;change();});
     label.append(check,document.createTextNode(' Enabled'));
     const remove=document.createElement('button');remove.type='button';remove.className='admin-text-button';remove.textContent='Remove';remove.disabled=busy;
@@ -27,12 +27,12 @@ const render=()=>{
 const request=async(method,body)=>{
   const response=await fetch(endpoint,{method,credentials:'same-origin',cache:'no-store',...(body?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});
   const result=await response.json();
-  if(!response.ok)throw Error(result.error||'Long application settings are unavailable.');
+  if(!response.ok)throw Error(result.error||'Full Application settings are unavailable.');
   return result;
 };
 export const loadLongApplication=async()=>{
   if(busy)return;
-  busy=true;config=null;controls();render();message('Loading long application settings...');
+  busy=true;config=null;controls();render();message('Loading Full Application settings...');
   try{config=await request('GET');if(!config.notificationsEnabled){config.generalRecipients=config.generalRecipients.map(r=>({...r,enabled:false}));config.notificationsEnabled=true;}saved=snapshot();input.value='';render();message(config.updatedAt?'Last saved: '+new Date(config.updatedAt).toLocaleString():config.generalRecipients.length?'Current notification settings (not yet customized).':'No recipients configured. Application notifications will not be sent.');}
   catch(error){message(error.message,true);}
   finally{busy=false;controls();render();}
@@ -45,11 +45,11 @@ form.addEventListener('submit',event=>{
   if(config.generalRecipients.length>=30)return message('Keep no more than 30 recipients.',true);
   config.generalRecipients.push({id:crypto.randomUUID(),email,enabled:true});input.value='';render();change();
 });
-reload.addEventListener('click',()=>{if(!isLongApplicationDirty()||window.confirm('Discard unsaved long application settings?'))loadLongApplication();});
+reload.addEventListener('click',()=>{if(!isLongApplicationDirty()||window.confirm('Discard unsaved Full Application settings?'))loadLongApplication();});
 save.addEventListener('click',async()=>{
   if(!config||busy)return;
   if(input.value.trim())return message('Add or clear the entered email before saving.',true);
-  busy=true;controls();render();message('Saving long application settings...');
+  busy=true;controls();render();message('Saving Full Application settings...');
   try{config=await request('PUT',{notificationsEnabled:true,generalRecipients:config.generalRecipients});saved=snapshot();render();message(config.generalRecipients.some(r=>r.enabled)?'Saved: '+new Date(config.updatedAt).toLocaleString():'Saved. No recipients enabled.');}
   catch(error){message(error.message,true);}
   finally{busy=false;controls();render();}
