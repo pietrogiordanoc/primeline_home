@@ -2,14 +2,18 @@ import * as pdfjsLib from 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168
 import {TEMPLATE_FILE, APPLICANT_SIGNATURES, HR_FIELDS, FIELD_LABELS, EXTRA_REQUIRED_FIELDS, relatedChoices, isFilled, getApplicantIdentity, validEmail} from './job-application-fields.js?v=20261228';
 
 const $=id=>document.getElementById(id);
-const pdfStage=$('pdfStage'), pageNumber=$('pageNumber'), pageCount=$('pageCount'), zoomValue=$('zoomValue');
+const pdfStage=$('pdfStage');
+const navigationBars=['','Bottom'].map(suffix=>({
+ previous:$('previousPage'+suffix),next:$('nextPage'+suffix),number:$('pageNumber'+suffix),count:$('pageCount'+suffix),
+ out:$('zoomOut'+suffix),in:$('zoomIn'+suffix),zoom:$('zoomValue'+suffix),bottom:Boolean(suffix)
+}));
 const fieldState=new Map(), requiredFields=new Set(EXTRA_REQUIRED_FIELDS), pageFields=new Map(), fieldPages=new Map();
 const signatureState=new Map();
 const isPreview = /^(deploy-preview-|branch-deploy-)/.test(location.hostname) || new URLSearchParams(location.search).get('test')==='1' || ['localhost','127.0.0.1'].includes(location.hostname);
 let pdfDocument, currentPage=1, scale=1.25, generation=0, renderTask, ready=false;
 pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs';
 const setStatus=(message,error=false)=>{ $('applicationStatus').textContent=message; $('applicationStatus').classList.toggle('is-error',error); };
-const setNavigation=()=>{ $('previousPage').disabled=!ready||currentPage<=1; $('nextPage').disabled=!ready||currentPage>=pdfDocument.numPages; pageNumber.disabled=!ready; $('zoomOut').disabled=!ready||scale<=.5; $('zoomIn').disabled=!ready||scale>=2.2; $('openReviewModal').disabled=!ready; };
+const setNavigation=()=>{for(const bar of navigationBars){bar.previous.disabled=!ready||currentPage<=1;bar.next.disabled=!ready||currentPage>=pdfDocument.numPages;bar.number.disabled=!ready;bar.number.value=currentPage;bar.out.disabled=!ready||scale<=.5;bar.in.disabled=!ready||scale>=2.2;bar.zoom.textContent=ready?`${Math.round(scale*100)}%`:'…';} $('openReviewModal').disabled=!ready;};
 const isComplete=name=>APPLICANT_SIGNATURES.includes(name)?signatureState.has(name):isFilled(fieldState.get(name));
 const updateProgress=()=>{ const required=[...requiredFields,...APPLICANT_SIGNATURES]; $('requiredCount').textContent=`${required.filter(isComplete).length} / ${required.length}`; };
 const viewportRect=(viewport,rect)=>{const a=viewport.convertToViewportRectangle(rect);return {left:Math.min(a[0],a[2]),top:Math.min(a[1],a[3]),width:Math.abs(a[2]-a[0]),height:Math.abs(a[3]-a[1])};};
@@ -48,14 +52,19 @@ const renderPage=async(index)=>{
  const layer=document.createElement('div');layer.className='annotation-layer';shell.append(layer);pdfStage.replaceChildren(shell);
  for(const a of pageFields.get(index)||[]){const c=makeControl(a,viewportRect(viewport,a.rect));if(c)layer.append(c);}
  try{renderTask=page.render({canvasContext:canvas.getContext('2d'),viewport,transform:ratio===1?undefined:[ratio,0,0,ratio,0,0],annotationMode:pdfjsLib.AnnotationMode.DISABLE});await renderTask.promise;}catch(e){if(e.name==='RenderingCancelledException')return;throw e;}
- if(id!==generation)return;pageNumber.value=index;zoomValue.textContent=`${Math.round(scale*100)}%`;updateProgress();setNavigation();
+ if(id!==generation)return;updateProgress();setNavigation();
  const readOnly=!(pageFields.get(index)||[]).length;
  setStatus(`${isPreview?'TEST ONLY — use fictitious information. ':''}${readOnly?'Read this information before signing.': 'Complete the original application. Values are preserved as you move between pages.'}${innerWidth<761?' Zoom and scroll horizontally as needed; a larger screen is recommended.':''}`);
 };
-const goToPage=async(value)=>{if(!ready)return;currentPage=Math.min(Math.max(Math.trunc(Number(value))||1,1),pdfDocument.numPages);pageNumber.value=currentPage;setNavigation();try{await renderPage(currentPage);}catch(e){setStatus('Could not render this page. Please try again.',true);console.error(e);}};
-const redraw=()=>goToPage(currentPage);
-$('previousPage').addEventListener('click',()=>goToPage(currentPage-1));$('nextPage').addEventListener('click',()=>goToPage(currentPage+1));pageNumber.addEventListener('change',()=>goToPage(pageNumber.value));
-$('zoomOut').addEventListener('click',()=>{scale=Math.max(.5,scale-.1);redraw();});$('zoomIn').addEventListener('click',()=>{scale=Math.min(2.2,scale+.1);redraw();});
+const goToPage=async(value,anchor)=>{if(!ready)return;currentPage=Math.min(Math.max(Math.trunc(Number(value))||1,1),pdfDocument.numPages);setNavigation();const expected=generation+1;try{await renderPage(currentPage);if(expected===generation&&anchor==='page')pdfStage.scrollIntoView({block:'start'});else if(expected===generation&&anchor==='bottom')$('bottomPdfControls').scrollIntoView({block:'end'});}catch(e){setStatus('Could not render this page. Please try again.',true);console.error(e);}};
+for(const bar of navigationBars){
+ const pageAnchor=bar.bottom?'page':undefined,zoomAnchor=bar.bottom?'bottom':undefined;
+ bar.previous.addEventListener('click',()=>goToPage(currentPage-1,pageAnchor));
+ bar.next.addEventListener('click',()=>goToPage(currentPage+1,pageAnchor));
+ bar.number.addEventListener('change',()=>goToPage(bar.number.value,pageAnchor));
+ bar.out.addEventListener('click',()=>{scale=Math.max(.5,scale-.1);goToPage(currentPage,zoomAnchor);});
+ bar.in.addEventListener('click',()=>{scale=Math.min(2.2,scale+.1);goToPage(currentPage,zoomAnchor);});
+}
 for(const [name,[padId,clearId]] of padMap){const pad=$(padId),ctx=pad.getContext('2d');let drawing=false,moved=false;const point=e=>{const r=pad.getBoundingClientRect();return{x:(e.clientX-r.left)*pad.width/r.width,y:(e.clientY-r.top)*pad.height/r.height};};ctx.strokeStyle='#16264a';ctx.lineWidth=3;ctx.lineCap='round';pad.addEventListener('pointerdown',e=>{drawing=true;moved=false;pad.setPointerCapture(e.pointerId);const p=point(e);ctx.beginPath();ctx.moveTo(p.x,p.y);});pad.addEventListener('pointermove',e=>{if(!drawing)return;const p=point(e);ctx.lineTo(p.x,p.y);ctx.stroke();moved=true;});const end=()=>{if(drawing&&moved){const ink=cropInk(pad);if(ink)signatureState.set(name,ink);refreshSignatureButtons();updateProgress();}drawing=false;};pad.addEventListener('pointerup',end);pad.addEventListener('pointercancel',end);$(clearId).addEventListener('click',()=>{ctx.clearRect(0,0,pad.width,pad.height);signatureState.delete(name);refreshSignatureButtons();updateProgress();});}
 $('openReviewModal').addEventListener('click',()=>openReview());$('closeReviewModal').addEventListener('click',()=>{reviewModal.hidden=true;});$('closeSuccessModal').addEventListener('click',()=>{$('successModal').hidden=true;});
 const readFileAsDataUrl=file=>new Promise((resolve,reject)=>{if(!file)return resolve(null);if(file.size>4*1024*1024)return reject(new Error('Résumé must be 4 MB or smaller.'));const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('Could not read the résumé.'));reader.readAsDataURL(file);});
@@ -77,7 +86,7 @@ $('submitApplication').addEventListener('click',async()=>{
 });
 setNavigation();if(isPreview){$('previewBadge').hidden=false;$('submitApplication').textContent='Generate test PDF';}
 try{
- pdfDocument=await pdfjsLib.getDocument(`../PDF/${TEMPLATE_FILE}`).promise;pageCount.textContent=pdfDocument.numPages;pageNumber.max=pdfDocument.numPages;
+ pdfDocument=await pdfjsLib.getDocument(`../PDF/${TEMPLATE_FILE}`).promise;for(const bar of navigationBars){bar.count.textContent=pdfDocument.numPages;bar.number.max=pdfDocument.numPages;}
  for(let i=1;i<=pdfDocument.numPages;i++){const page=await pdfDocument.getPage(i);const widgets=(await page.getAnnotations({intent:'display'})).filter(a=>a.subtype==='Widget'&&a.fieldName);pageFields.set(i,widgets);for(const a of widgets){fieldPages.set(a.fieldName,i);if(!HR_FIELDS.has(a.fieldName)&&a.fieldType!=='Sig'&&(a.fieldFlags&2))requiredFields.add(a.fieldName);if(!HR_FIELDS.has(a.fieldName)&&a.fieldType==='Tx'&&a.fieldValue)fieldState.set(a.fieldName,a.fieldValue);}}
  const page=await pdfDocument.getPage(1),base=page.getViewport({scale:1});scale=Math.max(.6,Math.min(2.2,(pdfStage.clientWidth-(innerWidth<761?24:72))/base.width));ready=true;await goToPage(1);
 }catch(e){ready=false;setNavigation();setStatus('The application PDF could not be loaded. Please try again later.',true);console.error(e);}
