@@ -10,7 +10,7 @@
 <meta name="description" content="Apply to join Prime Line.">
 <link rel="icon" type="image/gif" href="../images/favicon.gif">
 <link rel="stylesheet" href="../assets/css/base.css">
-<link rel="stylesheet" href="../assets/css/job-application.css">
+<link rel="stylesheet" href="../assets/css/job-application.css?v=20261228">
 </head>
 <body class="application-page">
   <header class="application-header">
@@ -23,7 +23,7 @@
       <div class="application-toolbar" aria-label="PDF controls">
         <div class="page-controls">
           <button type="button" class="icon-button" id="previousPage" aria-label="Previous page">&#8592;</button>
-          <label>Page <input id="pageNumber" type="number" min="1" value="1" aria-label="Page number"> <span>of <strong id="pageCount">9</strong></span></label>
+          <label>Page <input id="pageNumber" type="number" min="1" value="1" aria-label="Page number"> <span>of <strong id="pageCount">8</strong></span></label>
           <button type="button" class="icon-button" id="nextPage" aria-label="Next page">&#8594;</button>
         </div>
         <div class="zoom-controls">
@@ -31,9 +31,8 @@
           <output id="zoomValue">…</output>
           <button type="button" class="icon-button" id="zoomIn" aria-label="Zoom in">+</button>
         </div>
-        <label class="resume-control">Résumé <input id="resume" type="file" accept="application/pdf,.pdf,.doc,.docx" data-max-bytes="5242880"></label>
-        <label class="test-mode-control"><input id="testMode" type="checkbox"> Test mode</label>
-        <label class="test-notify-control">Notify (test) <input id="testNotifyEmails" type="text" placeholder="you@example.com, other@example.com"></label>
+        <label class="resume-control">Résumé (optional; up to 4 MB) <input id="resume" type="file" accept="application/pdf,.pdf,.doc,.docx" data-max-bytes="4194304"></label>
+        <div class="test-mode-control" id="previewBadge" hidden>TEST ONLY · No application is sent</div>
       </div>
 
       <div class="application-status" id="applicationStatus" role="status" aria-live="polite">Loading the original application...</div>
@@ -53,9 +52,13 @@
       <h2 id="reviewModalTitle">Sign &amp; Submit</h2>
       <p class="review-modal-lead">Draw your signature, confirm your information, then submit your application to Prime Line.</p>
 
-      <span class="field-label">Signature</span>
-      <canvas id="signaturePad" width="640" height="160" aria-label="Signature drawing area"></canvas>
-      <button type="button" class="text-button" id="clearSignature">Clear signature</button>
+      <p class="review-modal-lead">Read each statement in the original PDF before signing. Both applicant signatures are separate; the interviewer section is for HR only.</p>
+      <label class="field-label" for="signaturePad">Page 5 · Applicant’s signature</label>
+      <canvas id="signaturePad" width="640" height="160" aria-label="Page 5 applicant signature drawing area"></canvas>
+      <button type="button" class="text-button" id="clearSignature">Clear applicant signature</button>
+      <label class="field-label" for="authorizationPad">Page 6 · Background authorization signature</label>
+      <canvas id="authorizationPad" width="640" height="160" aria-label="Page 6 authorization signature drawing area"></canvas>
+      <button type="button" class="text-button" id="clearAuthorization">Clear authorization signature</button>
 
       <label class="review-confirm"><input type="checkbox" id="reviewConfirmation"> I confirm that the information provided is accurate.</label>
 
@@ -70,13 +73,13 @@
       <span class="success-mark" aria-hidden="true">&#10003;</span>
       <span class="eyebrow">Prime Line Careers</span>
       <h2 id="successModalTitle">Application sent successfully</h2>
-      <p>Your application was securely received by the Prime Line team.</p>
-      <a class="btn-solid" id="modalDownloadApplication" href="#" download>Download completed application</a>
+      <p id="successMessage">Your application was securely received by the Prime Line team.</p>
+      <a class="btn-solid" id="modalDownloadApplication" href="#" download="completed-application.pdf">Download completed application</a>
       <button type="button" class="text-button" id="closeSuccessModal">Close</button>
     </div>
   </div>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs" type="module"></script>
-  <script src="../assets/js/job-application.js" type="module"></script>
+  <script src="../assets/js/job-application.js?v=20261228" type="module"></script>
 </body>
 </html>

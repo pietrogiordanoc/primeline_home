@@ -79,4 +79,16 @@
   .application-actions{ display:block; }
   .application-actions .btn-solid{ margin-top:14px; width:100%; }
   .review-modal-card{ padding:38px 24px 30px; }
-}
+}/* Preserve the PDF's fixed aspect ratio; only controls and surrounding chrome adapt. */
+.annotation-layer input,.annotation-layer textarea,.annotation-layer button{ box-sizing:border-box; }
+.annotation-layer input,.annotation-layer textarea{ background:rgba(255,255,255,.12); border:1px solid rgba(22,38,74,.24); }
+.annotation-layer input[type=checkbox]{ appearance:none; padding:0; border:1px solid rgba(22,38,74,.20); cursor:pointer; }
+.annotation-layer input[type=checkbox]:checked{ background:var(--pl-navy); }
+.annotation-layer input[type=checkbox]:checked::after{ content:'✓'; color:white; display:block; font-size:inherit; line-height:1; text-align:center; }
+.annotation-layer .pdf-signature{ position:absolute; border:1px solid rgba(22,38,74,.35); background:rgba(255,255,255,.7); color:var(--pl-navy); font-size:11px; cursor:pointer; padding:0; }
+.annotation-layer .pdf-signature.signed{ background:rgba(255,255,255,.55); }
+.annotation-layer .pdf-signature img{ display:block; object-fit:contain; width:100%; height:100%; }
+.review-modal-card #authorizationPad{ display:block; width:100%; height:150px; border:1px solid var(--pl-line); background:#fff; touch-action:none; }
+.review-modal,.success-modal{ align-items:start; }
+.review-modal-card,.success-modal-card{ margin:24px auto; }
+@media (max-width:760px){.pdf-stage{ min-height:0; overflow-x:auto; padding:12px; }.application-toolbar{ gap:12px; }.page-controls,.zoom-controls{gap:6px;}.review-modal{padding:10px;}.review-modal-card{margin:8px auto;}}

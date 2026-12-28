@@ -3,6 +3,9 @@
   publish = "."
   functions = "netlify/functions"
 
+[functions."submit-application"]
+  included_files = ["PDF/job_employment_application.pdf"]
+
 [[redirects]]
   from = "/fullcareer/*"
   to = "/?open=careers"
