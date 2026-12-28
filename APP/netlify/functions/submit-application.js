@@ -5,6 +5,7 @@ import { PDFDocument } from 'pdf-lib';
 import { createClient } from '@supabase/supabase-js';
 import { adaptNetlifyHandler } from '../shared/adapt-netlify-handler.js';
 import { loadApplicationNotificationConfig, applicationNotificationRecipients } from '../shared/application-notification-routing.js';
+import { employmentApplicationEmail } from '../shared/employment-application-email.js';
 
 import { TEMPLATE_FILE, TEMPLATE_VERSION, HR_FIELDS, APPLICANT_SIGNATURES, EXTRA_REQUIRED_FIELDS, EXCLUSIVE_GROUPS, getApplicantIdentity, validEmail, isFilled } from '../../assets/js/job-application-fields.js';
 const taskRoot = process.env.LAMBDA_TASK_ROOT || process.cwd();
@@ -89,7 +90,7 @@ export const fillPdf = async (fields, signatures, template = null) => {
 const getSupabase = () => createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, { auth: { autoRefreshToken: false, persistSession: false } });
 
 export const notifyApplicationReceived = async ({
-  loadConfig=loadApplicationNotificationConfig, send=fetch, env=process.env
+  applicantName, applicationId, loadConfig=loadApplicationNotificationConfig, send=fetch, env=process.env
 }={}) => {
   let recipients;
   try {
@@ -110,7 +111,7 @@ export const notifyApplicationReceived = async ({
     const siteUrl=env.URL || 'https://primelinedist.com';
     const response=await send('https://api.resend.com/emails',{
       method:'POST',headers:{Authorization:`Bearer ${env.RESEND_API_KEY}`,'Content-Type':'application/json'},
-      body:JSON.stringify({from:env.FROM_EMAIL,to:recipients,subject:'New Prime Line job application',text:`A new job application was received.\nReview it in the protected HR area:\n${siteUrl}/careers/admin/\nPlease sign in with your HR account.`})
+      body:JSON.stringify({from:env.FROM_EMAIL,to:recipients,...employmentApplicationEmail({applicantName,applicationId,baseUrl:siteUrl})})
     });
     if(!response.ok) {
       console.error('Application stored; HR notification not accepted:',response.status);
@@ -153,10 +154,9 @@ export const handleApplication = async (event, context) => {
 
   const idempotencyKey = createHash('sha256').update(JSON.stringify({fields, signatures:payload.signatures, resumeHash: resume ? createHash('sha256').update(resume.buffer).digest('hex') : null})).digest('hex');
   const supabase = getSupabase();
-  const { data: existing } = await supabase.from('job_applications').select('id,final_pdf_path').eq('idempotency_key', idempotencyKey).maybeSingle();
+  const { data: existing } = await supabase.from('job_applications').select('id').eq('idempotency_key', idempotencyKey).maybeSingle();
   if (existing) {
-    const { data: download } = await supabase.storage.from(BUCKET).createSignedUrl(existing.final_pdf_path, 60 * 60);
-    return json({ received: true, downloadUrl: download?.signedUrl || null, duplicate: true });
+    return json({ received: true, duplicate: true });
   }
 
   const id = randomUUID();
@@ -176,18 +176,16 @@ export const handleApplication = async (event, context) => {
     if (insertError) {
       if (insertError.code === '23505') {
         await Promise.all(uploaded.map(filePath=>supabase.storage.from(BUCKET).remove([filePath])));
-        const { data: duplicate } = await supabase.from('job_applications').select('final_pdf_path').eq('idempotency_key', idempotencyKey).single();
-        if(!duplicate?.final_pdf_path) throw new Error('Duplicate receipt not found.');
-        const { data: download } = await supabase.storage.from(BUCKET).createSignedUrl(duplicate.final_pdf_path, 3600);
-        return json({ received: true, downloadUrl: download?.signedUrl || null, duplicate: true });
+        const { data: duplicate } = await supabase.from('job_applications').select('id').eq('idempotency_key', idempotencyKey).single();
+        if(!duplicate?.id) throw new Error('Duplicate receipt not found.');
+        return json({ received: true, duplicate: true });
       }
       throw insertError;
     }
-    const { data: download } = await supabase.storage.from(BUCKET).createSignedUrl(pdfPath, 3600);
     // Send only after the application has been persisted. Netlify's modern
     // request context automatically provides site-scoped Blobs credentials.
-    await notifyApplicationReceived();
-    return json({ received: true, downloadUrl: download?.signedUrl || null });
+    await notifyApplicationReceived({applicantName,applicationId:id});
+    return json({ received: true });
   } catch (error) {
     console.error('Application save failed:', error.code || 'storage or database failure');
     await Promise.all(uploaded.map((path) => supabase.storage.from(BUCKET).remove([path])));

@@ -2,6 +2,7 @@ import { authorizeHrRequest,createHrClient } from '../shared/hr-application-acce
 import { createHash } from 'node:crypto';
 import { adaptNetlifyHandler } from '../shared/adapt-netlify-handler.js';
 import { loadApplicationNotificationConfig } from '../shared/application-notification-routing.js';
+import { employmentApplicationEmail } from '../shared/employment-application-email.js';
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ID=/^[a-zA-Z0-9-]{1,64}$/;
@@ -23,7 +24,7 @@ export const createResendHandler=({clientFactory=createHrClient,authorize=author
   const id=method==='GET'?event.queryStringParameters?.applicationId:body.applicationId;
   if(typeof id!=='string'||!UUID.test(id))return reply({error:'Invalid application.'},400);
   try{
-    const {data,error}=await client.from('job_applications').select('id').eq('id',id).maybeSingle();
+    const {data,error}=await client.from('job_applications').select(method==='POST'?'id,applicant_name':'id').eq('id',id).maybeSingle();
     if(error)return reply({error:'Could not verify the application.'},503);
     if(!data)return reply({error:'Application not found.'},404);
     const config=await loadConfig();
@@ -34,11 +35,9 @@ export const createResendHandler=({clientFactory=createHrClient,authorize=author
     if(chosen.some(r=>!r))return reply({error:'Recipient permissions changed. Reload and select again.'},409);
     if(!env.RESEND_API_KEY||!env.FROM_EMAIL)return reply({error:'Email service not configured.'},503);
     const key=createHash('sha256').update(id+':'+body.operationId+':'+[...body.recipientIds].sort().join(',')).digest('hex');
-    const url=new URL('/careers/admin/',env.URL||'https://primelinedist.com');
-    url.searchParams.set('application',id);
     const response=await send('https://api.resend.com/emails',{
       method:'POST',headers:{Authorization:`Bearer ${env.RESEND_API_KEY}`,'Content-Type':'application/json','Idempotency-Key':`careers-resend-${key}`},
-      body:JSON.stringify({from:env.FROM_EMAIL,to:chosen.map(r=>r.email),subject:'Prime Line | Employment application notice (resent)',text:`An existing employment application is available for HR review.\\nSign in to the protected HR area: ${url.href}\\nThis is a resent notification, not a new application.`})
+      body:JSON.stringify({from:env.FROM_EMAIL,to:chosen.map(r=>r.email),...employmentApplicationEmail({applicantName:data.applicant_name,applicationId:id,baseUrl:env.URL||'https://primelinedist.com',resent:true})})
     });
     if(!response.ok){console.error('HR resend not accepted:',response.status);return reply({error:'Resend did not accept the notification.'},502);}
     console.info('Existing employment application notice accepted by Resend.');
