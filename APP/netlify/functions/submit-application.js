@@ -4,10 +4,9 @@ import path from 'node:path';
 import { PDFDocument } from 'pdf-lib';
 import { createClient } from '@supabase/supabase-js';
 
-import { fileURLToPath } from 'node:url';
 import { TEMPLATE_FILE, TEMPLATE_VERSION, HR_FIELDS, APPLICANT_SIGNATURES, EXTRA_REQUIRED_FIELDS, EXCLUSIVE_GROUPS, getApplicantIdentity, validEmail, isFilled } from '../../assets/js/job-application-fields.js';
 const taskRoot = process.env.LAMBDA_TASK_ROOT || process.cwd();
-const templatePaths = [...new Set([path.join(taskRoot, 'PDF', TEMPLATE_FILE), path.join(process.cwd(), 'PDF', TEMPLATE_FILE), path.join(process.cwd(), 'APP', 'PDF', TEMPLATE_FILE), fileURLToPath(new URL(`../../PDF/${TEMPLATE_FILE}`, import.meta.url))])];
+const templatePaths = [...new Set([path.join(taskRoot, 'PDF', TEMPLATE_FILE), path.join(process.cwd(), 'PDF', TEMPLATE_FILE), path.join(process.cwd(), 'APP', 'PDF', TEMPLATE_FILE), path.join(taskRoot, 'APP', 'PDF', TEMPLATE_FILE), ...(typeof __dirname === 'string' ? [path.resolve(__dirname, '../../PDF', TEMPLATE_FILE), path.resolve(__dirname, 'PDF', TEMPLATE_FILE)] : [])])];
 const MAX_RESUME_BYTES = 4 * 1024 * 1024;
 const MAX_FIELD_COUNT = 264;
 const BUCKET = 'prime-line-home-documents';
