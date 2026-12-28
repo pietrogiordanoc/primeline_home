@@ -13,7 +13,7 @@ import {
 import { createGuestVerification, removeGuestVerification, sendVerificationEmail, sendCatalogRecoveryCopies } from '../shared/catalog-guest-verification.js';
 
 const genericResponse = () => jsonResponse({
-  message: 'If active catalog access exists, you may receive a one-time verification link. If you do not receive one, contact the employee who invited you.'
+  message: 'If active catalog access exists, you may receive a private catalog access link. If you do not receive one, contact the employee who invited you.'
 }, 202);
 
 export const createCatalogGuestRequestLinkHandler = (dependencies = {}) => async (event) => {

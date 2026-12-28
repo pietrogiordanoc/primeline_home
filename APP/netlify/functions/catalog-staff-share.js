@@ -17,6 +17,7 @@ import {
   getGrantExpiresAt,
   hashEmail,
   isGuestDuration,
+  isGuestInvitationCurrent,
   jsonResponse,
   listStoreRecords,
   normalizeEmail,
@@ -165,7 +166,7 @@ export const createCatalogStaffShareHandler = (dependencies = {}) => async (even
       }
       let duration = payload.duration;
       for (const pending of previousPending) {
-        if (!Number.isFinite(pending.expiresAt) || pending.expiresAt <= now()) continue;
+        if (!isGuestInvitationCurrent(pending, now())) continue;
         const current = getGrantExpiresAt(duration, now());
         const previous = getGrantExpiresAt(pending.duration, now());
         if (previous === null || (current !== null && previous > current)) duration = pending.duration;

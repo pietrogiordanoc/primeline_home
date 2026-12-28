@@ -22,6 +22,8 @@ import {
   getActiveGrant,
   getPublicBaseUrl,
   isGuestDuration,
+  guestInvitationExpiresAt,
+  isGuestInvitationCurrent,
   hashEmail,
   jsonResponse,
   listStoreRecords,
@@ -209,7 +211,9 @@ export const sendAdminAccessEmails = async (selected, kind, grantStore, dependen
     const linkExpiration = new Date(link.expiresAt).toUTCString();
     const salesperson = [selected.sharedByName, selected.sharedBy].filter(Boolean).join(' — ') || 'Prime Line Customer Service';
     const explanation = kind === 'resent' ? 'Here is a new link to your existing catalog access. Your access expiration has not changed.' : 'You can continue exploring the Prime Line Specialty Foods Catalog with the updated access period.';
-    const footer = `This private link can be used once and expires ${linkExpiration}. Your catalog access has a separate expiration shown above. If you need another link, contact your sales representative.`;
+    const footer = link.expiresAt === null
+      ? 'This private link has no expiration and can be reused while your catalog access remains active. Keep it private.'
+      : `This private link can be used once and expires ${linkExpiration}. Your catalog access has a separate expiration shown above. If you need another link, contact your sales representative.`;
     const message = {
       to: selected.email,
       subject: `Prime Line | ${heading}`,
@@ -295,7 +299,7 @@ const getStatusForGrant = (grant, now) => {
 };
 
 const isExpired = (record, now) =>
-  Number.isFinite(record.expiresAt) && record.expiresAt <= now;
+  Number.isFinite(guestInvitationExpiresAt(record)) && guestInvitationExpiresAt(record) <= now;
 
 const isAwaitingResponse = record => Number.isFinite(record.awaitingResponseAt);
 
@@ -359,9 +363,9 @@ const duplicateCleanupPlan = async (invitationStore, grantStore, now) => {
       candidates.push({ email, recordType: 'grant', id: grant.id, expiresAt: grant.expiresAt, active });
     }
     const pending = group.pending.filter(invitation =>
-      !isAwaitingResponse(invitation) && Number.isFinite(invitation.expiresAt) && invitation.expiresAt <= now)
+      !isAwaitingResponse(invitation) && isExpired(invitation, now))
       .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0) || String(a.id).localeCompare(String(b.id)));
-    const keepNewest = !group.grants.length && !group.pending.some(invitation => invitation.expiresAt > now);
+    const keepNewest = !group.grants.length && !group.pending.some(invitation => isGuestInvitationCurrent(invitation, now));
     for (const invitation of keepNewest ? pending.slice(1) : pending) {
       if (!/^[0-9a-f-]{36}$/i.test(invitation.id || '') || !/^[0-9a-f-]{36}$/i.test(invitation.grantId || '')) continue;
       candidates.push({ email, recordType: 'invitation', id: invitation.id, expiresAt: invitation.expiresAt, active });
@@ -475,7 +479,7 @@ const buildAdminRows = async (invitationStore, grantStore, now, isSuperAdmin) =>
       }
       const expired = invitation.status === 'revoked' ||
         invitation.usedAt ||
-        invitation.expiresAt <= now;
+        isExpired(invitation, now);
       rows.push({
         id: invitation.id,
         invitationId: invitation.id,
@@ -483,7 +487,7 @@ const buildAdminRows = async (invitationStore, grantStore, now, isSuperAdmin) =>
         sharedBy: invitation.sharedBy,
         createdAt: Number.isFinite(invitation.createdAt) ? invitation.createdAt : null,
         duration: GUEST_DURATIONS[invitation.duration] || invitation.duration,
-        expiresAt: invitation.expiresAt,
+        expiresAt: guestInvitationExpiresAt(invitation),
         awaitingResponseAt: invitation.awaitingResponseAt,
         awaitingEligible: invitation.status === 'pending' && !invitation.usedAt,
         bulkBlockReason,
@@ -1490,7 +1494,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
             grants.some(grant => grant.status !== 'deleted' && grant.invitationId === previous.id) ||
             otherInvitations.some(invitation => invitation.id !== previous.id &&
               normalizeEmail(invitation.customerEmail) === customerEmail &&
-              ['pending', 'activating'].includes(invitation.status) && invitation.expiresAt > now())) {
+              ['pending', 'activating'].includes(invitation.status) && isGuestInvitationCurrent(invitation, now()))) {
           return jsonResponse({ error: 'Another valid catalog invitation or permission already exists.' }, 409);
         }
         const created = createGuestInvitationRecord({
