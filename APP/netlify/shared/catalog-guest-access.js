@@ -523,7 +523,7 @@ export const createGuestInvitationRecord = ({
       duration,
       status: 'pending',
       createdAt: now,
-      expiresAt: duration === 'permanent' ? null : now + GUEST_INVITATION_LIFETIME_MS,
+      expiresAt: null,
       usedAt: null,
       grantId: createId(),
       tokenHash
@@ -608,9 +608,7 @@ export const sendCatalogInvitationEmail = async (invitation, token, dependencies
   const reissued = dependencies.notificationAction === 'reissued';
   const heading = reissued ? 'Your catalog invitation has been reissued' : 'Your catalog invitation';
   const introduction = reissued ? 'Your replacement invitation to the Prime Line Specialty Foods Catalog is ready.' : 'You have been invited to explore the Prime Line Specialty Foods Catalog.';
-  const linkUsageText = invitation.duration === 'permanent'
-    ? 'Your private catalog link has no expiration and can be reused while your access remains active. Keep it private.'
-    : 'This invitation link must be opened within 30 days. Once activated, it can be reused on any browser or device while catalog access remains active.';
+  const linkUsageText = 'Your private catalog invitation link has no expiration. Your access period begins when you open it and you can reuse it on any browser or device while catalog access remains active. Keep it private.';
   const inviterHtml = inviterEmail
     ? `<div style="max-width:340px;margin:22px auto 0;padding:14px 18px;border:1px solid #eeeae3;background:#faf9f6;text-align:left;">
         <div style="margin-bottom:7px;color:#c4933b;font-size:10px;font-weight:bold;letter-spacing:2px;text-transform:uppercase;">Invited by</div>
