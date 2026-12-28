@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { PDFDocument } from 'pdf-lib';
 import { createClient } from '@supabase/supabase-js';
+import { connectLambda } from '@netlify/blobs';
+import { loadApplicationNotificationConfig, applicationNotificationRecipients } from '../shared/application-notification-routing.js';
 
 import { TEMPLATE_FILE, TEMPLATE_VERSION, HR_FIELDS, APPLICANT_SIGNATURES, EXTRA_REQUIRED_FIELDS, EXCLUSIVE_GROUPS, getApplicantIdentity, validEmail, isFilled } from '../../assets/js/job-application-fields.js';
 const taskRoot = process.env.LAMBDA_TASK_ROOT || process.cwd();
@@ -136,7 +138,13 @@ export const handler = async (event) => {
       throw insertError;
     }
     const { data: download } = await supabase.storage.from(BUCKET).createSignedUrl(pdfPath, 3600);
-    const recipients = process.env.HR_EMAIL ? [process.env.HR_EMAIL] : [];
+    // Long application notifications have their own settings. Never fall back after
+    // an explicit disable, empty recipient list, or failed configuration read.
+    let recipients = [];
+    try {
+      if (event.blobs) connectLambda(event);
+      recipients = applicationNotificationRecipients(await loadApplicationNotificationConfig());
+    } catch { console.error('Application stored; notification routing could not be loaded.'); }
     // A mail transport error must not delete an already persisted application.
     if (process.env.RESEND_API_KEY && process.env.FROM_EMAIL && recipients.length) {
       const siteUrl=process.env.URL || 'https://primelinedist.com';

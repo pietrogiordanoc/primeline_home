@@ -15,11 +15,14 @@ import {
   validateRoutingConfig
 } from '../shared/contact-routing.js';
 
+import { loadApplicationNotificationConfig, saveApplicationNotificationConfig, validateApplicationNotificationConfig } from '../shared/application-notification-routing.js';
+
+const applicationView = config => ({...config, fromAddress: process.env.FROM_EMAIL || null});
 const MAX_CONFIG_BYTES = 1024 * 1024;
 const getConfigKey = (event) => {
   const form = event.queryStringParameters?.form || 'contact';
   if (form === 'contact') return { form, key: CONTACT_ROUTING_CONFIG_KEY };
-  if (form === 'careers') return { form };
+  if (form === 'careers' || form === 'application') return { form };
   return null;
 };
 
@@ -47,6 +50,7 @@ const handler = async (event, context) => {
 
   if (event.httpMethod === 'GET') {
     try {
+      if (config.form === 'application') return jsonResponse(applicationView(await loadApplicationNotificationConfig()));
       return jsonResponse(config.form === 'careers'
         ? await loadCareersRoutingConfig()
         : await loadRoutingConfig(undefined, config.key));
@@ -67,12 +71,13 @@ const handler = async (event, context) => {
       error === 'too-large' ? 413 : 400
     );
   }
-  const validation = config.form === 'careers'
+  const validation = config.form === 'application' ? validateApplicationNotificationConfig(payload) : config.form === 'careers'
     ? validateCareersRoutingConfig(payload)
     : validateRoutingConfig(payload);
   if (!validation.ok) return jsonResponse({ error: validation.error }, 400);
 
   try {
+    if (config.form === 'application') return jsonResponse(applicationView(await saveApplicationNotificationConfig(validation.config, undefined, context)));
     return jsonResponse(config.form === 'careers'
       ? await saveCareersRoutingConfig(validation.config, undefined, context)
       : await saveRoutingConfig(validation.config, undefined, context, config.key));

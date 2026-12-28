@@ -1,5 +1,6 @@
 import './contact-form-data.js';
 import { initializeCatalogGuestAdmin } from './catalog-guest-admin.js';
+import { loadLongApplication, isLongApplicationDirty } from './long-application-admin.js';
 
 const contactData = globalThis.PRIME_LINE_CONTACT_DATA;
 const adminView = new URLSearchParams(window.location.search);
@@ -303,7 +304,7 @@ const activateAdminTab = async (tabId) => {
   if (loadedAdminTabs.has(tabId)) return;
   loadedAdminTabs.add(tabId);
   if (tabId === 'contactTab') await loadContactConfig();
-  if (tabId === 'careersTab') await loadCareersRouting();
+  if (tabId === 'careersTab') await Promise.all([loadCareersRouting(), loadLongApplication()]);
   if (tabId === 'catalogTab') await initializeCatalogGuestAdmin();
 };
 
@@ -504,7 +505,7 @@ const loadSession = async (expectedSellerHash = null) => {
   document.querySelector('#staffCatalogMenu').hidden = !scopedCatalog;
   loadedAdminTabs.clear();
   if (authDialog.open) authDialog.close();
-  await activateAdminTab(scopedCatalog || adminView.get('view') === 'catalog' ? 'catalogTab' : 'contactTab');
+  await activateAdminTab(scopedCatalog || adminView.get('view') === 'catalog' ? 'catalogTab' : adminView.get('view') === 'careers' ? 'careersTab' : 'contactTab');
   return true;
 };
 
@@ -624,7 +625,7 @@ window.addEventListener('beforeunload', (event) => {
     || careersDivisionsInput.value !== savedCareersDivisions
     || Boolean(newCareersRecipientEmail.value.trim())
   );
-  if (!isConfigDirty() && !careersDirty) return;
+  if (!isConfigDirty() && !careersDirty && !isLongApplicationDirty()) return;
   event.preventDefault();
   event.returnValue = '';
 });
@@ -736,7 +737,7 @@ signOutButton.addEventListener('click', async () => {
     || careersDivisionsInput.value !== savedCareersDivisions
     || Boolean(newCareersRecipientEmail.value.trim())
   );
-  if ((isConfigDirty() || careersDirty) && !window.confirm('You have unsaved changes. Sign out and discard them?')) return;
+  if ((isConfigDirty() || careersDirty || isLongApplicationDirty()) && !window.confirm('You have unsaved changes. Sign out and discard them?')) return;
   signOutButton.disabled = true;
   try {
     const response = await fetch(sellerMode ? '/api/admin/logout?scope=mine' : '/api/admin/logout', {
