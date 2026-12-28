@@ -5,7 +5,7 @@ const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const reply=(body,statusCode=200)=>({statusCode,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'},body:JSON.stringify(body)});
 export const createRecordsHandler=({authorize=authorizeHrRequest}={})=>async(event)=>{
   if(event.httpMethod!=='GET')return reply({error:'Method not allowed.'},405);
-  const auth=await authorize(event);
+  const auth=await authorize(event,{allowViewer:true});
   if(!auth.ok)return reply({error:'Authorized HR or Super Admin access required.'},auth.status);
   const {client,mode}=auth,params=event.queryStringParameters||{},id=params.applicationId,action=params.action||'list';
   if(action==='session')return reply({authorized:true,mode});

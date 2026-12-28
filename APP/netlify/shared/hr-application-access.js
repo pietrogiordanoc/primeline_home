@@ -1,12 +1,16 @@
 import { createClient } from '@supabase/supabase-js';
 import { ADMIN_SESSION_COOKIE, readCookie, requireAdminRequest } from './admin-auth.js';
+import { HR_VIEWER_COOKIE,getHrViewerSession } from './hr-viewer-access.js';
 export const createHrClient=()=>createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SERVICE_ROLE_KEY,{auth:{persistSession:false,autoRefreshToken:false}});
-export const authorizeHrRequest=async(event,{stateChanging=false,clientFactory=createHrClient,adminAuth=requireAdminRequest}={})=>{
+export const authorizeHrRequest=async(event,{stateChanging=false,allowViewer=false,clientFactory=createHrClient,adminAuth=requireAdminRequest,viewerAuth=getHrViewerSession}={})=>{
   try{
     if(readCookie(event,ADMIN_SESSION_COOKIE)){
       const admin=await adminAuth(event,{stateChanging});
       if(admin.ok)return {ok:true,client:clientFactory(),mode:'admin'};
       if(admin.reason==='csrf')return {ok:false,status:403};
+    }
+    if(allowViewer&&!stateChanging&&readCookie(event,HR_VIEWER_COOKIE)){
+      const viewer=await viewerAuth(event);if(viewer)return {ok:true,client:clientFactory(),mode:'viewer'};
     }
     const token=String(event.headers?.authorization||'').match(/^Bearer ([^\s]+)$/i)?.[1];
     if(!token)return {ok:false,status:401};
