@@ -3,14 +3,24 @@
 .application-brand img{ width:150px; filter:brightness(0) invert(1); }
 .application-back{ font-size:11px; letter-spacing:.12em; text-transform:uppercase; color:var(--pl-gold-soft); }
 .application-workspace{ max-width:1600px; padding-top:34px; padding-bottom:72px; }
-.application-toolbar{ display:flex; align-items:center; justify-content:space-between; gap:20px; padding:14px 18px; background:#fff; border:1px solid var(--pl-line); }
-.page-controls,.zoom-controls{ display:flex; align-items:center; gap:12px; }
+.application-toolbar{ display:grid; grid-template-columns: repeat(3,minmax(0,1fr)); align-items:center; gap:16px; padding:14px 18px; background:#fff; border:1px solid var(--pl-line); border-radius:10px; }
+.page-controls,.zoom-controls{ display:flex; align-items:center; gap:8px; }
+.page-controls{ justify-self:start; }
+.zoom-controls{ justify-self:center; }
 .page-controls label,.resume-control{ font-size:12px; color:var(--pl-ink-soft); }
 .page-controls input{ width:48px; padding:7px; border:1px solid var(--pl-line); text-align:center; }
-.icon-button{ width:34px; height:34px; border:1px solid var(--pl-line); background:#fff; color:var(--pl-navy); font-size:18px; }
-.icon-button:hover{ background:var(--pl-navy); color:#fff; }
+.icon-button{ display:grid; place-items:center; width:38px; height:38px; border:1px solid var(--pl-line); border-radius:8px; background:#fff; color:var(--pl-navy); font-size:18px; cursor:pointer; padding:0; }
+.icon-button:hover:not(:disabled){ background:var(--pl-navy); color:#fff; }
+.icon-button:disabled{ opacity:.4; cursor:default; }
 .zoom-controls output{ min-width:48px; text-align:center; font-size:12px; }
-.resume-control input{ max-width:190px; margin-left:7px; font-size:11px; }
+.resume-control{ display:grid; justify-items:end; gap:4px; min-width:0; }
+.resume-button{ display:inline-flex; align-items:center; gap:8px; min-height:38px; padding:8px 14px; border:1px solid var(--pl-navy); border-radius:8px; color:var(--pl-navy); background:#fff; cursor:pointer; font:inherit; font-weight:600; white-space:nowrap; }
+.resume-button:hover{ background:var(--pl-navy); color:#fff; }
+.resume-button:focus-visible,.icon-button:focus-visible{ outline:2px solid var(--pl-gold); outline-offset:3px; }
+.resume-hint,.resume-filename{ font-size:11px; color:var(--pl-ink-soft); text-align:right; }
+.resume-filename{ color:var(--pl-navy); font-weight:600; width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.test-mode-control{ padding-top:10px; text-align:right; }
+.annotation-layer .needs-completion{ outline:2px solid #9f372e !important; background:#fff0ee !important; }
 .test-mode-control{ margin-left:auto; color:#9f372e; font-size:11px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; }
 .test-mode-control input{ accent-color:#9f372e; margin-right:6px; }
 .test-notify-control{ font-size:11px; color:#9f372e; text-transform:uppercase; letter-spacing:.06em; }
@@ -72,8 +82,10 @@
 @media (max-width:760px){
   .application-header{ padding:18px 22px; }
   .application-back{ font-size:9px; text-align:right; }
-  .application-toolbar{ align-items:flex-start; flex-wrap:wrap; }
-  .resume-control{ width:100%; }
+  .application-toolbar{ grid-template-columns:1fr 1fr; align-items:center; }
+  .zoom-controls{ justify-self:end; }
+  .resume-control{ grid-column:1/-1; justify-items:center; }
+  .resume-hint,.resume-filename{ text-align:center; }
   .test-mode-control{ margin-left:0; }
   .pdf-stage{ padding:12px; }
   .application-actions{ display:block; }
@@ -94,6 +106,5 @@
 @media (max-width:760px){.pdf-stage{ min-height:0; overflow-x:auto; padding:12px; }.application-toolbar{ gap:12px; }.page-controls,.zoom-controls{gap:6px;}.review-modal{padding:10px;}.review-modal-card{margin:8px auto;}}
 
 /* A second control bar follows the PDF so the user need not scroll back. */
-.application-toolbar-bottom{justify-content:center;align-items:center;gap:28px;flex-wrap:wrap;margin-top:16px;}
-.application-toolbar-bottom .page-controls,.application-toolbar-bottom .zoom-controls{justify-content:center;}
-@media (max-width:760px){.application-toolbar-bottom{gap:12px;padding:12px 8px;}}
+.application-toolbar-bottom{margin-top:16px;}
+@media (max-width:480px){.application-toolbar{grid-template-columns:1fr;padding:12px 8px;}.page-controls,.zoom-controls{justify-self:center;}.resume-control{grid-column:auto;}}
