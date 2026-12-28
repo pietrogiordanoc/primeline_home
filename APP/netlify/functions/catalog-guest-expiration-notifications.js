@@ -34,13 +34,13 @@ const buildExpirationEmail = ({ customerName, customerEmail, salespersonName, sa
   ];
   const historyText = history.join('\n');
   const text = `${details.map(([label, value]) => `${label}: ${value}`).join('\n')}\n\nAccess history:\n${historyText}`;
-  const html = renderCatalogEmail({ heading: 'PDF Catalog access expired', eyebrow: 'Catalog Administration', body: `<dl>${details
+  const html = renderCatalogEmail({ heading: 'PDF Catalog access expired', eyebrow: 'Super Admin Notification', body: `<p style="font-size:15px;line-height:1.6;">This is your Super Admin notification of an expired customer catalog access.</p><dl>${details
     .map(([label, value]) => `<dt><strong>${escapeHtml(label)}</strong></dt><dd>${escapeHtml(value)}</dd>`)
     .join('')}</dl><h3>Access history</h3><ul>${history.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`, footer: 'Review the customer with the responsible salesperson before renewing access.' });
   return {
     to: ADMIN_EMAIL,
     subject: `PDF Catalog access expired | ${customerEmail}`,
-    text,
+    text: `This is your Super Admin notification of an expired customer catalog access.\n\n${text}`,
     html
   };
 };

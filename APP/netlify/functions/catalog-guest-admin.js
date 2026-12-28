@@ -34,6 +34,7 @@ import {
   removeDeletedGuestInvitationToken,
   sendCatalogInvitationEmail,
   sendCatalogShareNotification,
+  labelCatalogAdminCopy,
   renderCatalogEmail,
   catalogSellerEmailLink,
   sendCatalogManagementCopies,
@@ -110,12 +111,12 @@ const transferCustomer = async (email, owner, actor, dependencies, invitationSto
   const results = await Promise.all([...new Set(recipients)].map(async to => {
     try {
       const link = await catalogSellerEmailLink(to, owner, dependencies);
-      return await (dependencies.sendAccessCopyEmail || sendGuestEmail)({
+      return await (dependencies.sendAccessCopyEmail || sendGuestEmail)(labelCatalogAdminCopy({
         to, subject: `Prime Line | ${heading} for ${email}`, text: message + link.text,
         html: renderCatalogEmail({ heading, eyebrow: 'Catalog Sharing',
           baseUrl: (dependencies.getPublicBaseUrl || getPublicBaseUrl)(),
           body: `<p style="line-height:1.7;">${escapeHtml(message).replaceAll('\n', '<br>')}</p>${link.html}` })
-      });
+      }, `the customer transfer notification for ${email}`));
     } catch { return false; }
   }));
   return { transferred: true, changed, copyStatus: results.every(Boolean) ? 'accepted' : 'failed' };
@@ -177,7 +178,7 @@ const sendBulkTransferSummary = async (job, dependencies) => {
       const message = { to, subject: `Prime Line | ${heading}`, text: text + link.text,
         html: renderCatalogEmail({ heading, eyebrow: 'Catalog Management', body,
           baseUrl: (dependencies.getPublicBaseUrl || getPublicBaseUrl)(), footer: 'Prime Line Distributors · Catalog Access' }) };
-      const result = await (dependencies.sendBulkTransferEmail || sendGuestEmailWithResult)(message, `catalog-bulk-transfer/${job.id}/${hashEmail(to)}`);
+      const result = await (dependencies.sendBulkTransferEmail || sendGuestEmailWithResult)(labelCatalogAdminCopy(message, "the bulk customer transfer summary"), `catalog-bulk-transfer/${job.id}/${hashEmail(to)}`);
       return [to, result?.status === 'accepted' ? 'accepted' : 'failed'];
     } catch { return [to, 'failed']; }
   }));
@@ -256,12 +257,12 @@ export const sendAdminAccessEmails = async (selected, kind, grantStore, dependen
   const results = await Promise.all(recipients.map(async (recipient, index) => {
     try {
       const managementLink = await catalogSellerEmailLink(recipient, selected.sharedBy, dependencies);
-      const delivery = await send({
+      const delivery = await send(labelCatalogAdminCopy({
         to: recipient,
         subject: `Prime Line | Catalog access ${description} for ${selected.email}`,
         text: copyText + managementLink.text,
         html: renderCatalogEmail({ heading: `Catalog access ${description}`, eyebrow: 'Catalog Sharing Copy', baseUrl: (dependencies.getPublicBaseUrl || getPublicBaseUrl)(), body: `<p style="line-height:1.7;">${escapeHtml(copyText).replaceAll('\n', '<br>')}</p>${managementLink.html}` })
-      }, `catalog-access/${operationId}/copy-${index}`);
+      }, `the catalog access ${description} notification for ${selected.email}`), `catalog-access/${operationId}/copy-${index}`);
       if (['accepted', 'failed', 'unknown'].includes(delivery?.status)) return delivery.status;
       console.error('Catalog access copy email status is unavailable.');
       return 'unknown';
