@@ -4,12 +4,12 @@ import path from 'node:path';
 import { PDFDocument } from 'pdf-lib';
 import { createClient } from '@supabase/supabase-js';
 
+import { fileURLToPath } from 'node:url';
+import { TEMPLATE_FILE, TEMPLATE_VERSION, HR_FIELDS, APPLICANT_SIGNATURES, EXTRA_REQUIRED_FIELDS, EXCLUSIVE_GROUPS, getApplicantIdentity, validEmail, isFilled } from '../../assets/js/job-application-fields.js';
 const taskRoot = process.env.LAMBDA_TASK_ROOT || process.cwd();
-const templatePath = path.join(taskRoot, 'PDF', '1. PLD Job Application-Fillable.pdf');
-
-const MAX_RESUME_BYTES = 5 * 1024 * 1024;
-const MAX_FIELD_COUNT = 150;
-const TEMPLATE_VERSION = 'pld-job-application-2026-09';
+const templatePaths = [...new Set([path.join(taskRoot, 'PDF', TEMPLATE_FILE), path.join(process.cwd(), 'PDF', TEMPLATE_FILE), path.join(process.cwd(), 'APP', 'PDF', TEMPLATE_FILE), fileURLToPath(new URL(`../../PDF/${TEMPLATE_FILE}`, import.meta.url))])];
+const MAX_RESUME_BYTES = 4 * 1024 * 1024;
+const MAX_FIELD_COUNT = 264;
 const BUCKET = 'prime-line-home-documents';
 
 const json = (body, statusCode = 200) => ({
@@ -27,105 +27,90 @@ const dataUrlToBuffer = (value, allowedTypes, maxBytes) => {
   return { buffer, contentType: match[1] };
 };
 
-const pdfSignatureTarget = (form, pages) => {
-  for (const field of form.getFields()) {
-    if (!/signature|sign/i.test(field.getName())) continue;
-    const widgets = field.acroField?.getWidgets?.() || [];
-    for (const widget of widgets) {
-      const pageRef = widget.getP?.();
-      const pageIndex = pages.findIndex((page) => page.ref?.toString() === pageRef?.toString());
-      if (pageIndex >= 0) return { page: pages[pageIndex], rectangle: widget.getRectangle() };
-    }
-  }
-  return null;
+export const loadTemplate = async () => {
+  for (const candidate of templatePaths) { try { return await readFile(candidate); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
+  throw new Error('The original application template is missing.');
 };
 
-const fillPdf = async (fields, signatureData) => {
-  let template;
-  try {
-    template = await readFile(templatePath);
-  } catch (error) {
-    template = await readFile(path.join(process.cwd(), 'PDF', '1. PLD Job Application-Fillable.pdf'));
-  }
-  const pdf = await PDFDocument.load(template);
-  const form = pdf.getForm();
-  const pages = pdf.getPages();
-  const signatureTarget = pdfSignatureTarget(form, pages);
+const signatureTarget = (field, pages) => {
+  const widget = field.acroField.getWidgets()[0];
+  const pageRef = widget?.P?.();
+  const page = pages.find(p => p.ref.toString() === pageRef?.toString());
+  if (!page || !widget) throw new Error(`Missing signature target: ${field.getName()}`);
+  return { page, rectangle: widget.getRectangle() };
+};
 
-  for (const [name, value] of Object.entries(fields)) {
-    if (typeof value === 'undefined' || value === null) continue;
-    try {
-      const field = form.getField(name);
-      const type = field.constructor.name;
-      if (type === 'PDFTextField') field.setText(String(value).slice(0, 500));
-      else if (type === 'PDFRadioGroup' && field.getOptions().includes(String(value))) field.select(String(value));
-      else if (type === 'PDFCheckBox') {
-        if (value === true || value === 'true') field.check();
-        else field.uncheck();
-      }
-    } catch {
-      // The browser only submits fields from the inspected template; unknown names are ignored.
-    }
+export const fillPdf = async (fields, signatures, template = null) => {
+  const pdf = await PDFDocument.load(template || await loadTemplate());
+  const form = pdf.getForm(), pages = pdf.getPages();
+  if (pages.length !== 8 || form.getFields().length !== 264) throw new Error('Application template has changed; verify its fields before accepting submissions.');
+  const schema = new Map(form.getFields().map(field=>[field.getName(),field]));
+  const required = new Set([...EXTRA_REQUIRED_FIELDS, ...form.getFields().filter(field=>field.isRequired() && !HR_FIELDS.has(field.getName())).map(field=>field.getName())]);
+  if ([...required].some(name=>!isFilled(fields[name]))) throw new Error('Required fields are missing; review pages 1, 5 and 6.');
+  for (const group of EXCLUSIVE_GROUPS) if (group.filter(name=>fields[name]===true).length>1) throw new Error('Select only one answer for each exclusive choice.');
+  for (const [name,value] of Object.entries(fields)) {
+    const field = schema.get(name);
+    if (!field || HR_FIELDS.has(name) || APPLICANT_SIGNATURES.includes(name)) throw new Error('Invalid or employer-only field.');
+    const type = field.constructor.name;
+    if (type === 'PDFTextField' && typeof value === 'string' && value.length<=500) field.setText(value || undefined);
+    else if (type === 'PDFCheckBox' && typeof value === 'boolean') value ? field.check() : field.uncheck();
+    else if (type === 'PDFRadioGroup' && typeof value === 'string' && field.getOptions().includes(value)) field.select(value);
+    else throw new Error(`Invalid value for ${name}.`);
   }
-
-  try {
-    form.flatten({ updateFieldAppearances: true });
-  } catch (error) {
-    console.error('Flatten failed, saving with the form left interactive:', error);
+  const images=[];
+  for (const name of APPLICANT_SIGNATURES) {
+    const signature=dataUrlToBuffer(signatures?.[name],new Set(['image/png']),512*1024);
+    if (!signature) throw new Error('Both applicant signatures are required.');
+    const target=signatureTarget(schema.get(name),pages);
+    images.push({...target,image:await pdf.embedPng(signature.buffer)});
   }
-  const signature = dataUrlToBuffer(signatureData, new Set(['image/png']), 512 * 1024);
-  if (signature && signatureTarget) {
-    try {
-      const image = await pdf.embedPng(signature.buffer);
-      const { x, y, width, height } = signatureTarget.rectangle;
-      signatureTarget.page.drawImage(image, { x, y, width, height, opacity: .95 });
-    } catch (error) {
-      console.error('Signature embed failed:', error);
-    }
+  // Signature widgets must be removed before flatten; printed lines stay intact.
+  for (const field of form.getFields().filter(f=>f.constructor.name==='PDFSignature')) form.removeField(field);
+  form.flatten({updateFieldAppearances:true});
+  for (const {page,rectangle,image} of images) {
+    const {x,y,width,height}=rectangle;
+    const fit=image.scaleToFit(width-2,height-2);
+    page.drawImage(image,{x:x+1,y:y+(height-fit.height)/2,width:fit.width,height:fit.height});
   }
-  return Buffer.from(await pdf.save({ useObjectStreams: false }));
+  return Buffer.from(await pdf.save({useObjectStreams:false}));
 };
 
 const getSupabase = () => createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, { auth: { autoRefreshToken: false, persistSession: false } });
 
 export const handler = async (event) => {
   if (event.httpMethod !== 'POST') return json({ error: 'Method not allowed.' }, 405);
-  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) return json({ error: 'Application service is not configured.' }, 503);
-
   let payload;
-  try { payload = JSON.parse(event.body || '{}'); } catch { return json({ error: 'Invalid request.' }, 400); }
+  try { payload = JSON.parse(event.body || '{}'); } catch { return json({error:'Invalid request.'},400); }
   const fields = payload.fields;
-  if (!fields || typeof fields !== 'object' || Array.isArray(fields) || Object.keys(fields).length > MAX_FIELD_COUNT) return json({ error: 'Invalid application fields.' }, 400);
-  const testMode = payload.testMode === true && process.env.ALLOW_TEST_APPLICATIONS === 'true';
-  if (payload.testMode === true && !testMode) return json({ error: 'Test mode is not enabled on the server.' }, 403);
-  const signature = payload.signature ? dataUrlToBuffer(payload.signature, new Set(['image/png']), 512 * 1024) : null;
-  if (!signature && !testMode) return json({ error: 'A signature is required.' }, 400);
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields) || Object.keys(fields).length > MAX_FIELD_COUNT || payload.confirmed !== true) return json({error:'Confirm and complete the application fields.'},400);
+  const requestHost=String(event.headers?.host || event.headers?.Host || '').toLowerCase();
+  const previewEnvironment=process.env.CONTEXT==='deploy-preview'||process.env.CONTEXT==='branch-deploy'||/^(deploy-preview-|branch-deploy-)/.test(requestHost)||/^https:\/\/(deploy-preview-|branch-deploy-)/.test(process.env.DEPLOY_PRIME_URL||'');
+  const testMode=payload.testMode===true;
+  if (previewEnvironment && !testMode) return json({error:'This preview only generates test documents. It cannot submit a real application.'},403);
+  if (testMode && !previewEnvironment && process.env.ALLOW_TEST_APPLICATIONS!=='true') return json({error:'Test mode is not enabled on this deployment.'},403);
+  const {name:applicantName,email:applicantEmail}=getApplicantIdentity(fields);
+  if (!applicantName || !validEmail(applicantEmail)) return json({error:'Please provide your first name, last name and valid email on page 1.'},400);
+  if (!payload.signatures || typeof payload.signatures!=='object' || Array.isArray(payload.signatures) || Object.keys(payload.signatures).some(name=>!APPLICANT_SIGNATURES.includes(name))) return json({error:'Both applicant signatures are required.'},400);
+  let resume;
+  try {
+    if (payload.resume) resume=dataUrlToBuffer(payload.resume,new Set(['application/pdf','application/msword','application/vnd.openxmlformats-officedocument.wordprocessingml.document']),MAX_RESUME_BYTES);
+  } catch(error) { return json({error:error.message},400); }
+  let pdfBuffer;
+  try { pdfBuffer=await fillPdf(fields,payload.signatures); } catch(error) {
+    // Never log the applicant values or return a stack trace.
+    return json({error:testMode?`Could not generate test PDF: ${error.message}`:'Could not generate the completed application. Check the required fields and supported text.'},422);
+  }
+  // Isolated test flow: no credentials, storage, database or email required.
+  if(testMode) return json({testMode:true,pdfBase64:pdfBuffer.toString('base64')});
+  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) return json({error:'Application service is not configured.'},503);
 
-  const submittedName = String(fields['First Name'] || fields['Last Name'] || fields.name || '').trim().slice(0, 160);
-  const submittedEmail = String(fields['Email Address_2'] || fields['Email Address'] || '').trim().toLowerCase().slice(0, 254);
-  const applicantName = submittedName || (testMode ? 'Test Applicant' : '');
-  const applicantEmail = submittedEmail || (testMode ? 'test@example.com' : '');
-  if (!applicantName || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(applicantEmail)) return json({ error: 'Please provide your name and a valid email address.' }, 400);
-
-  const idempotencyKey = createHash('sha256').update(JSON.stringify({ fields, signature: payload.signature })).digest('hex');
+  const idempotencyKey = createHash('sha256').update(JSON.stringify({fields, signatures:payload.signatures, resumeHash: resume ? createHash('sha256').update(resume.buffer).digest('hex') : null})).digest('hex');
   const supabase = getSupabase();
   const { data: existing } = await supabase.from('job_applications').select('id,final_pdf_path').eq('idempotency_key', idempotencyKey).maybeSingle();
   if (existing) {
     const { data: download } = await supabase.storage.from(BUCKET).createSignedUrl(existing.final_pdf_path, 60 * 60);
     return json({ received: true, downloadUrl: download?.signedUrl || null, duplicate: true });
   }
-
-  let pdfBuffer;
-  try {
-    pdfBuffer = await fillPdf(fields, payload.signature);
-  } catch (error) {
-    console.error('PDF generation failed:', error);
-    return json({ error: testMode ? `Could not generate the completed application: ${error.message}` : 'Could not generate the completed application.' }, 422);
-  }
-  let resume;
-  try {
-    if (payload.resume) resume = dataUrlToBuffer(payload.resume, new Set(['application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document']), MAX_RESUME_BYTES);
-  } catch (error) { return json({ error: error.message }, 400); }
 
   const id = randomUUID();
   const pdfPath = `applications/${id}/completed-application.pdf`;
@@ -140,34 +125,31 @@ export const handler = async (event) => {
       if (resumeUpload.error) throw resumeUpload.error;
       uploaded.push(resumePath);
     }
-    const { error: insertError } = await supabase.from('job_applications').insert({ id, idempotency_key: idempotencyKey, applicant_name: applicantName, applicant_email: applicantEmail, template_version: TEMPLATE_VERSION, final_pdf_path: pdfPath, resume_path: resumePath, signature_accepted_at: signature ? new Date().toISOString() : null });
+    const { error: insertError } = await supabase.from('job_applications').insert({ id, idempotency_key: idempotencyKey, applicant_name: applicantName, applicant_email: applicantEmail, template_version: TEMPLATE_VERSION, final_pdf_path: pdfPath, resume_path: resumePath, signature_accepted_at: new Date().toISOString() });
     if (insertError) {
       if (insertError.code === '23505') {
+        await Promise.all(uploaded.map(filePath=>supabase.storage.from(BUCKET).remove([filePath])));
         const { data: duplicate } = await supabase.from('job_applications').select('final_pdf_path').eq('idempotency_key', idempotencyKey).single();
+        if(!duplicate?.final_pdf_path) throw new Error('Duplicate receipt not found.');
         const { data: download } = await supabase.storage.from(BUCKET).createSignedUrl(duplicate.final_pdf_path, 3600);
         return json({ received: true, downloadUrl: download?.signedUrl || null, duplicate: true });
       }
       throw insertError;
     }
     const { data: download } = await supabase.storage.from(BUCKET).createSignedUrl(pdfPath, 3600);
-    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    const testRecipients = testMode && Array.isArray(payload.testNotifyEmails)
-      ? payload.testNotifyEmails.filter((value) => typeof value === 'string' && emailPattern.test(value)).slice(0, 5)
-      : [];
-    const recipients = testRecipients.length ? testRecipients : (process.env.HR_EMAIL ? [process.env.HR_EMAIL] : []);
+    const recipients = process.env.HR_EMAIL ? [process.env.HR_EMAIL] : [];
+    // A mail transport error must not delete an already persisted application.
     if (process.env.RESEND_API_KEY && process.env.FROM_EMAIL && recipients.length) {
-      const siteUrl = process.env.URL || 'https://primelinehome.netlify.app';
-      await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify({
-        from: process.env.FROM_EMAIL,
-        to: recipients,
-        subject: `New Prime Line job application — ${applicantName}`,
-        text: `${applicantName} (${applicantEmail}) submitted a new job application.\n\nReview it in the protected HR area:\n${siteUrl}/careers/admin/\n\nSign in with your HR account. This email does not include the application document.`
-      }) });
+      const siteUrl=process.env.URL || 'https://primelinedist.com';
+      try {
+        const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:`Bearer ${process.env.RESEND_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify({from:process.env.FROM_EMAIL,to:recipients,subject:'New Prime Line job application',text:`A new job application was received.\nReview it in the protected HR area:\n${siteUrl}/careers/admin/\nPlease sign in with your HR account.`})});
+        if(!response.ok) console.error('Application stored; HR notification not accepted:',response.status);
+      } catch { console.error('Application stored; HR notification could not be sent.'); }
     }
     return json({ received: true, downloadUrl: download?.signedUrl || null });
   } catch (error) {
-    console.error('Application save failed:', error);
+    console.error('Application save failed:', error.code || 'storage or database failure');
     await Promise.all(uploaded.map((path) => supabase.storage.from(BUCKET).remove([path])));
-    return json({ error: testMode ? `The application could not be saved: ${error.message || error}` : 'The application could not be saved. Please try again.' }, 502);
+    return json({ error: 'The application could not be saved. Please try again.' }, 502);
   }
 };
