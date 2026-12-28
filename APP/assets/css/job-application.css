@@ -73,7 +73,7 @@
 .success-modal-card h2{ margin:10px 0 12px; color:var(--pl-navy); font-size:38px; line-height:1; }
 .success-modal-card p{ margin-bottom:26px; color:var(--pl-ink-soft); }
 .success-modal-card .btn-solid{ margin:0 auto; }
-.success-modal-card .text-button{ display:block; margin:22px auto 0; }
+.success-modal-card #closeSuccessModal{ display:flex; margin:16px auto 0; min-width:140px; }
 
 @media (max-width:760px){
   .application-header{ padding:18px 22px; }
