@@ -39,43 +39,104 @@ const linkButton = (label, path) => {
   return button;
 };
 
-const loadApplications = async () => {
-  setListStatus('Loading applications...');
-  const { data, error } = await supabase
-    .from('job_applications')
-    .select('id, submitted_at, applicant_name, applicant_email, status, final_pdf_path, resume_path')
-    .order('submitted_at', { ascending: false });
-  if (error) return setListStatus(`Could not load applications: ${error.message}`, true);
-
-  applicationsBody.replaceChildren();
-  data.forEach((row) => {
-    const tr = document.createElement('tr');
-    [formatDate(row.submitted_at), row.applicant_name, row.applicant_email, row.status].forEach((value) => {
-      const td = document.createElement('td');
-      td.textContent = value;
-      tr.append(td);
-    });
-    const pdfCell = document.createElement('td');
-    pdfCell.append(linkButton('Open PDF', row.final_pdf_path));
-    tr.append(pdfCell);
-    const resumeCell = document.createElement('td');
-    if (row.resume_path) resumeCell.append(linkButton('Open résumé', row.resume_path));
-    else resumeCell.textContent = '—';
-    tr.append(resumeCell);
-    applicationsBody.append(tr);
+const PAGE_SIZE=10;
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+let page=0, query='', loadVersion=0, count=0, currentUser=null;
+let directId=new URLSearchParams(location.search).get('application');
+if(!uuid.test(directId||''))directId=null;
+const searchInput=document.querySelector('#applicationSearch'), previous=document.querySelector('#previousApplications'), next=document.querySelector('#nextApplications');
+const range=document.querySelector('#applicationRange');
+const dialog=document.querySelector('#resendDialog'), dialogRecipients=document.querySelector('#resendRecipients'), resendStatus=document.querySelector('#resendStatus'), confirmResend=document.querySelector('#confirmResend');
+let resendApplication=null,operationId=null,resendBusy=false,resendVersion=0;
+const noticeEndpoint='/.netlify/functions/resend-application-notice';
+const setResendStatus=(text,error=false)=>{resendStatus.textContent=text;resendStatus.classList.toggle('is-error',error);};
+const callNotice=async(method,applicationId,body)=>{
+  const {data:{session}}=await supabase.auth.getSession();
+  if(!session?.access_token)throw Error('Sign in to HR again.');
+  const response=await fetch(noticeEndpoint+(method==='GET'?'?applicationId='+encodeURIComponent(applicationId):''),{
+    method,headers:{Authorization:'Bearer '+session.access_token,...(body?{'Content-Type':'application/json'}:{})},cache:'no-store',...(body?{body:JSON.stringify(body)}:{})
   });
-  setListStatus(`${data.length} application(s).`);
+  const result=await response.json();
+  if(!response.ok)throw Error(result.error||'Notification failed.');
+  return result;
 };
-
-const showSignedIn = async () => {
-  loginSection.hidden = true;
-  listSection.hidden = false;
-  await loadApplications();
+const closeResend=()=>{if(resendBusy)return;resendVersion++;dialog.close();resendApplication=null;operationId=null;dialogRecipients.replaceChildren();};
+document.querySelector('#cancelResend').addEventListener('click',closeResend);
+dialog.addEventListener('cancel',event=>{event.preventDefault();closeResend();});
+const selectedRecipients=()=>[...dialogRecipients.querySelectorAll('input:checked')].map(i=>i.value);
+const openResend=async applicationId=>{
+  const version=++resendVersion;
+  resendApplication=applicationId;operationId=crypto.randomUUID();dialogRecipients.replaceChildren();confirmResend.disabled=true;setResendStatus('Loading recipients…');dialog.showModal();
+  try{
+    const result=await callNotice('GET',applicationId);
+    if(version!==resendVersion||!dialog.open)return;
+    for(const entry of result.recipients){
+      const label=document.createElement('label'),box=document.createElement('input');box.type='checkbox';box.value=entry.id;box.checked=true;
+      box.addEventListener('change',()=>{confirmResend.disabled=selectedRecipients().length===0;});
+      label.append(box,document.createTextNode(entry.email));dialogRecipients.append(label);
+    }
+    confirmResend.disabled=!result.recipients.length;
+    setResendStatus(result.recipients.length?'Only the selected recipients will receive the notice.':'No enabled recipients. Configure them in Employment Applications.');
+  }catch(error){if(version===resendVersion)setResendStatus(error.message,true);}
 };
+confirmResend.addEventListener('click',async()=>{
+  if(resendBusy||!resendApplication)return;
+  const recipientIds=selectedRecipients();
+  if(!recipientIds.length)return;
+  resendBusy=true;confirmResend.disabled=true;document.querySelector('#cancelResend').disabled=true;
+  const boxes=[...dialogRecipients.querySelectorAll('input')];boxes.forEach(b=>b.disabled=true);setResendStatus('Sending notice…');
+  try{
+    const result=await callNotice('POST',resendApplication,{applicationId:resendApplication,recipientIds,operationId});
+    if(!result.acceptedByResend)throw Error('Send could not be confirmed.');
+    setListStatus(`Notice accepted by Resend for ${result.recipientCount} recipient(s).`);
+    resendBusy=false;closeResend();
+  }catch(error){setResendStatus(error.message,true);}
+  finally{resendBusy=false;document.querySelector('#cancelResend').disabled=false;if(dialog.open){boxes.forEach(b=>b.disabled=false);confirmResend.disabled=false;}}
+});
 
-const showSignedOut = () => {
-  loginSection.hidden = false;
-  listSection.hidden = true;
+const loadApplications = async () => {
+  const version=++loadVersion;
+  applicationsBody.replaceChildren();previous.disabled=next.disabled=true;setListStatus('Loading applications...');
+  let request=supabase.from('job_applications')
+    .select('id, submitted_at, applicant_name, applicant_email, status, final_pdf_path, resume_path',{count:'exact'})
+    .order('submitted_at',{ascending:false}).order('id',{ascending:false});
+  if(directId)request=request.eq('id',directId);
+  else if(query){
+    // Avoid PostgREST filter grammar injection and wildcards. Name/email search is literal.
+    const term=query.replace(/[^\p{L}\p{N} @.+'-]/gu,' ').trim();
+    if(term){const pattern=JSON.stringify('%'+term+'%');request=request.or(`applicant_name.ilike.${pattern},applicant_email.ilike.${pattern}`);}
+  }
+  const {data,error,count:total}=await request.range(page*PAGE_SIZE,page*PAGE_SIZE+PAGE_SIZE-1);
+  if(version!==loadVersion)return;
+  if(error)return setListStatus('Could not load applications. Check your HR permissions.',true);
+  count=total||0;
+  for(const row of data){
+    const tr=document.createElement('tr');
+    [formatDate(row.submitted_at),row.applicant_name,row.applicant_email,row.status].forEach(value=>{const td=document.createElement('td');td.textContent=value;tr.append(td);});
+    const pdfCell=document.createElement('td');pdfCell.append(linkButton('Open PDF',row.final_pdf_path));tr.append(pdfCell);
+    const resumeCell=document.createElement('td');if(row.resume_path)resumeCell.append(linkButton('Open résumé',row.resume_path));else resumeCell.textContent='—';tr.append(resumeCell);
+    const actions=document.createElement('td'),button=document.createElement('button');button.type='button';button.className='hr-button';button.textContent='Resend';button.addEventListener('click',()=>openResend(row.id));actions.append(button);tr.append(actions);
+    applicationsBody.append(tr);
+  }
+  previous.disabled=page===0;next.disabled=(page+1)*PAGE_SIZE>=count;
+  range.textContent=count?`${page*PAGE_SIZE+1}–${Math.min((page+1)*PAGE_SIZE,count)} of ${count}`:'0 applications';
+  setListStatus(count?'':'No applications found.');
+};
+const resetSearch=()=>{query='';searchInput.value='';directId=null;page=0;history.replaceState(null,'',location.pathname);loadApplications();};
+document.querySelector('#searchApplications').addEventListener('submit',event=>{event.preventDefault();directId=null;query=searchInput.value.trim();page=0;history.replaceState(null,'',location.pathname);loadApplications();});
+document.querySelector('#clearSearch').addEventListener('click',resetSearch);
+document.querySelector('#reloadApplications').addEventListener('click',loadApplications);
+previous.addEventListener('click',()=>{if(page>0){page--;loadApplications();}});
+next.addEventListener('click',()=>{if((page+1)*PAGE_SIZE<count){page++;loadApplications();}});
+const showSignedIn=async session=>{
+  if(!['hr','admin'].includes(session.user.app_metadata?.role)){
+    loginSection.hidden=false;listSection.hidden=true;setLoginStatus('An authorized HR account is required.',true);return;
+  }
+  if(currentUser===session.user.id&&!listSection.hidden)return;
+  currentUser=session.user.id;loginSection.hidden=true;listSection.hidden=false;await loadApplications();
+};
+const showSignedOut=()=>{
+  currentUser=null;loadVersion++;applicationsBody.replaceChildren();if(dialog.open)dialog.close();dialogRecipients.replaceChildren();resendApplication=null;operationId=null;resendVersion++;loginSection.hidden=false;listSection.hidden=true;
 };
 
 document.querySelector('#loginForm').addEventListener('submit', async (event) => {
@@ -92,10 +153,9 @@ document.querySelector('#signOutButton').addEventListener('click', async () => {
 });
 
 supabase.auth.onAuthStateChange((_event, session) => {
-  if (session?.user) showSignedIn();
-  else showSignedOut();
+  setTimeout(()=>{if(session?.user)showSignedIn(session);else showSignedOut();},0);
 });
 
 const { data: { session } } = await supabase.auth.getSession();
-if (session?.user) await showSignedIn();
+if (session?.user) await showSignedIn(session);
 else showSignedOut();
