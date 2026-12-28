@@ -1,0 +1,22 @@
+.pl-guest-entry{width:min(100%,480px);margin:18px auto 0;color:#17284d;text-align:left}
+.pl-guest-entry [hidden]{display:none!important}
+.pl-guest-entry form{display:grid;gap:12px;margin:0}
+.pl-guest-entry label{display:grid;gap:5px;font:inherit;font-size:12px;font-weight:600;letter-spacing:normal;text-transform:none;color:#526078}
+.pl-guest-entry input,.pl-guest-entry textarea{box-sizing:border-box;width:100%;min-width:0;padding:12px;border:1px solid #dcdde0;border-radius:0;background:#fff;color:#17284d;font:inherit;font-size:14px}
+.pl-guest-entry input[readonly]{background:#f7f6f2}
+.pl-guest-entry textarea{resize:vertical;min-height:80px}
+.pl-guest-entry button[type=submit]{padding:14px 12px;border:1px solid #17284d;background:#17284d;color:white;font:inherit;font-size:12px;font-weight:700;letter-spacing:.08em;cursor:pointer}
+.pl-guest-entry button:disabled{opacity:.6;cursor:wait}
+.pl-guest-entry .pl-entry-fields{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.pl-guest-entry h3{margin:0 0 8px;font-family:Georgia,serif;font-weight:400;font-size:24px;text-align:center}
+.pl-guest-entry p{font-size:13px;line-height:1.55;color:#737984;margin:12px 0}
+.pl-guest-entry .pl-entry-status{text-align:center;color:#17284d}
+.pl-guest-entry .pl-entry-status.is-error{color:#982e2e}
+.pl-guest-entry .pl-entry-status:empty{display:none}
+.pl-guest-entry .pl-entry-seller{border-top:1px solid #e7e3dc;margin-top:24px;padding-top:16px;display:grid;gap:5px;text-align:center;overflow-wrap:anywhere}
+.pl-guest-entry .pl-entry-seller small{font-size:10px;letter-spacing:.1em;color:#9a782e}
+.pl-guest-entry .pl-entry-seller span{font-size:13px}
+.pl-guest-entry .pl-entry-back{display:block;background:none;border:0;text-decoration:underline;color:#17284d;font:inherit;font-size:12px;margin:12px auto;cursor:pointer}
+.pl-guest-entry .pl-entry-help{text-align:center;margin-top:20px;border-top:1px solid #e7e3dc;padding-top:16px}
+.pl-guest-entry .pl-entry-help a{color:#17284d;text-decoration:underline}
+@media(max-width:480px){.pl-guest-entry .pl-entry-fields{grid-template-columns:1fr}}

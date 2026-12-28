@@ -24,8 +24,8 @@ import {
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
-const redeemInvitation = async (token, event, dependencies, now) => {
-  const hash = hashToken(token);
+// Internal only: a verified email may redeem an existing invitation by its stored hash.
+export const redeemGuestInvitationByHash = async (hash, event, dependencies, now, expectedEmail = null) => {
   const invitationStore = await (dependencies.getInvitationStore || getInvitationStore)();
   const pointer = await invitationStore.get(`token:${hash}`, { type: 'json' });
   if (!pointer?.invitationId) return jsonResponse({ error: 'This invitation is invalid or has already been used.' }, 401);
@@ -36,6 +36,7 @@ const redeemInvitation = async (token, event, dependencies, now) => {
   if (
     !invitation ||
     invitation.tokenHash !== hash ||
+    (expectedEmail && invitation.customerEmail !== expectedEmail) ||
     !isGuestDuration(invitation.duration)
   ) return jsonResponse({ error: 'This invitation is invalid or has expired.' }, 401);
 
@@ -55,7 +56,7 @@ const redeemInvitation = async (token, event, dependencies, now) => {
     if (mayActivate) {
       invitationRecord = await invitationStore.getWithMetadata(invitationKey, { type: 'json' });
       invitation = invitationRecord?.data;
-      if (!invitation || invitation.tokenHash !== hash || !isGuestDuration(invitation.duration)) {
+      if (!invitation || invitation.tokenHash !== hash || (expectedEmail && invitation.customerEmail !== expectedEmail) || !isGuestDuration(invitation.duration)) {
         return jsonResponse({ error: 'This invitation is invalid or has expired.' }, 401);
       }
       grant = await grantStore.get(`grant:${invitation.grantId}`, { type: 'json' });
@@ -88,6 +89,8 @@ const redeemInvitation = async (token, event, dependencies, now) => {
         email: invitation.customerEmail,
         sharedBy: invitation.sharedBy,
         sharedByName: invitation.sharedByName || null,
+        ...(invitation.customerName ? {customerName:invitation.customerName} : {}),
+        ...(invitation.customerCompany ? {customerCompany:invitation.customerCompany} : {}),
         duration: invitation.duration,
         createdAt: invitation.usedAt,
         expiresAt: invitation.expiresAt,
@@ -135,7 +138,7 @@ const redeemInvitation = async (token, event, dependencies, now) => {
   }, 200, [device.session.cookie, device.deviceCookie]);
 };
 
-const redeemVerification = async (token, event, dependencies, now) => {
+const redeemVerification = async (token, event, dependencies, now, automatic = false) => {
   const hash = hashToken(token);
   const verificationStore = await (dependencies.getVerificationStore || getVerificationStore)();
   const pointer = await verificationStore.get(`token:${hash}`, { type: 'json' });
@@ -155,7 +158,9 @@ const redeemVerification = async (token, event, dependencies, now) => {
   // The current grant, not the age or original duration of the link, controls
   // permanent access. Deleted/revoked grants and missing tokens never qualify.
   const permanent = grant.status === 'active' && grant.expiresAt === null;
-  if (!permanent) {
+  const reusable = permanent || record.expiresAt === null;
+  if (!reusable) {
+    if (automatic) return jsonResponse({ code: 'confirmation_required' }, 409);
     if (record.usedAt || !Number.isFinite(record.expiresAt) || record.expiresAt <= now()) {
       return jsonResponse({ error: 'This verification link is invalid or has expired.' }, 401);
     }
@@ -166,7 +171,7 @@ const redeemVerification = async (token, event, dependencies, now) => {
   }
   const device = await (dependencies.authorizeDevice || authorizeGuestDevice)(grant.id, event, {
     ...dependencies, now, email: record.email,
-    ...(permanent ? { requirePermanent: true } : { verification: { hash, expiresAt: record.expiresAt } })
+    ...(reusable ? { requireActiveStatus: true, ...(permanent ? { requirePermanent: true } : {}) } : { verification: { hash, expiresAt: record.expiresAt } })
   });
   if (device.resetConflict) return jsonResponse({ error: 'Catalog sessions were invalidated. Please try again.' }, 409);
   if (device.verificationUsed) return jsonResponse({ error: 'This verification link has already been used.' }, 409);
@@ -198,8 +203,8 @@ export const createCatalogGuestRedeemHandler = (dependencies = {}) => async (eve
 
   const now = dependencies.now || Date.now;
   try {
-    if (payload.purpose === 'invite') return await redeemInvitation(payload.token, event, dependencies, now);
-    return await redeemVerification(payload.token, event, dependencies, now);
+    if (payload.purpose === 'invite') return await redeemGuestInvitationByHash(hashToken(payload.token), event, dependencies, now);
+    return await redeemVerification(payload.token, event, dependencies, now, payload.automatic === true);
   } catch {
     console.error('Catalog guest redemption could not be completed.');
     return jsonResponse({ error: 'Catalog access could not be verified. Please request a fresh link or contact Prime Line.' }, 503);

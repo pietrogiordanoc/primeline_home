@@ -161,6 +161,12 @@ const renderGuestEntries = () => {
       const cell = document.createElement('td');
       cell.dataset.label = label;
       cell.textContent = value || '—';
+      if (label === 'Customer Email' && (entry.customerName || entry.customerCompany)) {
+        const detail = document.createElement('small');
+        detail.className = 'guest-status-detail';
+        detail.textContent = [entry.customerName, entry.customerCompany].filter(Boolean).join(' · ');
+        cell.append(detail);
+      }
       if (label === 'Status' && entry.status === 'awaiting-response') cell.className = 'guest-status-awaiting';
       if (label === 'Status' && entry.status === 'awaiting-response' && Number.isFinite(entry.awaitingResponseAt)) {
         const detail = document.createElement('small');
@@ -234,7 +240,7 @@ const renderGuestEntries = () => {
         openGuestDialog({
           payload: { action: 'resend-access', grantId: entry.id },
           title: 'Resend Access Link?',
-          message: 'Send a one-use access link without changing the permission or existing sessions.',
+          message: 'Send a reusable access link without changing the permission or existing sessions.',
           customerEmail: entry.customerEmail,
           confirmLabel: 'Send Access Link',
           successMessage: 'Access link sent.'

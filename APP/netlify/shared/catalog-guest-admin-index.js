@@ -4,7 +4,7 @@ const INDEX_STORE = 'prime-line-guest-admin-index';
 const REVISION_KEY = 'revision';
 const SNAPSHOT_KEY = 'snapshot';
 const MAX_INDEX_AGE_MS = 60 * 1000;
-export const INDEX_VERSION = 4;
+export const INDEX_VERSION = 5;
 
 export const getGuestAdminIndexStore = () => getStore(INDEX_STORE);
 

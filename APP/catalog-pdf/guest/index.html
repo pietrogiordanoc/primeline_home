@@ -12,6 +12,7 @@
   <link rel="icon" type="image/gif" href="/images/favicon.gif">
   <link rel="stylesheet" href="/assets/css/base.css">
   <link rel="stylesheet" href="./guest-catalog.css">
+  <link rel="stylesheet" href="/assets/css/catalog-guest-entry.css?v=20261228-1">
   <link rel="stylesheet" href="../catalog-mode.css">
 </head>
 <body>
@@ -58,14 +59,9 @@
     </section>
 
     <section class="guest-renew-panel" id="guestRenewPanel" hidden aria-labelledby="guestRenewTitle">
-      <h2 id="guestRenewTitle">Request a verification link</h2>
-      <p>Enter the email address that received your invitation. If access is still active, a one-time link will be sent.</p>
-      <form id="requestGuestLinkForm">
-        <label for="guestEmail">Customer email</label>
-        <input id="guestEmail" name="email" type="email" autocomplete="email" maxlength="254" required>
-        <button class="guest-primary-button" type="submit">Email me a link</button>
-      </form>
-      <p class="guest-form-status" id="guestFormStatus" role="status" aria-live="polite"></p>
+      <h2 id="guestRenewTitle">Access your catalog</h2>
+      <p>Enter the email address that received your invitation to continue.</p>
+      <div id="guestUnifiedEntry" class="pl-guest-entry"></div>
     </section>
 
     <section class="guest-viewer" id="guestViewer" hidden aria-label="Catalog viewer">
@@ -87,6 +83,7 @@
   </main>
 
   <script type="module" src="../catalog-mode.js"></script>
-  <script type="module" src="./guest-catalog.js?v=web-customer-2"></script>
+  <script src="/assets/js/catalog-guest-entry.js?v=20261228-1"></script>
+  <script type="module" src="./guest-catalog.js?v=20261228-1"></script>
 </body>
 </html>

@@ -29,6 +29,11 @@
   status = 200
 
 [[redirects]]
+  from = "/api/catalog/guest/entry"
+  to = "/.netlify/functions/catalog-guest-entry"
+  status = 200
+
+[[redirects]]
   from = "/api/catalog/guest/redeem"
   to = "/.netlify/functions/catalog-guest-redeem"
   status = 200

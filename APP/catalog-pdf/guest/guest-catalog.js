@@ -3,8 +3,7 @@ const linkPanel = document.querySelector('#guestLinkPanel');
 const openButton = document.querySelector('#openGuestCatalog');
 const retryInvitation = document.querySelector('#retryGuestInvitation');
 const renewPanel = document.querySelector('#guestRenewPanel');
-const requestLinkForm = document.querySelector('#requestGuestLinkForm');
-const guestFormStatus = document.querySelector('#guestFormStatus');
+globalThis.PrimeLineCatalogEntry?.mount(document.querySelector('#guestUnifiedEntry'));
 const guestStatus = document.querySelector('#guestStatus');
 const guestAccessNote = document.querySelector('#guestAccessNote');
 const guestInviterNote = document.querySelector('#guestInviterNote');
@@ -103,7 +102,7 @@ const loadCatalogViewer = async () => {
     });
     if (response.status === 401) {
       if (webCustomerMode) showWebCustomerExpired('Please return to Web Catalog to reopen Magazine Mode.');
-      else showRenewal('Your browser session has expired. Request a fresh verification link to continue.');
+      else showRenewal('Your browser session has expired. Enter your email to continue.');
       return;
     }
     if (!response.ok) throw new Error('Catalog access could not be verified. Please try again.');
@@ -153,7 +152,7 @@ guestWebTransfer.addEventListener('click', async () => {
       headers: { Accept: 'application/json' }
     });
     if (response.status === 401) {
-      showRenewal('Your browser session has expired or your catalog access is no longer active. Request a fresh verification link to continue.');
+      showRenewal('Your browser session has expired or your catalog access is no longer active. Enter your email to continue.');
       return;
     }
     if (!response.ok) throw new Error('Web Catalog transfer failed.');
@@ -169,7 +168,7 @@ guestWebTransfer.addEventListener('click', async () => {
   }
 });
 
-const redeemLink = async () => {
+const redeemLink = async (automatic = false) => {
   if (!magicToken || !linkPurpose || redeeming) return;
   redeeming = true;
   openButton.disabled = true;
@@ -183,11 +182,12 @@ const redeemLink = async () => {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: magicToken, purpose: linkPurpose })
+      body: JSON.stringify({ token: magicToken, purpose: linkPurpose, automatic: automatic === true })
     });
     let response = await redeem();
     if (response.status === 428) response = await redeem();
     const result = await response.json();
+    if (result.code === 'confirmation_required') { linkPanel.hidden = false; setStatus(''); return; }
     if (response.status === 428) throw new Error('Please enable browser cookies and try again.');
     if (!response.ok || result.authenticated !== true || result.resource !== 'catalog-guest') {
       throw new Error(result.error || 'This catalog link is invalid or expired.');
@@ -197,7 +197,8 @@ const redeemLink = async () => {
     setInviterDetails(result.sharedByName, result.sharedBy);
     loadCatalogViewer();
   } catch (error) {
-    setStatus(error.message || 'This catalog link could not be verified.', true);
+    showRenewal(error.message || 'This catalog link could not be verified.');
+    guestStatus.classList.toggle('is-error', true);
     if (linkPurpose === 'invite' && retryInvitation) retryInvitation.hidden = false;
   } finally {
     redeeming = false;
@@ -206,32 +207,8 @@ const redeemLink = async () => {
   }
 };
 
-openButton.addEventListener('click', redeemLink);
-retryInvitation?.addEventListener('click', redeemLink);
-
-requestLinkForm.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  if (!requestLinkForm.reportValidity()) return;
-  const submitButton = requestLinkForm.querySelector('button[type="submit"]');
-  submitButton.disabled = true;
-  guestFormStatus.textContent = 'Requesting a verification link...';
-  try {
-    const response = await fetch('/api/catalog/guest/request-link', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: document.querySelector('#guestEmail').value.trim() })
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || 'The request could not be processed.');
-    guestFormStatus.textContent = result.message;
-    requestLinkForm.reset();
-  } catch (error) {
-    guestFormStatus.textContent = error.message || 'The request could not be processed.';
-  } finally {
-    submitButton.disabled = false;
-  }
-});
+openButton.addEventListener('click', () => redeemLink());
+retryInvitation?.addEventListener('click', () => redeemLink());
 
 const initialize = async () => {
   if (webCustomerMode) {
@@ -241,8 +218,7 @@ const initialize = async () => {
   }
   if (magicToken) {
     renewPanel.hidden = true;
-    if (linkPurpose === 'invite') await redeemLink();
-    else linkPanel.hidden = false;
+    await redeemLink(linkPurpose === 'verify');
     return;
   }
 
@@ -254,14 +230,14 @@ const initialize = async () => {
     });
     const result = await response.json();
     if (response.status === 401 || result.authenticated !== true || result.resource !== 'catalog-guest') {
-      showRenewal('Enter the invited email address to request a fresh verification link.');
+      showRenewal('Enter the invited email address to continue.');
       return;
     }
     setAccessNote(result.expiresAt);
     setInviterDetails(result.sharedByName, result.sharedBy);
     loadCatalogViewer();
   } catch {
-    showRenewal('We could not verify your access. Please try again or request a fresh verification link.');
+    showRenewal('We could not verify your access. Please enter your email to continue.');
   }
 };
 

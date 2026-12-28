@@ -1,6 +1,5 @@
 import { ADMIN_EMAIL } from './admin-auth.js';
 import {
-  GUEST_VERIFICATION_LIFETIME_MS,
   createOpaqueToken,
   catalogSellerEmailLink,
   escapeHtml,
@@ -15,10 +14,7 @@ import {
 export const createGuestVerification = async (grant, dependencies = {}) => {
   const now = dependencies.now || Date.now;
   const createdAt = now();
-  const lifetime = dependencies.lifetimeMs ?? GUEST_VERIFICATION_LIFETIME_MS;
-  const expiresAt = grant.expiresAt === null ? null : dependencies.lifetimeMs === undefined
-    ? createdAt + lifetime : Math.min(createdAt + lifetime, grant.expiresAt ?? Infinity);
-  if (expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= createdAt)) throw new Error('Catalog verification expiration is invalid.');
+  const expiresAt = null; // Access is governed by the current grant, not the email link.
   const token = (dependencies.createToken || createOpaqueToken)();
   const tokenHash = (dependencies.hashToken || hashToken)(token);
   const store = await (dependencies.getVerificationStore || getVerificationStore)();

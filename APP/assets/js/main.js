@@ -527,6 +527,7 @@ document.addEventListener('DOMContentLoaded', () => {
       openContentCurtain(contactPanel, trigger, [locationsPanel]);
     };
     contactTriggers.forEach((trigger) => trigger.addEventListener('click', openContact));
+    if (new URLSearchParams(location.search).get('contact') === '1') contactTriggers[0]?.click();
     contactPanelClose?.addEventListener('click', closeContact);
     contactMobileClose?.addEventListener('click', () => closeContact());
     contactMobileTabList?.addEventListener('click', (e) => {
@@ -911,9 +912,9 @@ document.addEventListener('DOMContentLoaded', () => {
     catalogPdfTriggers.forEach((trigger) => trigger.addEventListener('click', openCatalogPdf));
     catalogPdfPanelClose?.addEventListener('click', closeCatalogPdf);
 
-    setupEmailCodeAccess(catalogPdfPanel, 'catalog-pdf', () => {
-      window.location.assign('/catalog-pdf/');
-      return true;
+    globalThis.PrimeLineCatalogEntry.mount(catalogPdfPanel.querySelector('#catalogUnifiedEntry'), {
+      allowStaff: true,
+      onContact: () => contactTriggers[0]?.click()
     });
   }
 
