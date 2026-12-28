@@ -7,6 +7,20 @@ const navigationBars=['','Bottom'].map(suffix=>({
  previous:$('previousPage'+suffix),next:$('nextPage'+suffix),number:$('pageNumber'+suffix),count:$('pageCount'+suffix),
  out:$('zoomOut'+suffix),in:$('zoomIn'+suffix),zoom:$('zoomValue'+suffix),bottom:Boolean(suffix)
 }));
+const resumeInput=$('resume');
+const syncResume=()=>{
+ const file=resumeInput.files[0];
+ for(const suffix of ['', 'Bottom']){
+  const button=$('attachResume'+suffix), filename=$('resumeFilename'+suffix);
+  button.querySelector('span').textContent=file?'Replace résumé':'Attach résumé';
+  filename.hidden=!file;
+  filename.textContent=file?file.name:'';
+  filename.title=file?file.name:'';
+ }
+};
+for(const suffix of ['', 'Bottom'])$('attachResume'+suffix).addEventListener('click',()=>resumeInput.click());
+resumeInput.addEventListener('change',syncResume);
+syncResume();
 const fieldState=new Map(), requiredFields=new Set(EXTRA_REQUIRED_FIELDS), pageFields=new Map(), fieldPages=new Map();
 const signatureState=new Map();
 const isPreview = /^(deploy-preview-|branch-deploy-)/.test(location.hostname) || new URLSearchParams(location.search).get('test')==='1' || ['localhost','127.0.0.1'].includes(location.hostname);
@@ -24,7 +38,7 @@ const padMap=new Map([
 const reviewModal=$('reviewModal'), modalStatus=$('modalStatus');
 const setModalStatus=(msg,error=false)=>{modalStatus.textContent=msg;modalStatus.hidden=false;modalStatus.classList.toggle('is-error',error);};
 const openReview=(target)=>{modalStatus.hidden=true;reviewModal.hidden=false;if(target){const pad=$(padMap.get(target)[0]);pad.scrollIntoView({block:'center',behavior:'smooth'});}};
-const renderSignatureButton=(btn,name)=>{ btn.replaceChildren();if(signatureState.has(name)){const img=new Image();img.src=signatureState.get(name);img.alt='Signature drawn';btn.classList.add('signed');btn.append(img);}else{btn.classList.remove('signed');btn.textContent='Click to sign';}};
+const renderSignatureButton=(btn,name)=>{ btn.replaceChildren();if(signatureState.has(name)){btn.classList.remove('needs-completion');const img=new Image();img.src=signatureState.get(name);img.alt='Signature drawn';btn.classList.add('signed');btn.append(img);}else{btn.classList.remove('signed');btn.textContent='Click to sign';}};
 const refreshSignatureButtons=()=>pdfStage.querySelectorAll('.pdf-signature').forEach(btn=>renderSignatureButton(btn,btn.dataset.fieldName));
 const styleControl=(control,box)=>{Object.assign(control.style,{left:`${box.left}px`,top:`${box.top}px`,width:`${box.width}px`,height:`${box.height}px`,fontSize:`${Math.max(7,Math.min(16,box.height*.62))}px`});};
 const makeControl=(annotation,box)=>{
@@ -41,7 +55,7 @@ const makeControl=(annotation,box)=>{
  else if(isRadio){control.type='radio';control.value=annotation.buttonValue||annotation.exportValue;control.checked=fieldState.get(name)===control.value;}
  else{if(!isMultiline)control.type=name==='Text Field 15'?'email':'text';control.value=String(fieldState.get(name)??annotation.fieldValue??'');control.maxLength=annotation.maxLen||500;if(isMultiline)control.style.resize='none';}
  if(requiredFields.has(name))control.setAttribute('aria-required','true');
- control.addEventListener('input',()=>{if(isRadio&&!control.checked)return;const value=isCheckbox?control.checked:control.value;fieldState.set(name,value);if(isCheckbox&&value){for(const other of relatedChoices(name)){fieldState.set(other,false);const sibling=pdfStage.querySelector(`[data-field-name="${CSS.escape(other)}"]`);if(sibling)sibling.checked=false;}}updateProgress();});
+ control.addEventListener('input',()=>{control.classList.remove('needs-completion');if(isRadio&&!control.checked)return;const value=isCheckbox?control.checked:control.value;fieldState.set(name,value);if(isCheckbox&&value){for(const other of relatedChoices(name)){fieldState.set(other,false);const sibling=pdfStage.querySelector(`[data-field-name="${CSS.escape(other)}"]`);if(sibling)sibling.checked=false;}}updateProgress();});
  return control;
 };
 const renderPage=async(index)=>{
@@ -50,13 +64,33 @@ const renderPage=async(index)=>{
  const viewport=page.getViewport({scale});const shell=document.createElement('div');shell.className='pdf-page';shell.style.width=`${viewport.width}px`;shell.style.height=`${viewport.height}px`;
  const canvas=document.createElement('canvas'),ratio=Math.min(devicePixelRatio||1,2);canvas.width=Math.ceil(viewport.width*ratio);canvas.height=Math.ceil(viewport.height*ratio);canvas.style.width=`${viewport.width}px`;canvas.style.height=`${viewport.height}px`;shell.append(canvas);
  const layer=document.createElement('div');layer.className='annotation-layer';shell.append(layer);pdfStage.replaceChildren(shell);
- for(const a of pageFields.get(index)||[]){const c=makeControl(a,viewportRect(viewport,a.rect));if(c)layer.append(c);}
+ for(const a of pageFields.get(index)||[]){const rect=index===2&&a.fieldName==='Text Field 37'?[a.rect[0],a.rect[1]-12.17,a.rect[2],a.rect[3]-12.17]:a.rect;const c=makeControl(a,viewportRect(viewport,rect));if(c)layer.append(c);}
  try{renderTask=page.render({canvasContext:canvas.getContext('2d'),viewport,transform:ratio===1?undefined:[ratio,0,0,ratio,0,0],annotationMode:pdfjsLib.AnnotationMode.DISABLE});await renderTask.promise;}catch(e){if(e.name==='RenderingCancelledException')return;throw e;}
  if(id!==generation)return;updateProgress();setNavigation();
  const readOnly=!(pageFields.get(index)||[]).length;
  setStatus(`${isPreview?'TEST ONLY — use fictitious information. ':''}${readOnly?'Read this information before signing.': 'Complete the original application. Values are preserved as you move between pages.'}${innerWidth<761?' Zoom and scroll horizontally as needed; a larger screen is recommended.':''}`);
 };
-const goToPage=async(value,anchor)=>{if(!ready)return;currentPage=Math.min(Math.max(Math.trunc(Number(value))||1,1),pdfDocument.numPages);setNavigation();const expected=generation+1;try{await renderPage(currentPage);if(expected===generation&&anchor==='page')pdfStage.scrollIntoView({block:'start'});else if(expected===generation&&anchor==='bottom')$('bottomPdfControls').scrollIntoView({block:'end'});}catch(e){setStatus('Could not render this page. Please try again.',true);console.error(e);}};
+const firstMissingBefore=target=>[...requiredFields,...APPLICANT_SIGNATURES]
+ .filter(name=>fieldPages.has(name)&&fieldPages.get(name)<target&&!isComplete(name))
+ .sort((a,b)=>fieldPages.get(a)-fieldPages.get(b))[0];
+const goToPage=async(value,anchor)=>{if(!ready)return;
+ const target=Math.min(Math.max(Math.trunc(Number(value))||1,1),pdfDocument.numPages);
+ if(target>currentPage){
+  const missing=firstMissingBefore(target);
+  if(missing){
+   const missingPage=fieldPages.get(missing);
+   if(missingPage!==currentPage){
+    currentPage=missingPage;setNavigation();
+    try{await renderPage(currentPage);}catch(e){setStatus('Could not render this page. Please try again.',true);return;}
+   }
+   setNavigation();
+   setStatus(`Complete the required field before continuing: ${FIELD_LABELS[missing]||missing} (page ${missingPage}).`,true);
+   const control=pdfStage.querySelector(`[data-field-name="${CSS.escape(missing)}"]`);
+   if(control){control.classList.add('needs-completion');control.focus({preventScroll:true});control.scrollIntoView({block:'center',behavior:'smooth'});}
+   return;
+  }
+ }
+ currentPage=target;setNavigation();const expected=generation+1;try{await renderPage(currentPage);if(expected===generation&&anchor==='page')pdfStage.scrollIntoView({block:'start'});else if(expected===generation&&anchor==='bottom')$('bottomPdfControls').scrollIntoView({block:'end'});}catch(e){setStatus('Could not render this page. Please try again.',true);console.error(e);}};
 for(const bar of navigationBars){
  const pageAnchor=bar.bottom?'page':undefined,zoomAnchor=bar.bottom?'bottom':undefined;
  bar.previous.addEventListener('click',()=>goToPage(currentPage-1,pageAnchor));

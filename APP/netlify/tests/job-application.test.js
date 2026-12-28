@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {PDFDocument} from 'pdf-lib';
-import modernHandler,{loadTemplate,fillPdf,handleApplication as handler,notifyApplicationReceived} from '../functions/submit-application.js';
+import modernHandler,{loadTemplate,fillPdf,handleApplication as handler,notifyApplicationReceived,positionVolunteerExperienceWidget} from '../functions/submit-application.js';
 import {APPLICANT_SIGNATURES,HR_FIELDS,EXCLUSIVE_GROUPS,EXTRA_REQUIRED_FIELDS} from '../../assets/js/job-application-fields.js';
 const template=await loadTemplate();
 const original=await PDFDocument.load(template);
@@ -22,3 +22,24 @@ test('preview returns downloadable PDF without storage, HR mail or credentials; 
 test('modern Netlify request adapter preserves isolated test PDF and blocks real preview submissions',async()=>{const context={deploy:{context:'deploy-preview'}};const endpoint='https://deploy-preview-100--example.netlify.app/api/careers/submit-application';const create=p=>new Request(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});const result=await modernHandler(create(payload),context);assert.equal(result.status,200);assert.equal((await result.json()).testMode,true);const denied=await modernHandler(create({...payload,testMode:false}),context);assert.equal(denied.status,403);});
 test('notification sends only enabled configured recipients, with no attachment or applicant information',async()=>{const config={notificationsEnabled:true,generalRecipients:[{email:'qa@example.invalid',enabled:true},{email:'hr@example.invalid',enabled:false}]};let calls=0;const status=await notifyApplicationReceived({loadConfig:async()=>config,send:async(url,request)=>{calls++;assert.equal(url,'https://api.resend.com/emails');const message=JSON.parse(request.body);assert.deepEqual(message.to,['qa@example.invalid']);assert.equal(message.from,'info@example.invalid');assert.equal(message.attachments,undefined);assert.match(message.text,/careers\/admin/);return {ok:true,status:200};},env:{RESEND_API_KEY:'fake-test-key',FROM_EMAIL:'info@example.invalid',URL:'https://example.invalid'}});assert.equal(status,'accepted');assert.equal(calls,1);});
 test('notification routing error, disabled recipients and provider rejection do not send to fallback',async()=>{const fail=()=>{throw new Error('must not send')};const env={RESEND_API_KEY:'fake-test-key',FROM_EMAIL:'info@example.invalid'};assert.equal(await notifyApplicationReceived({loadConfig:async()=>{throw Error('routing unavailable')},send:fail,env}),'routing_failed');assert.equal(await notifyApplicationReceived({loadConfig:async()=>({notificationsEnabled:true,generalRecipients:[{email:'qa@example.invalid',enabled:false}]}),send:fail,env}),'disabled');assert.equal(await notifyApplicationReceived({loadConfig:async()=>({notificationsEnabled:true,generalRecipients:[{email:'qa@example.invalid',enabled:true}]}),send:async()=>({ok:false,status:422}),env}),'provider_rejected');});
+
+test('page 2 volunteer widget is positioned below printed blue band only in working PDF',async()=>{
+ const originalBytes=Buffer.from(template);
+ const task=await PDFDocument.load(template);
+ const form=task.getForm(), field=form.getTextField('Text Field 37');
+ const widget=field.acroField.getWidgets()[0];
+ const before=widget.getRectangle();
+ positionVolunteerExperienceWidget(form);
+ const after=widget.getRectangle();
+ const pageHeight=task.getPage(1).getHeight();
+ assert.equal(after.x,before.x);
+ assert.equal(after.width,before.width);
+ assert.ok(Math.abs(after.height-before.height)<0.001);
+ assert.ok(Math.abs(after.y-before.y+12.17)<0.001);
+ assert.ok(pageHeight-after.y-after.height>245.166);
+ assert.ok(pageHeight-after.y<262.851);
+ const output=await fillPdf(fields,signatures,template);
+ assert.equal((await PDFDocument.load(output)).getForm().getFields().length,0);
+ assert.deepEqual(template,originalBytes);
+ assert.deepEqual(original.getForm().getTextField('Text Field 37').acroField.getWidgets()[0].getRectangle(),before);
+});

@@ -10,7 +10,7 @@
 <meta name="description" content="Apply to join Prime Line.">
 <link rel="icon" type="image/gif" href="../images/favicon.gif">
 <link rel="stylesheet" href="../assets/css/base.css">
-<link rel="stylesheet" href="../assets/css/job-application.css?v=20261228b">
+<link rel="stylesheet" href="../assets/css/job-application.css?v=20261228c">
 </head>
 <body class="application-page">
   <header class="application-header">
@@ -31,10 +31,18 @@
           <output id="zoomValue">…</output>
           <button type="button" class="icon-button" id="zoomIn" aria-label="Zoom in">+</button>
         </div>
-        <label class="resume-control">Résumé (optional; up to 4 MB) <input id="resume" type="file" accept="application/pdf,.pdf,.doc,.docx" data-max-bytes="4194304"></label>
-        <div class="test-mode-control" id="previewBadge" hidden>TEST ONLY · No application is sent</div>
+        <div class="resume-control">
+          <button type="button" class="resume-button" id="attachResume" aria-describedby="resumeHint">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.6l-9.2 9.2a5.5 5.5 0 0 1-7.8-7.8l10.3-10.3a3.7 3.7 0 0 1 5.2 5.2L9.7 18.1a1.9 1.9 0 0 1-2.7-2.7l9.1-9.1"/></svg>
+            <span>Attach résumé</span>
+          </button>
+          <span class="resume-hint" id="resumeHint">Optional · PDF, DOC or DOCX · 4 MB</span>
+          <span class="resume-filename" id="resumeFilename" aria-live="polite" hidden></span>
+        </div>
       </div>
 
+      <input id="resume" type="file" accept="application/pdf,.pdf,.doc,.docx" data-max-bytes="4194304" hidden>
+      <div class="test-mode-control" id="previewBadge" hidden>TEST ONLY · No application is sent</div>
       <div class="application-status" id="applicationStatus" role="status" aria-live="polite">Loading the original application...</div>
       <div class="pdf-stage" id="pdfStage" aria-label="Job application PDF"></div>
       <div class="application-toolbar application-toolbar-bottom" id="bottomPdfControls" aria-label="PDF controls (bottom)">
@@ -47,6 +55,14 @@
           <button type="button" class="icon-button" id="zoomOutBottom" aria-label="Zoom out (bottom)">&minus;</button>
           <output id="zoomValueBottom">…</output>
           <button type="button" class="icon-button" id="zoomInBottom" aria-label="Zoom in (bottom)">+</button>
+        </div>
+        <div class="resume-control">
+          <button type="button" class="resume-button" id="attachResumeBottom" aria-describedby="resumeHintBottom">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.6l-9.2 9.2a5.5 5.5 0 0 1-7.8-7.8l10.3-10.3a3.7 3.7 0 0 1 5.2 5.2L9.7 18.1a1.9 1.9 0 0 1-2.7-2.7l9.1-9.1"/></svg>
+            <span>Attach résumé</span>
+          </button>
+          <span class="resume-hint" id="resumeHintBottom">Optional · PDF, DOC or DOCX · 4 MB</span>
+          <span class="resume-filename" id="resumeFilenameBottom" aria-live="polite" hidden></span>
         </div>
       </div>
 
@@ -92,6 +108,6 @@
   </div>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs" type="module"></script>
-  <script src="../assets/js/job-application.js?v=20261228b" type="module"></script>
+  <script src="../assets/js/job-application.js?v=20261228c" type="module"></script>
 </body>
 </html>

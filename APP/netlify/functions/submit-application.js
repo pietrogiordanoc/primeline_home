@@ -41,10 +41,20 @@ const signatureTarget = (field, pages) => {
   return { page, rectangle: widget.getRectangle() };
 };
 
+// Only adjust the misplaced volunteer-experience widget in the working copy.
+// Original page 2: blue band ends at y=245.166 from top; first line y=262.851.
+// PDF coordinates originate at bottom left, so subtract the same 12.17 pt used by the browser overlay.
+export const positionVolunteerExperienceWidget = form => {
+  const widget = form.getTextField('Text Field 37').acroField.getWidgets()[0];
+  const rect = widget.getRectangle();
+  widget.setRectangle({...rect,y:rect.y-12.17});
+};
+
 export const fillPdf = async (fields, signatures, template = null) => {
   const pdf = await PDFDocument.load(template || await loadTemplate());
   const form = pdf.getForm(), pages = pdf.getPages();
   if (pages.length !== 8 || form.getFields().length !== 264) throw new Error('Application template has changed; verify its fields before accepting submissions.');
+  positionVolunteerExperienceWidget(form);
   const schema = new Map(form.getFields().map(field=>[field.getName(),field]));
   const required = new Set([...EXTRA_REQUIRED_FIELDS, ...form.getFields().filter(field=>field.isRequired() && !HR_FIELDS.has(field.getName())).map(field=>field.getName())]);
   if ([...required].some(name=>!isFilled(fields[name]))) throw new Error('Required fields are missing; review pages 1, 5 and 6.');
