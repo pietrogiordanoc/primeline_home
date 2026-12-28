@@ -465,8 +465,11 @@ export const createAccess = ({ stores, now = () => Date.now(), sendCode, getProf
       const id = hashValue(raw);
       const record = { id, collectionId: collections[0], collectionName: String(input.collectionName || '').slice(0, 250),
         emails, authorizer: manager.email, grantId: manager.admin ? null : manager.grantId, active: true, createdAt: now() };
-      await previews.setJSON(`share:${id}`, record, { onlyIfNew: true });
-      await log(event, 'collection_link_created', manager.email, { collectionId: record.collectionId, collectionName: record.collectionName, linkId: id });
+      const saved = await previews.setJSON(`share:${id}`, record, { onlyIfNew: true });
+      if (saved?.modified !== true) deny('The link could not be saved. Please try again.', 503);
+      try {
+        await log(event, 'collection_link_created', manager.email, { collectionId: record.collectionId, collectionName: record.collectionName, linkId: id });
+      } catch (error) { console.error('DAM share activity could not be recorded.', error); }
       return jsonResponse({ token: raw });
     },
 
@@ -499,7 +502,9 @@ export const createAccess = ({ stores, now = () => Date.now(), sendCode, getProf
       const record = await read(previews, `share:${id}`);
       if (!await shareAllowed(record)) deny('Shared link is invalid or revoked.', 401);
       const cookie = await issueSession({ sharedLinkId: id });
-      await log(event, 'collection_link_opened', 'Shared link', { collectionId: record.collectionId, collectionName: record.collectionName, linkId: id });
+      try {
+        await log(event, 'collection_link_opened', 'Shared link', { collectionId: record.collectionId, collectionName: record.collectionName, linkId: id });
+      } catch (error) { console.error('DAM share activity could not be recorded.', error); }
       return jsonResponse({ authenticated: true, collectionId: record.collectionId }, 200, [cookie]);
     },
 

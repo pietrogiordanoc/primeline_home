@@ -521,3 +521,11 @@ test('a direct share created by a delegate cannot exceed scope and stops when de
   assert.equal(body(await s.call('session', {}, shared)).authenticated, false);
   assert.equal((await s.call('share.redeem', { token })).statusCode, 401);
 });
+
+test('a saved share still returns a working link if activity recording fails', async () => {
+  const s = setup();
+  s.stores.events.setJSON = async () => { throw new Error('Events unavailable'); };
+  const created = await s.call('share.create', { collectionId: A }, adminCookie);
+  assert.equal(created.statusCode, 200);
+  assert.equal((await s.call('share.redeem', { token: body(created).token })).statusCode, 200);
+});

@@ -1319,7 +1319,7 @@ test('Collection sharing creates one direct link and sends no emails', async () 
   const requests = [];
   const ui = setup({ URL, location: { origin: 'https://primelinedist.com' }, fetch: async (url, opts) => {
     requests.push(JSON.parse(opts.body));
-    return { ok: true, status: 200, json: async () => ({ token: 'secret' }) };
+    return { ok: true, status: 200, json: async () => ({ token: 'a'.repeat(64) }) };
   } });
   const nodes = (node) => [node, ...(node.children || []).flatMap(nodes)];
   const text = (node) => nodes(node).map((child) => child.textContent || '').join(' ');
@@ -1334,5 +1334,20 @@ test('Collection sharing creates one direct link and sends no emails', async () 
   assert.equal(requests[0].collectionId, 'c');
   assert.deepEqual(requests[0].emails, ['printer@example.com', 'colleague@example.com', 'existing@example.com']);
   assert.match(text(ui.body), /No email has been sent/);
-  assert.ok(nodes(ui.body).some((node) => node.value === 'https://primelinedist.com/primelinedam/?collection=c#share=secret'));
+  assert.ok(nodes(ui.body).some((node) => node.value === 'https://primelinedist.com/primelinedam/?collection=c#share=' + 'a'.repeat(64)));
+});
+
+test('Collection sharing displays server errors in the modal and allows retry with no emails', async () => {
+  const ui = setup({ URL, location: { origin: 'https://primelinedist.com' }, fetch: async (url, opts) => {
+    assert.deepEqual(JSON.parse(opts.body).emails, []);
+    return { ok: false, status: 503, json: async () => ({ error: 'The service is temporarily unavailable.' }) };
+  } });
+  const nodes = (node) => [node, ...(node.children || []).flatMap(nodes)];
+  const text = (node) => nodes(node).map((child) => child.textContent || '').join(' ');
+  const card = ui.collectionSidebar({ id: 'c', name: 'Artwork', status: 'published' }, () => {}, () => {});
+  nodes(card).find((node) => node.tag === 'button' && text(node).includes('Share Collection')).listeners.click();
+  const save = nodes(ui.body).find((node) => node.tag === 'button' && text(node).includes('Create link'));
+  await save.listeners.click();
+  assert.match(text(ui.body), /The service is temporarily unavailable/);
+  assert.equal(save.disabled, false);
 });

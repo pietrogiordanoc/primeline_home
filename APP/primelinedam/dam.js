@@ -2972,8 +2972,8 @@ const copyLinkControl = (url, label = 'Access link') => {
 
 function shareCollection(collection) {
   const emails = h('textarea', { rows: '4', placeholder: 'printer@company.com, colleague@company.com' });
-  const result = h('div', { role: 'status' });
-  const save = h('button', { class: 'btn primary' }, 'Create link');
+  const result = h('div', { role: 'status', 'aria-live': 'polite' });
+  const save = h('button', { class: 'btn primary', type: 'button' }, 'Create link');
   const dialog = openModal({
     title: 'Share Collection',
     body: h('div', { class: 'modal-b' },
@@ -2985,16 +2985,20 @@ function shareCollection(collection) {
     footer: h('div', { class: 'modal-f' },
       h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'), save)
   });
-  save.addEventListener('click', guard(async () => {
-    const addresses = [...new Set(emails.value.toLowerCase().split(/[\s,;]+/).filter(Boolean))];
+  save.addEventListener('click', async () => {
+    if (save.disabled) return;
+    const addresses = [...new Set(String(emails.value || '').toLowerCase().split(/[\s,;]+/).filter(Boolean))];
     if (addresses.length > 50 || addresses.some((address) =>
       address.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address))) {
       result.replaceChildren(h('p', { class: 'err' }, 'Enter up to 50 valid email addresses.'));
       return;
     }
     save.disabled = emails.disabled = true;
+    save.textContent = 'Creating link…';
+    result.replaceChildren(h('p', { class: 'hint' }, 'Creating your direct link…'));
     try {
       const { token } = await accessApi('share.create', { collectionId: collection.id, collectionName: collection.name, emails: addresses });
+      if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token)) throw new Error('The server did not return a valid link. Please try again.');
       const url = new URL(collectionLink(collection));
       url.hash = `share=${token}`;
       result.replaceChildren(
@@ -3002,12 +3006,13 @@ function shareCollection(collection) {
         h('p', {}, 'Copy the link below and paste it into your own email. Recipients can open this Collection directly, without signing in or entering a verification code.'),
         copyLinkControl(url.href, 'Direct Collection link'),
         h('p', { class: 'hint' }, 'Anyone with this link can access the Collection. It remains active until revoked in Access & Sharing.'));
-      toast('Collection link created.');
+      save.hidden = true;
     } catch (error) {
+      result.replaceChildren(h('p', { role: 'alert', style: 'color:#a32020;font-weight:600' }, error.message || 'The link could not be created. Please try again.'));
       save.disabled = emails.disabled = false;
-      throw error;
+      save.textContent = 'Create link';
     }
-  }));
+  });
 }
 
 
