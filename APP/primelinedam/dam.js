@@ -588,7 +588,7 @@ const NAV = [
   ['settings', 'Settings', 'settings']
 ];
 
-const previewButton = () => h('button', { class: 'btn small', onClick: () => previewGuest() }, icon('eye'), 'Preview as Guest');
+const previewButton = (collection = null) => h('button', { class: 'btn small', onClick: () => previewGuest(collection) }, icon('eye'), 'Preview as Guest');
 
 function renderShell() {
   const nav = h('nav', { class: 'nav' }, NAV.map(([id, label, ic]) => {
@@ -891,7 +891,9 @@ function collectionSidebar(collection, refresh, edit) {
       collection.category ? h('p', { class: 'collection-meta' }, collection.category) : null,
       collection.description ? h('p', { class: 'collection-description' }, collection.description) : null,
       collection.sharedNote && !edit ? h('p', { class: 'collection-shared-note' }, collection.sharedNote) : null,
-      edit ? h('button', { class: 'btn', onClick: edit }, icon('edit'), 'Edit Collection') : null));
+      edit ? h('div', { class: 'actions', style: 'flex-wrap:wrap' },
+        h('button', { class: 'btn', onClick: edit }, icon('edit'), 'Edit Collection'),
+        collection.status === 'published' ? h('button', { class: 'btn primary', onClick: () => shareCollection(collection) }, icon('share'), 'Share Collection') : null) : null));
 }
 
 const refreshAdminImage = async (id, field, force = false) => {
@@ -1484,7 +1486,7 @@ function renderExplorer() {
     h('div', { class: 'seg' }, modeButton('grid', 'grid', 'Grid view'), modeButton('list', 'list', 'List view')),
     h('button', { class: 'btn', onClick: newFolder }, icon('folderplus'), 'New Folder'),
     uploadOptions,
-    previewButton(),
+    previewButton(collection.status === 'published' ? collection : null),
     pickFiles, pickFolder);
 
   const body = h('div', { class: 'drop', id: 'drop' });
@@ -2932,7 +2934,51 @@ function renderAccess(isGuest = false) {
   load();
 }
 
-const previewGuest = () => {
+const collectionLink = (collection) => {
+  const url = new URL('/primelinedam/', location.origin);
+  if (collection) url.searchParams.set('collection', collection.id);
+  return url.href;
+};
+
+const copyLinkControl = (url, label = 'Access link') => {
+  const link = h('input', { type: 'text', value: url, readonly: true });
+  const copy = h('button', { class: 'btn small', onClick: guard(async () => {
+    await navigator.clipboard.writeText(link.value); toast('Link copied.');
+  }) }, 'Copy link');
+  return h('div', {}, h('label', { class: 'field' }, h('span', {}, label), link), copy);
+};
+
+function shareCollection(collection) {
+  const email = h('input', { type: 'email', placeholder: 'printer@company.com', required: true });
+  const canDelegate = h('input', { type: 'checkbox' });
+  const result = h('div', { role: 'status' });
+  const save = h('button', { class: 'btn primary' }, 'Authorize & create link');
+  const dialog = openModal({
+    title: 'Share Collection',
+    body: h('div', { class: 'modal-b' },
+      h('b', {}, collection.name),
+      h('p', { class: 'hint' }, 'The recipient can view and download only this Collection after verifying their email. Access remains active until revoked.'),
+      h('label', { class: 'field' }, h('span', {}, 'Recipient email'), email),
+      h('label', {}, canDelegate, ' Can authorize others'),
+      result),
+    footer: h('div', { class: 'modal-f' },
+      h('button', { class: 'btn', onClick: () => { dialog.close(); previewGuest(collection); } }, icon('eye'), 'Preview as Guest'),
+      h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'), save)
+  });
+  save.addEventListener('click', guard(async () => {
+    if (!email.reportValidity()) return;
+    save.disabled = true;
+    result.replaceChildren();
+    try {
+      await accessApi('authorizations.save', { email: email.value, canDelegate: canDelegate.checked,
+        scope: 'selected', collections: [collection.id], singleCollectionShare: true });
+      result.replaceChildren(h('p', {}, 'Access authorized. Copy this link and send it to the recipient.'), copyLinkControl(collectionLink(collection)));
+      toast('Collection access authorized.');
+    } finally { save.disabled = false; }
+  }));
+}
+
+const previewGuest = (collection = null) => {
   const role = h('select', {}, h('option', { value: 'visitor' }, 'Authorized Visitor'), h('option', { value: 'delegator' }, 'Authorized Delegator'));
   const result = h('div');
   const button = h('button', { class: 'btn primary' }, 'Generate preview link');
@@ -2940,17 +2986,16 @@ const previewGuest = () => {
     title: 'Preview as Guest',
     body: h('div', { class: 'modal-b' },
       h('p', { class: 'hint' }, 'Open this single-use link in a private or incognito window. It expires in 15 minutes and cannot change real authorizations.'),
+      collection ? h('p', {}, `Preview only: ${collection.name}`) : null,
       h('label', { class: 'field' }, h('span', {}, 'Role'), role), result),
     footer: h('div', { class: 'modal-f' }, h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'), button)
   });
   button.addEventListener('click', guard(async () => {
     button.disabled = true;
     try {
-      const { token } = await accessApi('preview.create', { role: role.value });
-      const link = h('input', { type: 'text', value: `${location.origin}/primelinedam/#preview=${token}`, readonly: true });
-      result.replaceChildren(h('label', { class: 'field' }, h('span', {}, 'Preview link'), link),
-        h('button', { class: 'btn small', onClick: guard(async () => { await navigator.clipboard.writeText(link.value); toast('Link copied.'); }) }, 'Copy link'));
-      link.select();
+      const { token } = await accessApi('preview.create', { role: role.value, ...(collection ? { collectionId: collection.id } : {}) });
+      result.replaceChildren(copyLinkControl(`${collectionLink(collection)}#preview=${token}`, 'Preview link'));
+      result.querySelector('input').select();
     } finally { button.disabled = false; }
   }));
 };
@@ -3138,6 +3183,12 @@ const startVisitor = async (welcome = false) => {
       h('div', { class: 'brand-logo' }, h('img', { src: '/images/Logo1500.png', alt: 'Prime Line' }))), nav),
     mainEl));
   showGuestCollections();
+  const requestedId = new URLSearchParams(location.search).get('collection');
+  if (requestedId) {
+    const requested = guest.collections.find((entry) => entry.id === requestedId);
+    if (requested) await openGuestCollection(requested);
+    else toast('This Collection is not available with your current access.', true);
+  }
   if (welcome) {
     const dialog = openModal({
       title: "You're all set!",

@@ -126,7 +126,8 @@ export const createAccess = ({ stores, now = () => Date.now(), sendCode, getProf
     const session = await read(sessions, `session:${hashValue(raw)}`);
     if (!session || !Number.isFinite(session.expiresAt) || session.expiresAt <= now()) return null;
     if (session.preview) {
-      return { email: 'Preview', preview: true, canDelegate: session.canDelegate, scope: 'full', collections: [] };
+      return { email: 'Preview', preview: true, canDelegate: session.canDelegate,
+        scope: session.collectionId ? 'selected' : 'full', collections: session.collectionId ? [session.collectionId] : [] };
     }
     const access = await effectiveGrant(session.email, session.grantId);
     if (!access) return null;
@@ -315,6 +316,17 @@ export const createAccess = ({ stores, now = () => Date.now(), sendCode, getProf
       if (existing && !existing.etag) deny('Authorization cannot be safely updated. Please retry.', 503);
       const previous = existing?.data;
       const active = previous?.active && await effectiveGrant(email, previous.id);
+      if (input.singleCollectionShare === true) {
+        if (!manager.admin || requested.scope !== 'selected' || requested.collections.length !== 1) deny();
+        if (previous?.active) {
+          if (active && previous.scope === 'selected' && previous.collections.length === 1 &&
+              previous.collections[0] === requested.collections[0] && active.scope === 'selected' && active.collections.length === 1 &&
+              active.collections[0] === requested.collections[0] && previous.canDelegate === input.canDelegate) {
+            return jsonResponse({ authorization: previous });
+          }
+          deny('This email already has an authorization. Review it in Access & Sharing before changing its permissions.', 409);
+        }
+      }
       if (previous && !manager.admin &&
         (previous.authorizer !== manager.email || (active && previous.parentId !== manager.grantId))) {
         deny('This email is already managed by another authorizer.', 409);
@@ -429,9 +441,12 @@ export const createAccess = ({ stores, now = () => Date.now(), sendCode, getProf
     async 'preview.create'(event, input, admin) {
       if (!admin) deny();
       if (!['visitor', 'delegator'].includes(input.role)) deny('Invalid preview role.', 400);
+      const collectionId = input.collectionId;
+      if (collectionId !== undefined && (typeof collectionId !== 'string' || !UUID_PATTERN.test(collectionId))) deny('Invalid Collection.', 400);
       const raw = token();
       await previews.setJSON(`preview:${hashValue(raw)}`, {
-        canDelegate: input.role === 'delegator', expiresAt: now() + PREVIEW_SECONDS * 1000, used: false
+        canDelegate: input.role === 'delegator', ...(collectionId ? { collectionId } : {}),
+        expiresAt: now() + PREVIEW_SECONDS * 1000, used: false
       });
       return jsonResponse({ token: raw, expiresIn: PREVIEW_SECONDS });
     },
@@ -445,7 +460,8 @@ export const createAccess = ({ stores, now = () => Date.now(), sendCode, getProf
       }
       const result = await previews.setJSON(key, { ...record.data, used: true }, { onlyIfMatch: record.etag });
       if (!result.modified) deny('Preview link is invalid or expired.', 401);
-      const cookie = await issueSession({ preview: true, canDelegate: record.data.canDelegate }, PREVIEW_SECONDS);
+      const cookie = await issueSession({ preview: true, canDelegate: record.data.canDelegate,
+        ...(record.data.collectionId ? { collectionId: record.data.collectionId } : {}) }, PREVIEW_SECONDS);
       return jsonResponse({ authenticated: true }, 200, [cookie]);
     }
   };

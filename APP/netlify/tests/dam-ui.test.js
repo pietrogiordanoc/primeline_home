@@ -266,6 +266,9 @@ test('collection sidebar preserves full details and limits editing to administra
   assert.match(text(visitor), /2 files · 120 B/);
   assert.match(text(admin), /Edit Collection/);
   assert.doesNotMatch(text(visitor), /Edit Collection/);
+  assert.match(text(admin), /Share Collection/);
+  assert.doesNotMatch(text(visitor), /Share Collection/);
+  assert.doesNotMatch(text(collectionSidebar({ ...collection, status: 'draft' }, () => {}, () => {})), /Share Collection/);
 });
 
 test('access tree nests descendants and only offers delegates direct management', async () => {

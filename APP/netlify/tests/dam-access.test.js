@@ -415,3 +415,42 @@ test('visitor API filters unpublished and unauthorized collections and never exp
   assert.ok(events.some((event) => event.type === 'download_requested' && event.assetId === FOLDER));
   assert.equal((await s.call('activity.list', {}, session)).statusCode, 403);
 });
+
+
+test('single Collection sharing preserves existing authorizations and creates scoped access', async () => {
+  const s = setup();
+  const options = { scope: 'selected', collections: [A], singleCollectionShare: true };
+  assert.equal((await s.grant('printer@example.com', options)).statusCode, 200);
+  assert.equal((await s.grant('printer@example.com', options)).statusCode, 200);
+  assert.equal((await s.grant('printer@example.com', { ...options, collections: [B] })).statusCode, 409);
+  assert.equal((await s.grant('printer@example.com', { ...options, canDelegate: true })).statusCode, 409);
+  assert.equal((await s.grant('existing@example.com')).statusCode, 200);
+  assert.equal((await s.grant('existing@example.com', options)).statusCode, 409);
+  const printer = await s.login('printer@example.com');
+  const session = body(await s.call('session', {}, printer));
+  assert.equal(session.scope, 'selected');
+  assert.deepEqual(session.collections, [A]);
+  assert.equal(session.canDelegate, false);
+  assert.equal(body(await s.call('session', {}, await s.login('existing@example.com'))).scope, 'full');
+});
+
+test('scoped preview links grant only the selected Collection and remain read-only', async () => {
+  const s = setup();
+  assert.equal((await s.call('preview.create', { role: 'visitor', collectionId: 'invalid' }, adminCookie)).statusCode, 400);
+  const created = await s.call('preview.create', { role: 'visitor', collectionId: A }, adminCookie);
+  assert.equal(created.statusCode, 200);
+  const redeemed = await s.call('preview.redeem', { token: body(created).token });
+  const preview = cookie(redeemed, '__Host-pl-dam-visitor');
+  const session = body(await s.call('session', {}, preview));
+  assert.equal(session.scope, 'selected');
+  assert.deepEqual(session.collections, [A]);
+  assert.equal(session.canDelegate, false);
+  assert.equal((await s.grant('preview@example.com', {}, preview)).statusCode, 403);
+  const stores = Object.fromEntries(['collections', 'assets', 'groups', 'settings'].map((name) => [name, new Store()]));
+  await stores.collections.setJSON(A, { id: A, name: 'Allowed', status: 'published' });
+  await stores.collections.setJSON(B, { id: B, name: 'Hidden', status: 'published' });
+  const visitor = createVisitorHandler({ access: s.access, stores, storage: {} });
+  const list = await visitor(request('collections.list', {}, preview));
+  assert.deepEqual(body(list).collections.map((c) => c.id), [A]);
+  assert.equal((await visitor(request('asset.list', { collectionId: B }, preview))).statusCode, 404);
+});
