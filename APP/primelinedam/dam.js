@@ -2853,6 +2853,7 @@ function renderAccess(isGuest = false) {
 
   const load = guard(async () => {
     const { authorizations, preview } = await accessApi('authorizations.list');
+    const { links = [] } = preview ? {} : await accessApi('share.list');
     const rows = authorizations.sort((a, b) => a.email.localeCompare(b.email));
     const byId = new Map(rows.map((row) => [row.id, row]));
     const children = new Map();
@@ -2898,7 +2899,16 @@ function renderAccess(isGuest = false) {
     content.replaceChildren(...[
       preview ? h('div', { class: 'panel' }, h('b', {}, 'Preview mode'), h('p', { class: 'hint' }, 'Authorization changes are disabled in this preview.')) : null,
       h('div', { class: 'actions' }, h('button', { class: 'btn primary', disabled: preview, onClick: () => editAuthorization() }, icon('plus'), 'Authorize collaborator')),
-      h('div', { class: 'panel' }, list)].filter(Boolean));
+      h('div', { class: 'panel' }, list),
+      !preview ? h('div', { class: 'panel' }, h('h3', {}, 'Shared Collection Links'),
+        links.length ? links.map((link) => h('div', { class: 'access-row' },
+          h('div', { class: 'grow' }, h('b', {}, link.collectionName || link.collectionId),
+            h('p', { class: 'hint' }, [link.emails?.join(', '), link.authorizer, link.effective ? 'Active' : 'Inactive'].filter(Boolean).join(' · '))),
+          link.active ? h('button', { class: 'btn small danger', onClick: guard(async () => {
+            if (!await confirmBox({ title: 'Revoke link', message: 'Disable this shared Collection link?', okLabel: 'Revoke' })) return;
+            await accessApi('share.revoke', { id: link.id });
+            await load();
+          }) }, 'Revoke') : null)) : h('p', { class: 'hint' }, 'No shared Collection links yet.')) : null].filter(Boolean));
   });
 
   const editAuthorization = (row) => {
@@ -2962,50 +2972,41 @@ const copyLinkControl = (url, label = 'Access link') => {
 
 function shareCollection(collection) {
   const emails = h('textarea', { rows: '4', placeholder: 'printer@company.com, colleague@company.com' });
-  const canDelegate = h('input', { type: 'checkbox' });
   const result = h('div', { role: 'status' });
-  const save = h('button', { class: 'btn primary' }, 'Authorize & create link');
+  const save = h('button', { class: 'btn primary' }, 'Create link');
   const dialog = openModal({
     title: 'Share Collection',
     body: h('div', { class: 'modal-b' },
       h('b', {}, collection.name),
-      h('p', { class: 'hint' }, 'Recipients can view and download only this Collection after verifying their email. Access remains active until revoked.'),
-      h('label', { class: 'field' }, h('span', {}, 'Recipient emails'), emails,
-        h('span', { class: 'hint' }, 'Separate addresses with commas, semicolons or new lines.')),
-      h('label', {}, canDelegate, ' Can authorize others'),
+      h('p', { class: 'hint' }, 'Anyone with the private link can view and download only this Collection, without signing in. The link remains active until revoked.'),
+      h('label', { class: 'field' }, h('span', {}, 'Recipient emails (optional, for your records)'), emails,
+        h('span', { class: 'hint' }, 'Separate addresses with commas, semicolons or new lines. No emails will be sent.')),
       result),
     footer: h('div', { class: 'modal-f' },
       h('button', { class: 'btn', onClick: () => dialog.close() }, 'Close'), save)
   });
   save.addEventListener('click', guard(async () => {
     const addresses = [...new Set(emails.value.toLowerCase().split(/[\s,;]+/).filter(Boolean))];
-    if (!addresses.length || addresses.length > 50 || addresses.some((address) =>
+    if (addresses.length > 50 || addresses.some((address) =>
       address.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address))) {
-      result.replaceChildren(h('p', { class: 'err' }, 'Enter between 1 and 50 valid email addresses.'));
+      result.replaceChildren(h('p', { class: 'err' }, 'Enter up to 50 valid email addresses.'));
       return;
     }
-    const delegate = canDelegate.checked === true;
-    save.disabled = emails.disabled = canDelegate.disabled = true;
-    result.replaceChildren(h('p', { class: 'hint' }, 'Authorizing…'));
+    save.disabled = emails.disabled = true;
     try {
-      const authorized = [], failed = [];
-      for (const address of addresses) {
-        try {
-          await accessApi('authorizations.save', { email: address, canDelegate: delegate,
-            scope: 'selected', collections: [collection.id], singleCollectionShare: true });
-          authorized.push(address);
-        } catch (error) {
-          failed.push({ address, message: error.message || 'Request failed.' });
-        }
-      }
+      const { token } = await accessApi('share.create', { collectionId: collection.id, collectionName: collection.name, emails: addresses });
+      const url = new URL(collectionLink(collection));
+      url.hash = `share=${token}`;
       result.replaceChildren(
-        ...(authorized.length ? [h('p', {}, `${authorized.length} authorized. Copy this link and send it to the authorized recipients.`),
-          h('ul', {}, authorized.map((address) => h('li', {}, address))),
-          copyLinkControl(collectionLink(collection))] : []),
-        ...(failed.length ? [h('p', { class: 'err' }, `${failed.length} not authorized:`),
-          h('ul', {}, failed.map(({ address, message }) => h('li', {}, `${address}: ${message}`)))] : []));
-      if (authorized.length) toast('Collection access authorized.');
-    } finally { save.disabled = emails.disabled = canDelegate.disabled = false; }
+        h('b', {}, 'Your link is ready. No email has been sent.'),
+        h('p', {}, 'Copy the link below and paste it into your own email. Recipients can open this Collection directly, without signing in or entering a verification code.'),
+        copyLinkControl(url.href, 'Direct Collection link'),
+        h('p', { class: 'hint' }, 'Anyone with this link can access the Collection. It remains active until revoked in Access & Sharing.'));
+      toast('Collection link created.');
+    } catch (error) {
+      save.disabled = emails.disabled = false;
+      throw error;
+    }
   }));
 }
 
@@ -3186,7 +3187,9 @@ const startVisitor = async (welcome = false) => {
     h('button', { class: 'on', onClick: () => { guest.groupId = null; showGuestCollections(); } }, icon('grid'), 'Collections'),
     session.canDelegate ? h('button', { onClick: () => { nav.querySelectorAll('button').forEach((b) => b.classList.remove('on')); renderAccess(true); } }, icon('share'), 'Access & Sharing') : null,
     h('button', { onClick: guard(async () => {
-      await accessApi('logout'); sessionStorage.removeItem('dam-preview'); showLogin();
+      await accessApi('logout'); sessionStorage.removeItem('dam-preview'); sessionStorage.removeItem('dam-shared');
+      if (session.sharedLink) history.replaceState(null, '', location.pathname);
+      showLogin();
     }) }, icon('logout'), 'Sign out'));
   app.replaceChildren(h('div', { class: 'shell' },
     h('aside', { class: 'side' }, h('div', { class: 'brand' },
@@ -3419,6 +3422,27 @@ const openGuestViewer = guard(async (item, session = null) => {
 /* ---------- Start ---------- */
 async function start() {
   try {
+    const shared = new URLSearchParams(location.hash.slice(1)).get('share');
+    if (shared) {
+      let redeemed;
+      try { redeemed = await accessApi('share.redeem', { token: shared }); }
+      catch (error) {
+        app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'auth-card' },
+          h('h1', {}, 'Prime Line DAM'), h('p', {}, error.message))));
+        return;
+      }
+      const url = new URL(collectionLink({ id: redeemed.collectionId }));
+      url.hash = `share=${shared}`;
+      history.replaceState(null, '', url.href);
+      sessionStorage.setItem('dam-shared', '1');
+      await startVisitor();
+      return;
+    }
+    if (sessionStorage.getItem('dam-shared')) {
+      const existing = await accessApi('session');
+      if (existing.authenticated && existing.sharedLink) { await startVisitor(); return; }
+      sessionStorage.removeItem('dam-shared');
+    }
     const preview = new URLSearchParams(location.hash.slice(1)).get('preview');
     if (preview) {
       history.replaceState(null, '', location.pathname + location.search);

@@ -1315,13 +1315,11 @@ test('Collections within Groups start alphabetically for both roles and allow ma
 });
 
 
-test('Collection sharing accepts multiple emails and reports partial failures without widening access', async () => {
+test('Collection sharing creates one direct link and sends no emails', async () => {
   const requests = [];
   const ui = setup({ URL, location: { origin: 'https://primelinedist.com' }, fetch: async (url, opts) => {
-    const data = JSON.parse(opts.body);
-    requests.push(data);
-    const ok = data.email !== 'existing@example.com';
-    return { ok, status: ok ? 200 : 409, json: async () => ok ? {} : { error: 'Already authorized' } };
+    requests.push(JSON.parse(opts.body));
+    return { ok: true, status: 200, json: async () => ({ token: 'secret' }) };
   } });
   const nodes = (node) => [node, ...(node.children || []).flatMap(nodes)];
   const text = (node) => nodes(node).map((child) => child.textContent || '').join(' ');
@@ -1329,12 +1327,12 @@ test('Collection sharing accepts multiple emails and reports partial failures wi
   nodes(card).find((node) => node.tag === 'button' && text(node).includes('Share Collection')).listeners.click();
   const field = nodes(ui.body).find((node) => node.tag === 'textarea');
   field.value = 'Printer@example.com, colleague@example.com; existing@example.com\nprinter@example.com';
-  const save = nodes(ui.body).find((node) => node.tag === 'button' && text(node).includes('Authorize & create link'));
+  const save = nodes(ui.body).find((node) => node.tag === 'button' && text(node).includes('Create link'));
   await save.listeners.click();
-  assert.deepEqual(requests.map((row) => row.email), ['printer@example.com', 'colleague@example.com', 'existing@example.com']);
-  assert.ok(requests.every((row) => row.action === 'authorizations.save' && row.collections[0] === 'c' &&
-    row.collections.length === 1 && row.scope === 'selected' && row.singleCollectionShare && !row.canDelegate));
-  assert.match(text(ui.body), /2 authorized/);
-  assert.match(text(ui.body), /existing@example.com: Already authorized/);
-  assert.ok(nodes(ui.body).some((node) => node.value === 'https://primelinedist.com/primelinedam/?collection=c'));
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].action, 'share.create');
+  assert.equal(requests[0].collectionId, 'c');
+  assert.deepEqual(requests[0].emails, ['printer@example.com', 'colleague@example.com', 'existing@example.com']);
+  assert.match(text(ui.body), /No email has been sent/);
+  assert.ok(nodes(ui.body).some((node) => node.value === 'https://primelinedist.com/primelinedam/?collection=c#share=secret'));
 });

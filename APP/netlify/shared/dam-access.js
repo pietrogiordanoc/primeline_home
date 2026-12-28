@@ -120,11 +120,25 @@ export const createAccess = ({ stores, now = () => Date.now(), sendCode, getProf
     return null;
   };
 
+  const shareAllowed = async (record) => {
+    if (!record?.active || !UUID_PATTERN.test(record.collectionId || '')) return false;
+    if (record.authorizer === ADMIN_EMAIL && !record.grantId) return true;
+    if (!record.grantId) return false;
+    const access = await effectiveGrant(record.authorizer, record.grantId);
+    return Boolean(access?.grant.canDelegate && (access.scope === 'full' || access.collections.includes(record.collectionId)));
+  };
+
   const visitorSession = async (event) => {
     const raw = readCookie(event, SESSION_COOKIE);
     if (!TOKEN_PATTERN.test(raw)) return null;
     const session = await read(sessions, `session:${hashValue(raw)}`);
     if (!session || !Number.isFinite(session.expiresAt) || session.expiresAt <= now()) return null;
+    if (session.sharedLinkId) {
+      const record = await read(previews, `share:${session.sharedLinkId}`);
+      if (!await shareAllowed(record)) return null;
+      return { email: 'Shared link', sharedLink: true, canDelegate: false,
+        scope: 'selected', collections: [record.collectionId] };
+    }
     if (session.preview) {
       return { email: 'Preview', preview: true, canDelegate: session.canDelegate,
         scope: session.collectionId ? 'selected' : 'full', collections: session.collectionId ? [session.collectionId] : [] };
@@ -439,6 +453,54 @@ export const createAccess = ({ stores, now = () => Date.now(), sendCode, getProf
       if (!admin) deny();
       await log(event, 'admin_authentication', ADMIN_EMAIL);
       return jsonResponse({ ok: true });
+    },
+
+    async 'share.create'(event, input, admin) {
+      const manager = await requireManager(event, admin);
+      if (manager.preview || manager.sharedLink) deny();
+      const { collections } = normalizeScope({ scope: 'selected', collections: [input.collectionId] }, manager);
+      const emails = Array.isArray(input.emails) ? [...new Set(input.emails.map(cleanEmail))] : [];
+      if (emails.length > 50 || emails.some((email) => !validEmail(email))) deny('Enter valid recipient emails.', 400);
+      const raw = token();
+      const id = hashValue(raw);
+      const record = { id, collectionId: collections[0], collectionName: String(input.collectionName || '').slice(0, 250),
+        emails, authorizer: manager.email, grantId: manager.admin ? null : manager.grantId, active: true, createdAt: now() };
+      await previews.setJSON(`share:${id}`, record, { onlyIfNew: true });
+      await log(event, 'collection_link_created', manager.email, { collectionId: record.collectionId, collectionName: record.collectionName, linkId: id });
+      return jsonResponse({ token: raw });
+    },
+
+    async 'share.list'(event, input, admin) {
+      const manager = await requireManager(event, admin);
+      if (manager.preview) return jsonResponse({ links: [] });
+      const records = await listRecords(previews, 'share:');
+      const visible = records.filter((row) => manager.admin || (row.authorizer === manager.email && row.grantId === manager.grantId));
+      const links = await Promise.all(visible.map(async (row) => ({ ...row, effective: await shareAllowed(row) })));
+      return jsonResponse({ links: links.sort((a, b) => b.createdAt - a.createdAt) });
+    },
+
+    async 'share.revoke'(event, input, admin) {
+      const manager = await requireManager(event, admin);
+      if (manager.preview || typeof input.id !== 'string' || !TOKEN_PATTERN.test(input.id)) deny();
+      const key = `share:${input.id}`;
+      const record = await previews.getWithMetadata(key, { type: 'json' });
+      if (!record?.data || !record.etag) deny('Link not found.', 404);
+      const row = record.data;
+      if (!manager.admin && (row.authorizer !== manager.email || row.grantId !== manager.grantId)) deny();
+      const result = await previews.setJSON(key, { ...row, active: false }, { onlyIfMatch: record.etag });
+      if (!result.modified) deny('Link changed. Please retry.', 409);
+      await log(event, 'collection_link_revoked', manager.email, { collectionId: row.collectionId, collectionName: row.collectionName, linkId: row.id });
+      return jsonResponse({ ok: true });
+    },
+
+    async 'share.redeem'(event, input) {
+      if (typeof input.token !== 'string' || !TOKEN_PATTERN.test(input.token)) deny('Shared link is invalid or revoked.', 401);
+      const id = hashValue(input.token);
+      const record = await read(previews, `share:${id}`);
+      if (!await shareAllowed(record)) deny('Shared link is invalid or revoked.', 401);
+      const cookie = await issueSession({ sharedLinkId: id });
+      await log(event, 'collection_link_opened', 'Shared link', { collectionId: record.collectionId, collectionName: record.collectionName, linkId: id });
+      return jsonResponse({ authenticated: true, collectionId: record.collectionId }, 200, [cookie]);
     },
 
     async 'preview.create'(event, input, admin) {

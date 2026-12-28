@@ -472,3 +472,52 @@ test('delegators can share only a Collection inside their scope and cannot claim
   await s.call('authorizations.revoke', { email: 'delegate@example.com' }, adminCookie);
   assert.equal(body(await s.call('session', {}, printer)).authenticated, false);
 });
+
+test('direct share links require no OTP, are scoped and can be revoked', async () => {
+  const s = setup();
+  const create = await s.call('share.create', { collectionId: A, collectionName: 'Artwork', emails: ['printer@example.com'] }, adminCookie);
+  assert.equal(create.statusCode, 200);
+  const { token } = body(create);
+  assert.match(token, /^[a-f0-9]{64}$/);
+  assert.equal(s.codes.size, 0);
+  assert.equal(s.stores.grants.rows.size, 0);
+  const redeem = await s.call('share.redeem', { token });
+  assert.equal(redeem.statusCode, 200);
+  const session = cookie(redeem, '__Host-pl-dam-visitor');
+  const current = body(await s.call('session', {}, session));
+  assert.deepEqual(current.collections, [A]);
+  assert.equal(current.canDelegate, false);
+  assert.equal((await s.call('share.list', {}, session)).statusCode, 403);
+  assert.equal((await s.call('share.create', { collectionId: A }, session)).statusCode, 403);
+  const stores = Object.fromEntries(['collections', 'assets', 'groups', 'settings'].map((name) => [name, new Store()]));
+  await stores.collections.setJSON(A, { id: A, groupId: F, name: 'Allowed', status: 'published' });
+  await stores.collections.setJSON(B, { id: B, name: 'Hidden', status: 'published' });
+  await stores.groups.setJSON(F, { id: F, name: 'Private group' });
+  const visitor = createVisitorHandler({ access: s.access, stores, storage: {} });
+  const list = body(await visitor(request('collections.list', {}, session)));
+  assert.deepEqual(list.collections.map((c) => c.id), [A]);
+  assert.deepEqual(list.groups, []);
+  assert.equal((await visitor(request('asset.list', { collectionId: B }, session))).statusCode, 404);
+  assert.equal((await visitor(request('asset.list', { collectionId: A }, session))).statusCode, 200);
+  s.advance(8 * 86400000);
+  const renewed = cookie(await s.call('share.redeem', { token }), '__Host-pl-dam-visitor');
+  const { links } = body(await s.call('share.list', {}, adminCookie));
+  assert.equal(links.length, 1);
+  assert.equal(links[0].effective, true);
+  assert.equal((await s.call('share.revoke', { id: links[0].id }, adminCookie)).statusCode, 200);
+  assert.equal(body(await s.call('session', {}, renewed)).authenticated, false);
+  assert.equal((await s.call('share.redeem', { token })).statusCode, 401);
+});
+
+test('a direct share created by a delegate cannot exceed scope and stops when delegation is revoked', async () => {
+  const s = setup();
+  await s.grant('delegate@example.com', { scope: 'selected', collections: [A], canDelegate: true });
+  const session = await s.login('delegate@example.com');
+  assert.equal((await s.call('share.create', { collectionId: B }, session)).statusCode, 403);
+  const { token } = body(await s.call('share.create', { collectionId: A }, session));
+  const shared = cookie(await s.call('share.redeem', { token }), '__Host-pl-dam-visitor');
+  assert.equal(body(await s.call('session', {}, shared)).authenticated, true);
+  await s.call('authorizations.revoke', { email: 'delegate@example.com' }, adminCookie);
+  assert.equal(body(await s.call('session', {}, shared)).authenticated, false);
+  assert.equal((await s.call('share.redeem', { token })).statusCode, 401);
+});
