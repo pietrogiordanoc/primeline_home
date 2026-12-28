@@ -8,7 +8,7 @@
 <link rel="icon" type="image/gif" href="../../images/favicon.gif">
 <link rel="stylesheet" href="../../assets/css/base.css">
 <link rel="stylesheet" href="../../assets/css/job-application.css">
-<link rel="stylesheet" href="../../assets/css/careers-admin.css">
+<link rel="stylesheet" href="../../assets/css/careers-admin.css?v=20261228b">
 </head>
 <body class="admin-page">
   <header class="admin-header">
@@ -17,7 +17,7 @@
   </header>
 
   <main class="wrap admin-main">
-    <section class="admin-login" id="loginSection">
+    <section class="admin-login" id="loginSection" hidden>
       <span class="eyebrow">Authorized Access Only</span>
       <h1>HR Sign In</h1>
       <p>Sign in with your Prime Line HR account to review submitted applications.</p>
@@ -37,16 +37,34 @@
         </div>
         <button type="button" class="text-button" id="signOutButton">Sign out</button>
       </div>
+      <div class="hr-toolbar">
+        <form id="searchApplications" class="hr-search">
+          <label for="applicationSearch">Search applications</label>
+          <div class="hr-actions"><input id="applicationSearch" type="search" placeholder="Name or email" maxlength="100"><button type="submit" class="hr-button">Search</button><button type="button" class="hr-button" id="clearSearch">Show all</button></div>
+        </form>
+        <button type="button" class="hr-button" id="reloadApplications">Reload</button>
+      </div>
       <p class="admin-status" id="listStatus" role="status" aria-live="polite"></p>
       <table class="admin-table">
         <thead>
-          <tr><th>Received</th><th>Applicant</th><th>Email</th><th>Status</th><th>Application</th><th>Résumé</th></tr>
+          <tr><th>Received</th><th>Applicant</th><th>Email</th><th>Status</th><th>Application</th><th>Résumé</th><th>Actions</th></tr>
         </thead>
         <tbody id="applicationsBody"></tbody>
       </table>
+      <nav class="hr-pagination" aria-label="Applications pagination">
+        <span id="applicationRange"></span>
+        <div class="hr-actions"><button type="button" class="hr-button" id="previousApplications">Previous</button><button type="button" class="hr-button" id="nextApplications">Next</button></div>
+      </nav>
+      <dialog id="resendDialog" class="hr-resend" aria-labelledby="resendTitle">
+        <h2 id="resendTitle">Resend application notice</h2>
+        <p>Choose recipients for this secure HR notification.</p>
+        <div id="resendRecipients" class="hr-recipients"></div>
+        <p id="resendStatus" class="admin-status" role="status" aria-live="polite"></p>
+        <div class="hr-actions hr-dialog-actions"><button type="button" class="hr-button" id="cancelResend">Cancel</button><button type="button" class="hr-button hr-primary" id="confirmResend" disabled>Send</button></div>
+      </dialog>
     </section>
   </main>
 
-  <script src="../../assets/js/careers-admin.js" type="module"></script>
+  <script src="../../assets/js/careers-admin.js?v=20261228b" type="module"></script>
 </body>
 </html>
