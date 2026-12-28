@@ -162,7 +162,7 @@
             </div>
             <div class="admin-from-address"><span>FROM</span><strong id="longApplicationFrom">Loading…</strong><small>Read-only</small></div>
           </div>
-          <p><a href="/careers/apply.html" target="_blank" rel="noopener">Open form</a> · <a href="/careers/admin/" target="_blank" rel="noopener">View applications</a></p>
+          <div class="admin-application-links"><a class="admin-secondary-button" href="/careers/apply.html" target="_blank" rel="noopener">Open form</a><a class="admin-secondary-button" href="/careers/admin/" target="_blank" rel="noopener">View applications</a></div>
           <div class="admin-recipient-list" id="longApplicationRecipients"></div>
           <form class="admin-inline-form" id="addLongApplicationRecipient">
             <label for="newLongApplicationEmail">Add an email recipient</label>
@@ -171,10 +171,12 @@
               <button class="admin-secondary-button" type="submit" disabled>Add recipient</button>
             </div>
           </form>
-          <div class="admin-config-footer" style="margin-top:12px">
+          <div class="admin-config-footer admin-application-footer">
             <p class="admin-config-status" id="longApplicationStatus" role="status" aria-live="polite"></p>
-            <button type="button" class="admin-secondary-button" id="reloadLongApplication">Reload</button>
-            <button type="button" class="admin-primary-button" id="saveLongApplication" disabled>Save</button>
+            <div class="admin-application-actions">
+              <button type="button" class="admin-secondary-button" id="reloadLongApplication">Reload</button>
+              <button type="button" class="admin-primary-button" id="saveLongApplication" disabled>Save</button>
+            </div>
           </div>
         </section>
         <div class="admin-config-footer">
