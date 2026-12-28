@@ -1,4 +1,4 @@
-import { createClient } from '@supabase/supabase-js';
+import { authorizeHrRequest,createHrClient } from '../shared/hr-application-access.js';
 import { createHash } from 'node:crypto';
 import { adaptNetlifyHandler } from '../shared/adapt-netlify-handler.js';
 import { loadApplicationNotificationConfig } from '../shared/application-notification-routing.js';
@@ -6,22 +6,14 @@ import { loadApplicationNotificationConfig } from '../shared/application-notific
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ID=/^[a-zA-Z0-9-]{1,64}$/;
 const reply=(body,statusCode=200)=>({statusCode,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify(body)});
-const defaultClient=()=>createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SERVICE_ROLE_KEY,{auth:{persistSession:false,autoRefreshToken:false}});
 
-export const createResendHandler=({clientFactory=defaultClient,loadConfig=loadApplicationNotificationConfig,send=fetch,env=process.env}={})=>async(event,context)=>{
+
+export const createResendHandler=({clientFactory=createHrClient,authorize=authorizeHrRequest,loadConfig=loadApplicationNotificationConfig,send=fetch,env=process.env}={})=>async(event,context)=>{
   const method=event.httpMethod;
   if(!['GET','POST'].includes(method))return reply({error:'Method not allowed.'},405);
-  const authorization=String(event.headers?.authorization||'');
-  const token=authorization.match(/^Bearer ([^\s]+)$/i)?.[1];
-  if(!token)return reply({error:'Sign in to HR.'},401);
-  let client,user;
-  try {
-    client=clientFactory();
-    const result=await client.auth.getUser(token);
-    if(result.error||!result.data?.user)return reply({error:'Sign in to HR.'},401);
-    user=result.data.user;
-  }catch{return reply({error:'Authorization unavailable.'},503);}
-  if(!['hr','admin'].includes(user.app_metadata?.role))return reply({error:'HR access required.'},403);
+  const auth=await authorize(event,{stateChanging:method==='POST',clientFactory});
+  if(!auth.ok)return reply({error:'Authorized HR or Super Admin access required.'},auth.status);
+  const {client}=auth;
   let body={};
   if(method==='POST'){
     if(context?.deploy?.context!=='production')return reply({error:'Notices can only be sent in production.'},403);

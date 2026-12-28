@@ -30,3 +30,9 @@ test('unlisted or disabled recipient, all notifications off, invalid IDs and pro
  assert.equal((await handle(request('POST',{recipientIds:['one-sample','one-sample']}),production)).statusCode,400);
  assert.equal((await setup({send:async()=>({ok:false,status:422})})(request(),production)).statusCode,502);
 });
+test('a verified existing Super Admin session can resend without a second password, CSRF is rejected upstream',async()=>{
+ const client=mockClient();let called=false;
+ const handle=setup({authorize:async(event,opts)=>{assert.equal(opts.stateChanging,true);return{ok:true,mode:'admin',client};},send:async()=>{called=true;return{ok:true,status:200};}});
+ const r=await handle({...request(),headers:{cookie:'admin-session'}},production);assert.equal(r.statusCode,200);assert.equal(called,true);
+ const denied=setup({authorize:async()=>({ok:false,status:403})});assert.equal((await denied({...request(),headers:{cookie:'admin-session'}},production)).statusCode,403);
+});
