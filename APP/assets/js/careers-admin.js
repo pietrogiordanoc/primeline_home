@@ -28,9 +28,11 @@ const recordsEndpoint='/.netlify/functions/hr-application-records';
 const viewerEndpoint='/.netlify/functions/hr-viewer-access';
 const accessFragment=new URLSearchParams(location.hash.slice(1));
 const accessToken=accessFragment.get('access');
-if(accessToken)history.replaceState(null,'',location.pathname+location.search);
-const viewerRequest=async body=>{const response=await fetch(viewerEndpoint,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify(body)});const result=await response.json();if(!response.ok)throw Error(result.error||'Access unavailable.');return result;};
+
+const viewerRequest=async body=>{const response=await fetch(viewerEndpoint,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify(body)});const result=await response.json();if(!response.ok){const error=Error(result.error||'Access unavailable.');error.renewalRequired=result.renewalRequired;throw error;}return result;};
 const viewerStatus=document.querySelector('#viewerLinkStatus');
+const renewButton=document.querySelector('#renewViewerLink');
+renewButton.addEventListener('click',async()=>{renewButton.disabled=true;viewerStatus.textContent='Requesting renewed access…';try{const result=await viewerRequest({action:'renew',token:accessToken});viewerStatus.textContent=result.message;renewButton.hidden=true;}catch(error){viewerStatus.textContent=error.message;}finally{renewButton.disabled=false;}});
 document.querySelector('#viewerLinkForm').addEventListener('submit',async e=>{e.preventDefault();const button=e.target.querySelector('button');button.disabled=true;viewerStatus.textContent='Requesting access…';try{const result=await viewerRequest({action:'request',email:document.querySelector('#viewerEmail').value});viewerStatus.textContent=result.message;}catch(error){viewerStatus.textContent=error.message;}finally{button.disabled=false;}});
 let mode=null;
 const requestHeaders=async()=>{
@@ -166,7 +168,7 @@ document.querySelector('#signOutButton').addEventListener('click',async()=>{
 
 // Reuse the existing Super Admin cookie. Only HR staff without that session
 // need the pre-existing HR sign-in page. No second login for Super Admin.
-if(accessToken){try{await viewerRequest({action:'redeem',token:accessToken});}catch(error){viewerStatus.textContent=error.message;}}
+if(accessToken){try{await viewerRequest({action:'redeem',token:accessToken});history.replaceState(null,'',location.pathname+location.search);}catch(error){viewerStatus.textContent=error.message;if(error.renewalRequired){renewButton.hidden=false;document.querySelector('#viewerLinkForm').hidden=true;}}}
 try{
   const response=await fetch(recordsEndpoint+'?action=session',{credentials:'same-origin',cache:'no-store'});
   if(response.ok){const result=await response.json();if(result.authorized&&['admin','viewer'].includes(result.mode)){mode=result.mode;loginSection.hidden=true;listSection.hidden=false;document.querySelector('#resendColumn').hidden=mode==='viewer';document.querySelector('#signOutButton').textContent=mode==='admin'?'Back to Administration':'Sign out';await loadApplications();}}

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { getContactRoutingStore, isProductionContext, isValidEmail } from './contact-routing.js';
 
 export const APPLICATION_NOTIFICATION_KEY = 'long-application-notification-config';
@@ -27,14 +28,25 @@ export const loadApplicationNotificationConfig = async (store, legacyEmail=proce
   }
   const validation=validateApplicationNotificationConfig(document);
   if (!validation.ok || typeof document.updatedAt!=='string' || Number.isNaN(Date.parse(document.updatedAt))) throw new Error('Saved long application notification configuration is invalid.');
-  return {...validation.config,updatedAt:document.updatedAt};
+  const generalRecipients=validation.config.generalRecipients.map(r=>{
+    const source=document.generalRecipients.find(item=>item.id===r.id);
+    const accessVersion=typeof source?.accessVersion==='string'&&source.accessVersion.length<=64?source.accessVersion:document.updatedAt;
+    return {...r,...(r.enabled&&document.notificationsEnabled&&/@primelinedist\.com$/i.test(r.email)?{accessVersion}:{})};
+  });
+  return {...validation.config,generalRecipients,updatedAt:document.updatedAt};
 };
 export const saveApplicationNotificationConfig = async (input,store,context) => {
   if (!isProductionContext(context)) throw new Error('Long application configuration can only be changed in production.');
   const validation=validateApplicationNotificationConfig(input);
   if (!validation.ok) throw new Error(validation.error);
-  const document={...validation.config,updatedAt:new Date().toISOString()};
   const blobStore=store || await getContactRoutingStore();
+  const previous=await loadApplicationNotificationConfig(blobStore,'');
+  const generalRecipients=validation.config.generalRecipients.map(r=>{
+    if(!validation.config.notificationsEnabled||!r.enabled||!/@primelinedist\.com$/i.test(r.email))return r;
+    const existing=previous.notificationsEnabled&&previous.updatedAt&&previous.generalRecipients.find(item=>item.enabled&&item.email.toLowerCase()===r.email.toLowerCase());
+    return {...r,accessVersion:existing?.accessVersion||randomUUID()};
+  });
+  const document={...validation.config,generalRecipients,updatedAt:new Date().toISOString()};
   await blobStore.setJSON(APPLICATION_NOTIFICATION_KEY,document);
   return document;
 };
