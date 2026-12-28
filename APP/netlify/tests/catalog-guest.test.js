@@ -19,6 +19,7 @@ import {
   recoverGuestCustomerLock,
   saveEmployeeProfile,
   sendGuestEmailWithResult,
+  labelCatalogAdminCopy,
   sendCatalogInvitationEmail,
   sendCatalogShareNotification,
   updateGuestGrant
@@ -4488,7 +4489,21 @@ test('expired guest renewal requires verified email, saves profile and sends sel
   const result=await app.call('renew','buyer@example.com',{name:'Test Customer',company:'Test Company',message:'Please renew',owner:'attacker@example.com'},cookie);
   assert.equal(responseBody(result).state,'submitted');
   assert.deepEqual(app.messages.slice(1).map(m=>m.to),['sales@primelinedist.com',ADMIN_EMAIL,'buyer@example.com']);
-  assert.match(app.messages[1].html,/MANAGE MY CUSTOMERS/);
+  assert.match(app.messages[1].html,/REVIEW CUSTOMER ACCESS/);
+  assert.match(app.messages[1].html,/Your customer’s catalog access has expired/);
+  assert.match(app.messages[1].html,/Your customer has requested a renewal/);
+  assert.ok(app.messages[1].html.indexOf('REVIEW CUSTOMER ACCESS') < app.messages[1].html.indexOf('CUSTOMER DETAILS'));
+  assert.doesNotMatch(app.messages[1].html,/No access has been extended automatically/);
+  assert.match(app.messages[1].html,/#seller=test-seller-token/);
+  assert.match(app.messages[3].html,/YOUR SALES REPRESENTATIVE/);
+  assert.match(app.messages[3].html,/Taylor Morgan/);
+  assert.match(app.messages[3].html,/mailto:sales@primelinedist.com/);
+  assert.match(app.messages[3].text,/Taylor Morgan/);
+  assert.match(app.messages[2].html,/SUPER ADMIN COPY/);
+  assert.match(app.messages[2].text,/This is a Super Admin copy of the catalog renewal request/);
+  assert.match(app.messages[2].subject,/^Copy:/);
+  assert.doesNotMatch(app.messages[1].html,/SUPER ADMIN COPY/);
+  assert.doesNotMatch(app.messages[3].html,/SUPER ADMIN COPY/);
   assert.doesNotMatch(app.messages[2].html,/#seller=/);
   assert.doesNotMatch(app.messages[3].html,/#seller=/);
   assert.ok(app.messages.slice(1).every(m=>m.html.includes('Logo1500.png')));
@@ -4505,6 +4520,42 @@ test('expired guest renewal requires verified email, saves profile and sends sel
   assert.equal(responseBody(verifiedAgain).name,'Test Customer');
   assert.equal(responseBody(verifiedAgain).company,'Test Company');
   assert.equal((await createCatalogGuestRedeemHandler(state.dependencies)(makeEvent('POST',{purpose:'invite',token}))).statusCode,401);
+});
+
+test('renewal confirmation falls back to the assigned employee profile when the grant has no name', async () => {
+  const state=fixture();
+  const token=await inviteCustomer(state,'7-days');
+  await createCatalogGuestRedeemHandler(state.dependencies)(makeEvent('POST',{purpose:'invite',token}));
+  const pointer=await state.stores.invitations.get('token:'+hashToken(token),{type:'json'});
+  const invitation=await state.stores.invitations.get('invitation:'+pointer.invitationId,{type:'json'});
+  const key='grant:'+invitation.grantId;
+  const grant=await state.stores.grants.get(key,{type:'json'});
+  await state.stores.grants.setJSON(key,{...grant,sharedByName:null});
+  await saveEmployeeProfile(grant.sharedBy,'Verified Sales Representative',{getProfileStore:state.dependencies.getEmployeeProfileStore,now:state.dependencies.now});
+  state.setNow(grant.expiresAt+1);
+  const app=entryFixture(state);
+  const {cookie}=await app.request(grant.email);
+  assert.equal(responseBody(await app.call('verify',grant.email,{code:'123456'},cookie)).state,'expired');
+  assert.equal(responseBody(await app.call('renew',grant.email,{name:'<Demo>',ownerName:'Untrusted Name'},cookie)).state,'submitted');
+  assert.match(app.messages[1].html,/&lt;Demo&gt;/);
+  assert.match(app.messages[3].html,/Verified Sales Representative/);
+  assert.doesNotMatch(app.messages[3].html,/Untrusted Name|#seller=/);
+  assert.match(app.messages[3].text,/sales@primelinedist.com/);
+  assert.equal((await state.stores.grants.get(key,{type:'json'})).expiresAt,grant.expiresAt);
+});
+
+test('supervisory-copy labeling distinguishes admin copies from seller and customer emails', () => {
+  const original={to:ADMIN_EMAIL,subject:'Prime Line | Catalog invitation sent',text:'Notice',html:'<p>Notice</p>'};
+  const copy=labelCatalogAdminCopy(original,'the catalog invitation for buyer@example.com');
+  assert.match(copy.subject,/^Copy:/);
+  assert.match(copy.text,/This is a Super Admin copy/);
+  assert.match(copy.html,/SUPER ADMIN COPY/);
+  assert.match(copy.html,/buyer@example.com/);
+  for (const to of ['seller@primelinedist.com','buyer@example.com']) {
+    const message={...original,to};
+    assert.deepEqual(labelCatalogAdminCopy(message,'the invitation'),message);
+  }
+  assert.equal(original.subject,'Prime Line | Catalog invitation sent');
 });
 
 test('a guest access code cannot authorize a revoked grant or be used twice concurrently', async () => {

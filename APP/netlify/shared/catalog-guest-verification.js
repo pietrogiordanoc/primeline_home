@@ -7,6 +7,7 @@ import {
   getVerificationStore,
   hashToken,
   normalizeEmail,
+  labelCatalogAdminCopy,
   renderCatalogEmail,
   sendGuestEmail
 } from './catalog-guest-access.js';
@@ -94,11 +95,11 @@ export const sendCatalogRecoveryCopies = async (email, grants, { action, actor, 
       'The private link is not included in this copy. Access duration has not changed.'].join('\n');
     try {
       const managementLink = await catalogSellerEmailLink(to, visible.find(grant => normalizeEmail(grant.sharedBy) === to)?.sharedBy, dependencies);
-      return await (dependencies.sendAccessCopyEmail || sendGuestEmail)({
+      return await (dependencies.sendAccessCopyEmail || sendGuestEmail)(labelCatalogAdminCopy({
         to, subject: `Prime Line | ${heading} for ${customer}`, text: text + managementLink.text,
         html: renderCatalogEmail({ heading, eyebrow: 'Catalog Sharing Copy', baseUrl: (dependencies.getPublicBaseUrl || getPublicBaseUrl)(),
           body: `<p style="line-height:1.7;">${escapeHtml(text).replaceAll('\n', '<br>')}</p>${managementLink.html}` })
-      });
+      }, `the ${heading.toLowerCase()} notification for ${customer}`));
     } catch { return false; }
   }));
   if (!results.every(Boolean)) console.error('One or more catalog recovery notifications could not be sent.');

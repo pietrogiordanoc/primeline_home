@@ -3,9 +3,9 @@ import { adaptNetlifyHandler } from '../shared/adapt-netlify-handler.js';
 import { ADMIN_EMAIL, isSameOrigin, hashOtp, makeCookie } from '../shared/admin-auth.js';
 import {
   acquireGuestCustomerLock, authorizeGuestDevice, catalogSellerEmailLink, createId, escapeHtml,
-  getActiveGrant, getGrantStore, getInvitationStore, getStore, hashEmail, isGuestDuration,
+  getActiveGrant, getEmployeeProfile, getGrantStore, getInvitationStore, getStore, hashEmail, isGuestDuration,
   isGuestInvitationCurrent, guestDeviceCookie, guestDeviceIdentity, GUEST_DEVICE_COOKIE_MAX_AGE_SECONDS,
-  jsonResponse, listStoreRecords, normalizeEmail, parseBody, readCookie, renderCatalogEmail,
+  jsonResponse, labelCatalogAdminCopy, listStoreRecords, normalizeEmail, parseBody, readCookie, renderCatalogEmail,
   sendGuestEmail, sendGuestEmailWithResult, updateGuestGrant, getPublicBaseUrl
 } from '../shared/catalog-guest-access.js';
 import { redeemGuestInvitationByHash } from './catalog-guest-redeem.js';
@@ -75,18 +75,44 @@ const notifyRenewal = async (request, deps) => {
   const outcomes = {};
   // Independent admin copy keeps the salesperson's personal sign-in credential private.
   if (request.owner && request.owner !== ADMIN_EMAIL) {
-    const link = await catalogSellerEmailLink(request.owner, request.owner, deps);
-    outcomes.seller = (await send({ to: request.owner, subject: `Prime Line | ${heading} for ${request.email}`,
-      text: details + link.text, html: renderCatalogEmail({ baseUrl, heading, eyebrow: 'Catalog Administration', body: box + link.html }) }, `catalog-renewal/${request.id}/seller`))?.status;
+    const sellerHeading = 'Your customer’s catalog access has expired';
+    const sellerIntro = 'Your customer has requested a renewal.';
+    const sellerAction = 'Open your customer list, find the customer below and choose Manage Access to renew their catalog access if appropriate.';
+    const link = await catalogSellerEmailLink(request.owner, request.owner, deps, {
+      label: 'REVIEW CUSTOMER ACCESS',
+      textLabel: 'Review customer access',
+      personalNote: 'This is your personal link. Please use it within 72 hours and do not forward it. If it no longer works, sign in with your company email.'
+    });
+    const fields = [
+      ['Customer name', request.name || 'Not provided'],
+      ['Company', request.company || 'Not provided'],
+      ['Email', request.email],
+      ['Customer message', request.message || 'No additional message']
+    ];
+    const customerDetails = `<div style="max-width:400px;margin:26px auto 0;padding:16px 18px;text-align:left;background:#faf9f6;border:1px solid #eeeae3;"><div style="color:#c4933b;font-size:11px;font-weight:bold;letter-spacing:2px;margin-bottom:12px;">CUSTOMER DETAILS</div>${fields.map(([label,value]) => `<p style="margin:0 0 10px;line-height:1.55;font-size:14px;overflow-wrap:anywhere;"><strong>${escapeHtml(label)}</strong><br>${escapeHtml(value)}</p>`).join('')}</div>`;
+    const sellerText = [sellerHeading, sellerIntro, sellerAction].join('\n\n') + link.text + '\n\nCUSTOMER DETAILS\n' + fields.map(([label,value]) => `${label}: ${value}`).join('\n');
+    const sellerBody = `<p style="font-size:20px;line-height:1.4;font-weight:bold;color:#17284d;margin:12px 0;">${escapeHtml(sellerIntro)}</p><p style="font-size:15px;line-height:1.6;color:#50596a;margin:12px 0 18px;">${escapeHtml(sellerAction)}</p>${link.html}${customerDetails}`;
+    outcomes.seller = (await send({ to: request.owner, subject: `Prime Line | Action requested: renew catalog access for ${request.email}`,
+      text: sellerText, html: renderCatalogEmail({ baseUrl, heading: sellerHeading, eyebrow: 'Catalog Renewal Request', body: sellerBody }) }, `catalog-renewal/${request.id}/seller`))?.status;
   }
   const adminLink = `${baseUrl}/admin/?view=catalog`;
-  outcomes.admin = (await send({ to: ADMIN_EMAIL, subject: `Prime Line | ${heading} for ${request.email}`,
+  outcomes.admin = (await send(labelCatalogAdminCopy({ to: ADMIN_EMAIL, subject: `Prime Line | ${heading} for ${request.email}`,
     text: details + '\n\nManage catalog access: ' + adminLink,
-    html: renderCatalogEmail({ baseUrl, heading, eyebrow: 'Catalog Administration', body: box + `<p><a href="${escapeHtml(adminLink)}">Manage catalog access</a></p>` }) }, `catalog-renewal/${request.id}/admin`))?.status;
+    html: renderCatalogEmail({ baseUrl, heading, eyebrow: 'Catalog Administration', body: box + `<p><a href="${escapeHtml(adminLink)}">Manage catalog access</a></p>` }) }, `the catalog renewal request from ${request.email}`), `catalog-renewal/${request.id}/admin`))?.status;
   if (outcomes.admin !== 'accepted' || (request.owner && request.owner !== ADMIN_EMAIL && outcomes.seller !== 'accepted')) return outcomes;
-  const customerText = 'We have received your catalog access renewal request. Your sales representative or Customer Service will review it. You will receive a new invitation or confirmation when your access is renewed.';
+  let ownerName = request.ownerName || '';
+  if (request.owner && !ownerName) {
+    try { ownerName = (await getEmployeeProfile(request.owner, deps.getEmployeeProfileStore)).fullName || ''; } catch { /* The email is still sufficient contact information. */ }
+  }
+  const customerText = request.owner
+    ? 'Thank you for your catalog access renewal request. It has been sent to your Prime Line sales representative for review. You will receive a confirmation when your access is renewed.'
+    : 'Thank you for your catalog access renewal request. It has been sent to Prime Line Customer Service for review. You will receive a confirmation when your access is renewed.';
+  const representative = request.owner
+    ? `<div style="max-width:340px;margin:22px auto 0;padding:16px 18px;background:#faf9f6;border:1px solid #eeeae3;text-align:left;"><div style="color:#c4933b;font-size:11px;font-weight:bold;letter-spacing:2px;margin-bottom:8px;">YOUR SALES REPRESENTATIVE</div>${ownerName ? `<strong style="font-size:15px;">${escapeHtml(ownerName)}</strong><br>` : ''}<span style="font-size:13px;">Prime Line Distributors</span><br><a href="mailto:${escapeHtml(request.owner)}" style="color:#17284d;font-size:13px;overflow-wrap:anywhere;">${escapeHtml(request.owner)}</a></div>`
+    : '';
+  const representativeText = request.owner ? '\n\nYOUR SALES REPRESENTATIVE\n' + [ownerName, 'Prime Line Distributors', request.owner].filter(Boolean).join('\n') : '';
   outcomes.customer = (await send({ to: request.email, subject: 'Prime Line | Your catalog renewal request',
-    text: customerText, html: renderCatalogEmail({ baseUrl, heading: 'Your renewal request has been received', body: `<p>${escapeHtml(customerText)}</p>` }) }, `catalog-renewal/${request.id}/customer`))?.status;
+    text: customerText + representativeText, html: renderCatalogEmail({ baseUrl, heading: 'Your renewal request has been received', body: `<p style="font-size:15px;line-height:1.6;">${escapeHtml(customerText)}</p>${representative}` }) }, `catalog-renewal/${request.id}/customer`))?.status;
   return outcomes;
 };
 
@@ -163,6 +189,7 @@ export const createGuestEntryHandler = (deps = {}) => async event => {
       const name = safeField(payload.name,120) || safeField(saved?.name || access.record.customerName,120);
       const company = safeField(payload.company,160) || safeField(saved?.company || access.record.customerCompany,160);
       const request = { id,email,name,company,message:safeField(payload.message,1500),owner:seller(access.record),
+        ownerName:seller(access.record) ? safeField(access.record.sharedByName,120) : '',
         recordId:access.record.id,recordType:access.type,createdAt:now(),status:'pending' };
       const consumed = await store.setJSON(key,{...challenge,state:'submitted'},{onlyIfMatch:current.etag});
       if (!consumed.modified) return jsonResponse({ error:'This request has already been submitted.' },409);
