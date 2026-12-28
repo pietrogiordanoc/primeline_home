@@ -10,7 +10,7 @@
 <meta name="description" content="Apply to join Prime Line.">
 <link rel="icon" type="image/gif" href="../images/favicon.gif">
 <link rel="stylesheet" href="../assets/css/base.css">
-<link rel="stylesheet" href="../assets/css/job-application.css?v=20261228">
+<link rel="stylesheet" href="../assets/css/job-application.css?v=20261228b">
 </head>
 <body class="application-page">
   <header class="application-header">
@@ -37,6 +37,18 @@
 
       <div class="application-status" id="applicationStatus" role="status" aria-live="polite">Loading the original application...</div>
       <div class="pdf-stage" id="pdfStage" aria-label="Job application PDF"></div>
+      <div class="application-toolbar application-toolbar-bottom" id="bottomPdfControls" aria-label="PDF controls (bottom)">
+        <div class="page-controls">
+          <button type="button" class="icon-button" id="previousPageBottom" aria-label="Previous page (bottom)">&#8592;</button>
+          <label>Page <input id="pageNumberBottom" type="number" min="1" value="1" aria-label="Page number (bottom)"> <span>of <strong id="pageCountBottom">8</strong></span></label>
+          <button type="button" class="icon-button" id="nextPageBottom" aria-label="Next page (bottom)">&#8594;</button>
+        </div>
+        <div class="zoom-controls">
+          <button type="button" class="icon-button" id="zoomOutBottom" aria-label="Zoom out (bottom)">&minus;</button>
+          <output id="zoomValueBottom">…</output>
+          <button type="button" class="icon-button" id="zoomInBottom" aria-label="Zoom in (bottom)">+</button>
+        </div>
+      </div>
 
       <div class="application-actions">
         <p><strong id="requiredCount">0</strong> required fields completed</p>
@@ -80,6 +92,6 @@
   </div>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs" type="module"></script>
-  <script src="../assets/js/job-application.js?v=20261228" type="module"></script>
+  <script src="../assets/js/job-application.js?v=20261228b" type="module"></script>
 </body>
 </html>
