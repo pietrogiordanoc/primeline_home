@@ -9,16 +9,15 @@ const navigationBars=['','Bottom'].map(suffix=>({
 }));
 const resumeInput=$('resume');
 const syncResume=()=>{
- const file=resumeInput.files[0];
- for(const suffix of ['', 'Bottom']){
-  const button=$('attachResume'+suffix), filename=$('resumeFilename'+suffix);
-  button.querySelector('span').textContent=file?'Replace résumé':'Attach résumé';
-  filename.hidden=!file;
-  filename.textContent=file?file.name:'';
-  filename.title=file?file.name:'';
- }
+ const file=resumeInput.files[0], button=$('attachResume'), filename=$('resumeFilename');
+ button.querySelector('span').textContent=file?'Replace résumé':'Attach résumé';
+ filename.hidden=!file;
+ filename.textContent=file?file.name:'';
+ filename.title=file?file.name:'';
+ $('removeResume').hidden=!file;
 };
-for(const suffix of ['', 'Bottom'])$('attachResume'+suffix).addEventListener('click',()=>resumeInput.click());
+$('attachResume').addEventListener('click',()=>resumeInput.click());
+$('removeResume').addEventListener('click',()=>{resumeInput.value='';syncResume();});
 resumeInput.addEventListener('change',syncResume);
 syncResume();
 const fieldState=new Map(), requiredFields=new Set(EXTRA_REQUIRED_FIELDS), pageFields=new Map(), fieldPages=new Map();
@@ -27,7 +26,7 @@ const isPreview = /^(deploy-preview-|branch-deploy-)/.test(location.hostname) ||
 let pdfDocument, currentPage=1, scale=1.25, generation=0, renderTask, ready=false;
 pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs';
 const setStatus=(message,error=false)=>{ $('applicationStatus').textContent=message; $('applicationStatus').classList.toggle('is-error',error); };
-const setNavigation=()=>{for(const bar of navigationBars){bar.previous.disabled=!ready||currentPage<=1;bar.next.disabled=!ready||currentPage>=pdfDocument.numPages;bar.number.disabled=!ready;bar.number.value=currentPage;bar.out.disabled=!ready||scale<=.5;bar.in.disabled=!ready||scale>=2.2;bar.zoom.textContent=ready?`${Math.round(scale*100)}%`:'…';} $('openReviewModal').disabled=!ready;};
+const setNavigation=()=>{for(const bar of navigationBars){bar.previous.disabled=!ready||currentPage<=1;bar.next.disabled=!ready||currentPage>=pdfDocument.numPages;bar.number.disabled=!ready;bar.number.value=currentPage;bar.out.disabled=!ready||scale<=.5;bar.in.disabled=!ready||scale>=2.2;bar.zoom.textContent=ready?`${Math.round(scale*100)}%`:'…';} $('openReviewModal').disabled=!ready; $('finalPageActions').hidden=!ready||currentPage!==pdfDocument.numPages;};
 const isComplete=name=>APPLICANT_SIGNATURES.includes(name)?signatureState.has(name):isFilled(fieldState.get(name));
 const updateProgress=()=>{ const required=[...requiredFields,...APPLICANT_SIGNATURES]; $('requiredCount').textContent=`${required.filter(isComplete).length} / ${required.length}`; };
 const viewportRect=(viewport,rect)=>{const a=viewport.convertToViewportRectangle(rect);return {left:Math.min(a[0],a[2]),top:Math.min(a[1],a[3]),width:Math.abs(a[2]-a[0]),height:Math.abs(a[3]-a[1])};};
@@ -37,7 +36,7 @@ const padMap=new Map([
 ]);
 const reviewModal=$('reviewModal'), modalStatus=$('modalStatus');
 const setModalStatus=(msg,error=false)=>{modalStatus.textContent=msg;modalStatus.hidden=false;modalStatus.classList.toggle('is-error',error);};
-const openReview=(target)=>{modalStatus.hidden=true;reviewModal.hidden=false;if(target){const pad=$(padMap.get(target)[0]);pad.scrollIntoView({block:'center',behavior:'smooth'});}};
+const openReview=(target)=>{const finalPage=currentPage===pdfDocument.numPages;modalStatus.hidden=true;$('reviewModalTitle').textContent=finalPage?'Sign & Submit':'Sign application';$('reviewModalLead').textContent=finalPage?'Draw your signature, confirm your information, then submit your application to Prime Line.':'Draw your signature, then continue completing your application.';$('reviewConfirmRow').hidden=!finalPage;$('submitApplication').hidden=!finalPage;$('doneSigning').hidden=finalPage;reviewModal.hidden=false;if(target){const pad=$(padMap.get(target)[0]);pad.scrollIntoView({block:'center',behavior:'smooth'});}};
 const renderSignatureButton=(btn,name)=>{ btn.replaceChildren();if(signatureState.has(name)){btn.classList.remove('needs-completion');const img=new Image();img.src=signatureState.get(name);img.alt='Signature drawn';btn.classList.add('signed');btn.append(img);}else{btn.classList.remove('signed');btn.textContent='Click to sign';}};
 const refreshSignatureButtons=()=>pdfStage.querySelectorAll('.pdf-signature').forEach(btn=>renderSignatureButton(btn,btn.dataset.fieldName));
 const styleControl=(control,box)=>{Object.assign(control.style,{left:`${box.left}px`,top:`${box.top}px`,width:`${box.width}px`,height:`${box.height}px`,fontSize:`${Math.max(7,Math.min(16,box.height*.62))}px`});};
@@ -100,10 +99,11 @@ for(const bar of navigationBars){
  bar.in.addEventListener('click',()=>{scale=Math.min(2.2,scale+.1);goToPage(currentPage,zoomAnchor);});
 }
 for(const [name,[padId,clearId]] of padMap){const pad=$(padId),ctx=pad.getContext('2d');let drawing=false,moved=false;const point=e=>{const r=pad.getBoundingClientRect();return{x:(e.clientX-r.left)*pad.width/r.width,y:(e.clientY-r.top)*pad.height/r.height};};ctx.strokeStyle='#16264a';ctx.lineWidth=3;ctx.lineCap='round';pad.addEventListener('pointerdown',e=>{drawing=true;moved=false;pad.setPointerCapture(e.pointerId);const p=point(e);ctx.beginPath();ctx.moveTo(p.x,p.y);});pad.addEventListener('pointermove',e=>{if(!drawing)return;const p=point(e);ctx.lineTo(p.x,p.y);ctx.stroke();moved=true;});const end=()=>{if(drawing&&moved){const ink=cropInk(pad);if(ink)signatureState.set(name,ink);refreshSignatureButtons();updateProgress();}drawing=false;};pad.addEventListener('pointerup',end);pad.addEventListener('pointercancel',end);$(clearId).addEventListener('click',()=>{ctx.clearRect(0,0,pad.width,pad.height);signatureState.delete(name);refreshSignatureButtons();updateProgress();});}
-$('openReviewModal').addEventListener('click',()=>openReview());$('closeReviewModal').addEventListener('click',()=>{reviewModal.hidden=true;});$('closeSuccessModal').addEventListener('click',()=>{$('successModal').hidden=true;});
+$('openReviewModal').addEventListener('click',()=>openReview());$('doneSigning').addEventListener('click',()=>{reviewModal.hidden=true;});$('closeReviewModal').addEventListener('click',()=>{reviewModal.hidden=true;});$('closeSuccessModal').addEventListener('click',()=>{$('successModal').hidden=true;});
 const readFileAsDataUrl=file=>new Promise((resolve,reject)=>{if(!file)return resolve(null);if(file.size>4*1024*1024)return reject(new Error('Résumé must be 4 MB or smaller.'));const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('Could not read the résumé.'));reader.readAsDataURL(file);});
 let downloadObjectUrl;
 $('submitApplication').addEventListener('click',async()=>{
+ if(!ready||currentPage!==pdfDocument.numPages)return;
  const missing=[...requiredFields,...APPLICANT_SIGNATURES].filter(n=>!isComplete(n));
  if(missing.length){const pages=[...new Set(missing.map(n=>fieldPages.get(n)).filter(Boolean))].sort((a,b)=>a-b);return setModalStatus(`Please complete ${missing.length} required field(s) or signatures${pages.length?` on page(s) ${pages.join(', ')}`:''}.`,true);}
  const fields=Object.fromEntries(fieldState),identity=getApplicantIdentity(fields);if(!validEmail(identity.email))return setModalStatus('Please enter a valid email address on page 1.',true);

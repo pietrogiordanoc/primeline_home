@@ -10,7 +10,7 @@
 <meta name="description" content="Apply to join Prime Line.">
 <link rel="icon" type="image/gif" href="../images/favicon.gif">
 <link rel="stylesheet" href="../assets/css/base.css">
-<link rel="stylesheet" href="../assets/css/job-application.css?v=20261228c">
+<link rel="stylesheet" href="../assets/css/job-application.css?v=20261228d">
 </head>
 <body class="application-page">
   <header class="application-header">
@@ -31,17 +31,8 @@
           <output id="zoomValue">…</output>
           <button type="button" class="icon-button" id="zoomIn" aria-label="Zoom in">+</button>
         </div>
-        <div class="resume-control">
-          <button type="button" class="resume-button" id="attachResume" aria-describedby="resumeHint">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.6l-9.2 9.2a5.5 5.5 0 0 1-7.8-7.8l10.3-10.3a3.7 3.7 0 0 1 5.2 5.2L9.7 18.1a1.9 1.9 0 0 1-2.7-2.7l9.1-9.1"/></svg>
-            <span>Attach résumé</span>
-          </button>
-          <span class="resume-hint" id="resumeHint">Optional · PDF, DOC or DOCX · 4 MB</span>
-          <span class="resume-filename" id="resumeFilename" aria-live="polite" hidden></span>
-        </div>
       </div>
 
-      <input id="resume" type="file" accept="application/pdf,.pdf,.doc,.docx" data-max-bytes="4194304" hidden>
       <div class="test-mode-control" id="previewBadge" hidden>TEST ONLY · No application is sent</div>
       <div class="application-status" id="applicationStatus" role="status" aria-live="polite">Loading the original application...</div>
       <div class="pdf-stage" id="pdfStage" aria-label="Job application PDF"></div>
@@ -56,19 +47,26 @@
           <output id="zoomValueBottom">…</output>
           <button type="button" class="icon-button" id="zoomInBottom" aria-label="Zoom in (bottom)">+</button>
         </div>
-        <div class="resume-control">
-          <button type="button" class="resume-button" id="attachResumeBottom" aria-describedby="resumeHintBottom">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.6l-9.2 9.2a5.5 5.5 0 0 1-7.8-7.8l10.3-10.3a3.7 3.7 0 0 1 5.2 5.2L9.7 18.1a1.9 1.9 0 0 1-2.7-2.7l9.1-9.1"/></svg>
-            <span>Attach résumé</span>
-          </button>
-          <span class="resume-hint" id="resumeHintBottom">Optional · PDF, DOC or DOCX · 4 MB</span>
-          <span class="resume-filename" id="resumeFilenameBottom" aria-live="polite" hidden></span>
-        </div>
       </div>
 
-      <div class="application-actions">
-        <p><strong id="requiredCount">0</strong> required fields completed</p>
-        <button type="button" class="btn-solid" id="openReviewModal">Review &amp; Sign</button>
+      <div class="application-final" id="finalPageActions" hidden>
+        <section class="resume-card" aria-labelledby="resumeTitle">
+          <div class="resume-description">
+            <h2 id="resumeTitle">Attach your résumé <span>(optional)</span></h2>
+            <p id="resumeHint">PDF, DOC or DOCX · Up to 4 MB</p>
+            <p class="resume-filename" id="resumeFilename" aria-live="polite" hidden></p>
+          </div>
+          <button type="button" class="resume-button" id="attachResume" aria-describedby="resumeHint">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.6l-9.2 9.2a5.5 5.5 0 0 1-7.8-7.8l10.3-10.3a3.7 3.7 0 0 1 5.2 5.2L9.7 18.1a1.9 1.9 0 0 1-2.7-2.7l9.1-9.1"/></svg>
+            <span>Attach résumé</span>
+          </button>
+          <input id="resume" type="file" accept="application/pdf,.pdf,.doc,.docx" data-max-bytes="4194304" hidden>
+          <button type="button" class="resume-remove" id="removeResume" hidden>Remove</button>
+        </section>
+        <div class="application-actions">
+          <p><strong id="requiredCount">0</strong> required fields completed</p>
+          <button type="button" class="btn-solid" id="openReviewModal">Review &amp; Sign</button>
+        </div>
       </div>
     </section>
   </main>
@@ -78,7 +76,7 @@
       <button type="button" class="modal-close" id="closeReviewModal" aria-label="Close review window">&times;</button>
       <span class="eyebrow">Final Step</span>
       <h2 id="reviewModalTitle">Sign &amp; Submit</h2>
-      <p class="review-modal-lead">Draw your signature, confirm your information, then submit your application to Prime Line.</p>
+      <p class="review-modal-lead" id="reviewModalLead">Draw your signature, confirm your information, then submit your application to Prime Line.</p>
 
       <p class="review-modal-lead">Read each statement in the original PDF before signing. Both applicant signatures are separate; the interviewer section is for HR only.</p>
       <label class="field-label" for="signaturePad">Page 5 · Applicant’s signature</label>
@@ -88,10 +86,11 @@
       <canvas id="authorizationPad" width="640" height="160" aria-label="Page 6 authorization signature drawing area"></canvas>
       <button type="button" class="text-button" id="clearAuthorization">Clear authorization signature</button>
 
-      <label class="review-confirm"><input type="checkbox" id="reviewConfirmation"> I confirm that the information provided is accurate.</label>
+      <label class="review-confirm" id="reviewConfirmRow"><input type="checkbox" id="reviewConfirmation"> I confirm that the information provided is accurate.</label>
 
       <p class="modal-status" id="modalStatus" role="status" aria-live="polite" hidden></p>
 
+      <button type="button" class="btn-solid btn-solid--wide" id="doneSigning" hidden>Done</button>
       <button type="button" class="btn-solid btn-solid--wide" id="submitApplication">Submit Application</button>
     </div>
   </div>
@@ -108,6 +107,6 @@
   </div>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs" type="module"></script>
-  <script src="../assets/js/job-application.js?v=20261228c" type="module"></script>
+  <script src="../assets/js/job-application.js?v=20261228d" type="module"></script>
 </body>
 </html>
