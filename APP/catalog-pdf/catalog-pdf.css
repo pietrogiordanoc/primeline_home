@@ -295,3 +295,16 @@ body{
   .catalog-main{ padding-top: 12px; padding-bottom: 12px; }
   .catalog-viewer{ height: calc(100svh - 225px); min-height: 340px; }
 }
+
+
+/* Weekly Specials: download stays above the existing artwork. */
+.catalog-specials-download-bar{
+  position:sticky; top:0; z-index:5; width:min(100%,1000px);
+  margin:0 auto 18px; padding:8px 0; background:#fff;
+}
+.catalog-specials-download{
+  width:100%; min-height:48px; margin:0; font-weight:700; letter-spacing:.03em;
+  white-space:normal; text-align:center;
+}
+.catalog-specials-download:disabled{ opacity:.6; cursor:wait; }
+#specialsDownloadStatus{ margin:8px 10px 0; font-size:13px; color:#8d2929; text-align:center; }

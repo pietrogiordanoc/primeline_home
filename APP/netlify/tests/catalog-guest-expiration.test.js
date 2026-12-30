@@ -98,6 +98,10 @@ test('notifies admin and seller once for an unused expired invitation, with dist
   assert.equal(emails.length, 1);
   assert.equal(seller.length, 1);
   assert.match(seller[0].html, /Customer catalog invitation expired/);
+  assert.match(seller[0].html, /<p>Hello,<\/p>/);
+  assert.doesNotMatch(seller[0].html, /Hello Taylor Morgan/);
+  assert.match(seller[0].html, /Customer name/);
+  assert.equal(seller[0].to, invitation.sharedBy);
   assert.match(seller[0].html, /MANAGE MY CUSTOMERS/);
   assert.match(emails[0].email.html, /Unused PDF catalog invitation expired/);
   assert.deepEqual(await state.invitationStore.get('invitation:pending-invitation', { type: 'json' }), invitation);

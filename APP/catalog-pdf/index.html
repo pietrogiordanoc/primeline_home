@@ -32,7 +32,7 @@
   <title>Prime Line Magazine Catalog</title>
   <link rel="icon" type="image/gif" href="/images/favicon.gif">
   <link rel="stylesheet" href="/assets/css/base.css">
-  <link rel="stylesheet" href="./catalog-pdf.css">
+  <link rel="stylesheet" href="./catalog-pdf.css?v=20261230-specials">
   <link rel="stylesheet" href="./catalog-mode.css">
 </head>
 <body>
@@ -109,6 +109,13 @@
         <span aria-hidden="true">←</span> Back to PDF Magazine
       </button>
       <h2 id="catalogSpecialsTitle">Specials of the Week</h2>
+      <div class="catalog-specials-download-bar" id="specialsDownloadBar" hidden>
+        <button class="catalog-action catalog-specials-download" id="downloadWeeklySpecials" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>
+          <span>DOWNLOAD SPECIALS — PDF</span>
+        </button>
+        <p id="specialsDownloadStatus" role="status" aria-live="polite" hidden></p>
+      </div>
       <p class="catalog-specials-loading" id="catalogSpecialsLoading" role="status" aria-live="polite">Loading Specials of the Week...</p>
       <div class="catalog-specials-error" id="catalogSpecialsError" role="alert" hidden>
         <p id="catalogSpecialsErrorMessage"></p>
@@ -159,3 +166,4 @@
   <script type="module" src="./catalog-pdf.js?v=web-customer-1"></script>
 </body>
 </html>
+

@@ -15,6 +15,9 @@ const catalogSpecialsErrorMessage = document.querySelector('#catalogSpecialsErro
 const catalogSpecialsEmpty = document.querySelector('#catalogSpecialsEmpty');
 const catalogSpecialsImages = document.querySelector('#catalogSpecialsImages');
 const retryWeeklySpecials = document.querySelector('#retryWeeklySpecials');
+const specialsDownloadBar = document.querySelector('#specialsDownloadBar');
+const downloadWeeklySpecials = document.querySelector('#downloadWeeklySpecials');
+const specialsDownloadStatus = document.querySelector('#specialsDownloadStatus');
 const catalogMode = document.querySelector('#catalogMode');
 const staffDownloadButton = document.querySelector('#staffDownloadButton');
 const shareCatalogButton = document.querySelector('#shareCatalogButton');
@@ -40,6 +43,46 @@ const supervisorCustomersUrl = '/admin/?view=as-salesperson&seller=' + encodeURI
 let supervisionAuthorized = false;
 let loadTimeout;
 let specialsLoadId = 0;
+let specialsPageUrls = [];
+let specialsDownloadController;
+
+const resetSpecialsDownload = () => {
+  specialsDownloadController?.abort();
+  specialsDownloadController = undefined;
+  specialsPageUrls = [];
+  if (!specialsDownloadBar) return;
+  specialsDownloadBar.hidden = true;
+  downloadWeeklySpecials.disabled = false;
+  downloadWeeklySpecials.querySelector('span').textContent = 'DOWNLOAD SPECIALS — PDF';
+  specialsDownloadStatus.hidden = true;
+  specialsDownloadStatus.textContent = '';
+};
+
+downloadWeeklySpecials?.addEventListener('click', async () => {
+  if (!specialsPageUrls.length || specialsDownloadController) return;
+  const controller = new AbortController();
+  specialsDownloadController = controller;
+  downloadWeeklySpecials.disabled = true;
+  downloadWeeklySpecials.querySelector('span').textContent = 'PREPARING PDF…';
+  specialsDownloadStatus.hidden = true;
+  try {
+    const { fetchSpecialsPdf, saveSpecialsPdf } = await import('./specials-pdf.js');
+    const pdf = await fetchSpecialsPdf(specialsPageUrls.slice(), controller.signal);
+    if (!controller.signal.aborted) saveSpecialsPdf(pdf);
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      console.error('Specials PDF could not be downloaded.', error);
+      specialsDownloadStatus.textContent = 'Unable to download Specials. Please try again.';
+      specialsDownloadStatus.hidden = false;
+    }
+  } finally {
+    if (specialsDownloadController === controller) {
+      specialsDownloadController = undefined;
+      downloadWeeklySpecials.disabled = false;
+      downloadWeeklySpecials.querySelector('span').textContent = 'DOWNLOAD SPECIALS — PDF';
+    }
+  }
+});
 
 const setAccessStatus = (message, isError = false) => {
   accessStatus.textContent = message;
@@ -71,6 +114,7 @@ frame.addEventListener('error', showViewerError);
 
 const loadWeeklySpecials = async () => {
   const loadId = ++specialsLoadId;
+  resetSpecialsDownload();
   catalogSpecialsLoading.hidden = false;
   catalogSpecialsError.hidden = true;
   catalogSpecialsEmpty.hidden = true;
@@ -87,9 +131,10 @@ const loadWeeklySpecials = async () => {
       return;
     }
 
+    specialsPageUrls = files.map(file => getWeeklySpecialUrl(file.name));
     files.forEach((file, index) => {
       const image = document.createElement('img');
-      image.src = getWeeklySpecialUrl(file.name);
+      image.src = specialsPageUrls[index];
       image.alt = `Weekly special ${Number(file.name.match(/\d+/)[0])}`;
       image.loading = index < 2 ? 'eager' : 'lazy';
       image.decoding = 'async';
@@ -97,6 +142,7 @@ const loadWeeklySpecials = async () => {
       catalogSpecialsImages.append(image);
     });
     catalogSpecialsImages.hidden = false;
+    if (specialsDownloadBar) specialsDownloadBar.hidden = false;
   } catch (error) {
     if (loadId !== specialsLoadId) return;
     console.error('Weekly specials could not be loaded.', error);
@@ -117,6 +163,8 @@ openWeeklySpecials.addEventListener('click', () => {
 });
 
 const returnToMagazine = () => {
+  ++specialsLoadId;
+  resetSpecialsDownload();
   catalogSpecials.hidden = true;
   backToMagazine.hidden = true;
   viewer.hidden = false;
@@ -370,3 +418,4 @@ const initialize = async () => {
   }
 };
 initialize();
+
