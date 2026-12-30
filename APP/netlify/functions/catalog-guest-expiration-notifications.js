@@ -34,7 +34,7 @@ const buildExpirationEmail = ({ customerName, customerEmail, salespersonName, sa
     ['Original salesperson', salesperson],
     ['Expiration date (UTC)', expirationDate]
   ];
-  const heading = unusedInvitation ? 'Unused PDF catalog invitation expired' : 'PDF Catalog access expired';
+  const heading = unusedInvitation ? 'Catalog invitation expired' : 'Catalog access expired';
   const notice = unusedInvitation
     ? 'This is your Super Admin notification of a customer invitation that expired before it was opened.'
     : 'This is your Super Admin notification of an expired customer catalog access.';
@@ -59,13 +59,11 @@ const buildSellerExpirationEmail = async (event, dependencies) => {
   const management = await catalogSellerEmailLink(salespersonEmail, salespersonEmail, { ...dependencies, sellerMagicToken: token });
   // Historic invitation names are free-text and may refer to a customer.
   const greeting = 'Hello,';
-  const heading = unusedInvitation ? 'Customer catalog invitation expired' : 'Customer catalog access expired';
+  const heading = unusedInvitation ? 'Catalog invitation expired' : 'Catalog access expired';
   const explanation = unusedInvitation
     ? 'Your customer did not open the invitation before it expired.'
     : "Your customer's catalog access has expired.";
-  const instructions = unusedInvitation
-    ? 'Please review this customer and send a new invitation if appropriate.'
-    : 'Please review this customer and decide whether to extend catalog access, make it permanent or leave it expired. You can manage access directly in My Customers. No access has been renewed automatically.';
+  const instructions = 'This is just a notice. You do not need to renew access unless you wish to. If the customer tries to open the catalog again, they can request renewal through a short form, and you will be notified by email.';
   return {
     to: salespersonEmail,
     subject: `Prime Line | ${heading} | ${customerEmail}`,
