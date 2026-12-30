@@ -480,7 +480,15 @@ export const sendGuestEmailWithResult = async ({ to, subject, text, html }, idem
       },
       body: JSON.stringify({ from: process.env.FROM_EMAIL || 'info@primelinedist.com', to: [to], subject, text, html })
     });
-    if (response.ok) return { status: 'accepted' };
+    if (response.ok) {
+      // An accepted HTTP response is authoritative even if its body is unavailable.
+      let messageId;
+      try {
+        const data = await response.json();
+        if (typeof data?.id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(data.id)) messageId = data.id;
+      } catch { /* Optional Resend reference. */ }
+      return { status: 'accepted', ...(messageId ? { messageId } : {}) };
+    }
     console.error(`Catalog recovery email request returned HTTP ${response.status}.`);
     return { status: response.status >= 500 || response.status === 408 || response.status === 409 ? 'unknown' : 'failed' };
   } catch {
@@ -695,3 +703,4 @@ export const getEmployeeCatalogSession = async (
   if (!(await verifySession(session))) return null;
   return { ...session, sessionId };
 };
+

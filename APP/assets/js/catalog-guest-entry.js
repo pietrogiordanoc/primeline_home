@@ -115,10 +115,11 @@
         const {response,result}=await post(entryUrl,{action:'renew',email,name:renewForm.elements.name.value,
           company:renewForm.elements.company.value,message:renewForm.elements.message.value});
         if(!response.ok||!['submitted','recorded'].includes(result.state))throw Error(result.error||'Could not submit the request.');
-        show('submitted');setStatus(result.message,result.state==='recorded');
+        show(result.state);setStatus(result.message,result.state==='recorded');
       });
     });
     show('email');
   };
   globalThis.PrimeLineCatalogEntry={mount};
 })();
+

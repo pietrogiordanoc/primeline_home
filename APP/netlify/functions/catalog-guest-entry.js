@@ -61,7 +61,14 @@ const rateLimit = async (store, key, time, max, windowMs) => {
 };
 
 const notifyRenewal = async (request, deps) => {
-  const send = deps.sendRenewalEmail || sendGuestEmailWithResult;
+  const send = async (message, key) => {
+    try {
+      return await (deps.sendRenewalEmail || sendGuestEmailWithResult)(message, key);
+    } catch {
+      console.error('Catalog renewal notification outcome is unknown.');
+      return { status: 'unknown' };
+    }
+  };
   const heading = 'Catalog access renewal requested';
   const lines = [
     `Customer email: ${request.email}`, `Name: ${request.name || 'Not provided'}`,
@@ -75,6 +82,7 @@ const notifyRenewal = async (request, deps) => {
   const outcomes = {};
   // Independent admin copy keeps the salesperson's personal sign-in credential private.
   if (request.owner && request.owner !== ADMIN_EMAIL) {
+    try {
     const sellerHeading = 'Your customer’s catalog access has expired';
     const sellerIntro = 'Your customer has requested a renewal.';
     const sellerAction = 'Open your customer list, find the customer below and choose Manage Access to renew their catalog access if appropriate.';
@@ -94,17 +102,23 @@ const notifyRenewal = async (request, deps) => {
     const sellerBody = `<p style="font-size:20px;line-height:1.4;font-weight:bold;color:#17284d;margin:12px 0;">${escapeHtml(sellerIntro)}</p><p style="font-size:15px;line-height:1.6;color:#50596a;margin:12px 0 18px;">${escapeHtml(sellerAction)}</p>${link.html}${customerDetails}`;
     outcomes.seller = (await send({ to: request.owner, subject: `Prime Line | Action requested: renew catalog access for ${request.email}`,
       text: sellerText, html: renderCatalogEmail({ baseUrl, heading: sellerHeading, eyebrow: 'Catalog Renewal Request', body: sellerBody }) }, `catalog-renewal/${request.id}/seller`))?.status;
+    } catch {
+      outcomes.seller = 'failed';
+      console.error('Catalog renewal seller email could not be prepared.');
+    }
   }
   const adminLink = `${baseUrl}/admin/?view=catalog`;
   outcomes.admin = (await send(labelCatalogAdminCopy({ to: ADMIN_EMAIL, subject: `Prime Line | ${heading} for ${request.email}`,
     text: details + '\n\nManage catalog access: ' + adminLink,
     html: renderCatalogEmail({ baseUrl, heading, eyebrow: 'Catalog Administration', body: box + `<p><a href="${escapeHtml(adminLink)}">Manage catalog access</a></p>` }) }, `the catalog renewal request from ${request.email}`), `catalog-renewal/${request.id}/admin`))?.status;
-  if (outcomes.admin !== 'accepted' || (request.owner && request.owner !== ADMIN_EMAIL && outcomes.seller !== 'accepted')) return outcomes;
+  // Acknowledge receipt of the recorded request when at least one responsible party
+  // was notified, without claiming the salesperson received it when that failed.
+  if (outcomes.admin !== 'accepted' && outcomes.seller !== 'accepted') return outcomes;
   let ownerName = request.ownerName || '';
   if (request.owner && !ownerName) {
     try { ownerName = (await getEmployeeProfile(request.owner, deps.getEmployeeProfileStore)).fullName || ''; } catch { /* The email is still sufficient contact information. */ }
   }
-  const customerText = request.owner
+  const customerText = request.owner && request.owner !== ADMIN_EMAIL && outcomes.seller === 'accepted'
     ? 'Thank you for your catalog access renewal request. It has been sent to your Prime Line sales representative for review. You will receive a confirmation when your access is renewed.'
     : 'Thank you for your catalog access renewal request. It has been sent to Prime Line Customer Service for review. You will receive a confirmation when your access is renewed.';
   const representative = request.owner
@@ -172,9 +186,14 @@ export const createGuestEntryHandler = (deps = {}) => async event => {
       }
       if (access.state !== 'expired') return emailUnavailable();
       const profile = await store.get(`profile:${emailHash}`,{type:'json'});
+      const owner = seller(access.record);
+      let ownerName = safeField(access.record.sharedByName,120);
+      if (owner && !ownerName) {
+        try { ownerName = safeField((await getEmployeeProfile(owner,deps.getEmployeeProfileStore)).fullName,120); } catch { /* Keep contact email available. */ }
+      }
       return jsonResponse({ state:'expired',email,name:safeField(profile?.name || access.record.customerName,120),
         company:safeField(profile?.company || access.record.customerCompany,160),
-        sellerEmail:seller(access.record),sellerName:safeField(access.record.sharedByName,120) },200,[cookie(id)]);
+        sellerEmail:owner,sellerName:ownerName },200,[cookie(id)]);
     }
 
     if (challenge.state !== 'renewal') return jsonResponse({ error:'Verify your email before requesting renewal.' },401);
@@ -212,7 +231,7 @@ export const createGuestEntryHandler = (deps = {}) => async event => {
       try { outcomes = await notifyRenewal(request,deps); } catch { console.error('Catalog renewal notification failed.'); }
       const delivered = outcomes.admin==='accepted' && (!request.owner || request.owner===ADMIN_EMAIL || outcomes.seller==='accepted');
       await store.setJSON(`renewal:${emailHash}:${id}`,{...request,status:delivered?'notified':'notification_pending',outcomes});
-      if (!delivered) return jsonResponse({state:'recorded',message:'Your request was recorded, but email delivery could not be confirmed. Please contact Customer Service if you do not hear back.'},200,[cookie('',0)]);
+      if (!delivered) return jsonResponse({state:'recorded',message:'Your request was recorded, but one or more notification emails could not be confirmed. Please contact Customer Service if you do not hear back.'},200,[cookie('',0)]);
       if (outcomes.customer !== 'accepted') return jsonResponse({state:'recorded',message:'Your request was sent for review, but your confirmation email could not be confirmed.'},200,[cookie('',0)]);
       return jsonResponse({state:'submitted',message:'Your renewal request has been received. Your sales representative will review it.'},200,[cookie('',0)]);
     } finally { await release(); }
@@ -223,3 +242,4 @@ export const createGuestEntryHandler = (deps = {}) => async event => {
 };
 
 export default adaptNetlifyHandler(createGuestEntryHandler());
+

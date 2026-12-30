@@ -105,13 +105,16 @@ const reserveCustomerExpiration = async (store, key, expiresAt) => {
   throw new Error('Expiration notification watermark conflicted repeatedly.');
 };
 
-const claimExpirationEvent = async (store, storeKey, invitationId, expiresAt, now) => {
+const validMessageId = value => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
+
+const claimExpirationEvent = async (store, storeKey, invitationId, expiresAt, now, recipient) => {
   for (let attempt = 0; attempt < 5; attempt++) {
     const existing = await store.getWithMetadata(storeKey, { type: 'json' });
     if (!existing) {
       const data = {
         invitationId,
         expiresAt,
+        recipient,
         status: 'sending',
         attempts: 1,
         updatedAt: now()
@@ -128,6 +131,7 @@ const claimExpirationEvent = async (store, storeKey, invitationId, expiresAt, no
     if (!existing.etag) throw new Error('Expiration notification metadata is unavailable.');
     const data = {
       ...existing.data,
+      recipient,
       status: 'sending',
       attempts: (Number.isSafeInteger(existing.data.attempts) ? existing.data.attempts : 1) + 1,
       updatedAt: now()
@@ -143,7 +147,7 @@ const claimExpirationEvent = async (store, storeKey, invitationId, expiresAt, no
 
 const sendExpirationNotification = async (store, event, dependencies, now, seller = false) => {
   const { storeKey, idempotencyKey } = getEventKey(event.invitationId, event.expiresAt, seller);
-  const claim = await claimExpirationEvent(store, storeKey, event.invitationId, event.expiresAt, now);
+  const claim = await claimExpirationEvent(store, storeKey, event.invitationId, event.expiresAt, now, seller ? event.salespersonEmail : ADMIN_EMAIL);
   if (!claim) return 'skipped';
 
   let delivery;
@@ -177,7 +181,7 @@ const sendExpirationNotification = async (store, event, dependencies, now, selle
     ...claim.data,
     status,
     updatedAt: now(),
-    ...(status === 'sent' ? { sentAt: now() } : {})
+    ...(status === 'sent' ? { sentAt: now(), ...(validMessageId(delivery.messageId) ? { messageId: delivery.messageId } : {}) } : {})
   }, { onlyIfMatch: claim.etag });
   if (!updated.modified) throw new Error('Expiration notification status could not be recorded.');
   if (status === 'failed') console.error('Catalog expiration notification was rejected by Resend.');
@@ -413,4 +417,5 @@ export default async () => {
 };
 
 export const config = { schedule: '*/15 * * * *' };
+
 

@@ -543,6 +543,40 @@ const indexRowsAt = (rows, now, isSuperAdmin, sellerMode = false) => rows.map((r
   return entry;
 });
 
+// Read the actual seller event for this precise expiration, not the admin
+// notification or a different customer's/expiration's watermark.
+export const attachSellerExpirationNotices = async (entries, dependencies) => {
+  const relevant = entries.filter(row => ['expired', 'awaiting-response'].includes(row.status) &&
+    Number.isFinite(row.expiresAt));
+  if (!relevant.length) return;
+  let store;
+  try {
+    store = await (dependencies.getExpirationNotificationStore ||
+      (() => getStore('prime-line-guest-expiration-notifications')))();
+  } catch { /* Do not break the admin list if audit storage is unavailable. */ }
+  await Promise.all(relevant.map(async row => {
+    const owner = normalizeEmail(row.sharedBy);
+    if (!validSeller(owner)) { row.sellerExpirationNotice = { status: 'no-seller' }; return; }
+    if (owner === normalizeEmail(ADMIN_EMAIL)) { row.sellerExpirationNotice = { status: 'admin-owner' }; return; }
+    if (!store) { row.sellerExpirationNotice = { status: 'unavailable' }; return; }
+    try {
+      const digest = createHash('sha256').update(`${row.invitationId || row.id}:${row.expiresAt}`).digest('hex');
+      const event = await store.get(`seller-expiration:${digest}`, { type: 'json' });
+      const recipient = normalizeEmail(event?.recipient);
+      const status = !event ? 'unrecorded' : event.status === 'sent'
+        ? (!recipient ? 'legacy-sent' : recipient === owner ? 'sent' : 'previous-seller')
+        : ['failed', 'unknown', 'sending'].includes(event.status) ? event.status : 'unavailable';
+      row.sellerExpirationNotice = {
+        status, ...(recipient ? { recipient } : {}),
+        ...(Number.isFinite(event?.sentAt) ? { sentAt: event.sentAt } : {}),
+        ...(Number.isFinite(event?.updatedAt) ? { updatedAt: event.updatedAt } : {}),
+        ...(typeof event?.messageId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(event.messageId)
+          ? { messageId: event.messageId } : {})
+      };
+    } catch { row.sellerExpirationNotice = { status: 'unavailable' }; }
+  }));
+};
+
 const queryAdminRows = (rows, query, now, isSuperAdmin) => {
   const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
   const order = new Map([['24 Hours', 1], ['7 Days', 2], ['1 Month', 3], ['3 Months', 4], ['6 Months', 5], ['Extended', 6], ['Permanent', 7]]);
@@ -947,6 +981,7 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
       const rows = indexRowsAt(ownedRows, asOf, isSuperAdmin, sellerMode);
       const result = queryAdminRows(rows, query, asOf, isSuperAdmin);
       if (!result) return jsonResponse({ error: 'Invalid catalog access query.' }, 400);
+      if (isSuperAdmin) await attachSellerExpirationNotices(result.entries, dependencies);
       const nextExpiration = rows.reduce((next, row) =>
         ['active', 'pending'].includes(row.status) && Number.isFinite(row.expiresAt) && row.expiresAt > asOf
           ? Math.min(next, row.expiresAt) : next, Infinity);
@@ -1598,3 +1633,4 @@ export const createCatalogGuestAdminHandler = (dependencies = {}) => async (even
 };
 
 export default adaptNetlifyHandler(createCatalogGuestAdminHandler());
+

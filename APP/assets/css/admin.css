@@ -223,3 +223,13 @@
 .admin-application-links .admin-secondary-button{display:inline-flex;align-items:center;text-decoration:none;}
 .admin-application-footer{margin-top:12px;flex-wrap:wrap;}
 .admin-application-actions{display:flex;align-items:center;gap:8px;margin-left:auto;flex-shrink:0;}
+
+
+/* Super Admin expiration notification audit */
+.guest-expiration-notice{margin-top:5px;font-size:10px;line-height:1.45;overflow-wrap:anywhere;max-width:210px;}
+.guest-expiration-notice summary{cursor:pointer;font-weight:600;list-style-position:inside;color:#966000;}
+.guest-expiration-notice.is-sent summary{color:#167047;}
+.guest-expiration-notice.is-failed summary{color:#a72929;}
+.guest-expiration-notice small,.guest-expiration-notice a{display:block;margin-top:4px;font-size:10px;}
+.guest-expiration-notice small{color:#647184;font-weight:400;}
+@media(max-width:767px){.guest-expiration-notice{grid-column:2;max-width:none;}}
