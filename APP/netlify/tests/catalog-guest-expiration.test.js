@@ -97,9 +97,16 @@ test('notifies admin and seller once for an unused expired invitation, with dist
   assert.equal(second.seller.sent, 0);
   assert.equal(emails.length, 1);
   assert.equal(seller.length, 1);
-  assert.match(seller[0].html, /Customer catalog invitation expired/);
+  assert.match(seller[0].html, /Catalog invitation expired/);
+  assert.match(seller[0].html, /<p>Hello,<\/p>/);
+  assert.doesNotMatch(seller[0].html, /Hello Taylor Morgan/);
+  assert.match(seller[0].html, /Customer name/);
+  assert.equal(seller[0].to, invitation.sharedBy);
   assert.match(seller[0].html, /MANAGE MY CUSTOMERS/);
-  assert.match(emails[0].email.html, /Unused PDF catalog invitation expired/);
+  assert.match(seller[0].html, /request renewal through a short form/);
+  assert.match(seller[0].html, /You do not need to renew access unless you wish to/);
+  assert.doesNotMatch(seller[0].html, /Unused PDF catalog/);
+  assert.match(emails[0].email.html, /Catalog invitation expired/);
   assert.deepEqual(await state.invitationStore.get('invitation:pending-invitation', { type: 'json' }), invitation);
   assert.equal((await state.notificationStore.list({ prefix: 'expiration:' })).blobs.length, 1);
 });
@@ -357,7 +364,7 @@ test('seller gets the branded one-use personal link and admin receives no privat
   assert.equal(seller[0].message.to, grant.sharedBy);
   assert.match(seller[0].message.html, /MANAGE MY CUSTOMERS/);
   assert.match(seller[0].message.html, /Buyer &lt;Co&gt;/);
-  assert.match(seller[0].message.text, /No access has been renewed automatically/);
+  assert.match(seller[0].message.text, /You do not need to renew access unless you wish to/);
   const token = decodeURIComponent(seller[0].message.text.match(/#seller=([^\s]+)/)[1]);
   assert.equal(await consumeSellerMagicToken(token, state.sellerAuthStore, now), grant.sharedBy);
   assert.equal(await consumeSellerMagicToken(token, state.sellerAuthStore, now), null);

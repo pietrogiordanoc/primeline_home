@@ -34,7 +34,7 @@ const buildExpirationEmail = ({ customerName, customerEmail, salespersonName, sa
     ['Original salesperson', salesperson],
     ['Expiration date (UTC)', expirationDate]
   ];
-  const heading = unusedInvitation ? 'Unused PDF catalog invitation expired' : 'PDF Catalog access expired';
+  const heading = unusedInvitation ? 'Catalog invitation expired' : 'Catalog access expired';
   const notice = unusedInvitation
     ? 'This is your Super Admin notification of a customer invitation that expired before it was opened.'
     : 'This is your Super Admin notification of an expired customer catalog access.';
@@ -53,26 +53,25 @@ const buildExpirationEmail = ({ customerName, customerEmail, salespersonName, sa
 
 // Separate delivery records keep seller failures from resending the admin email.
 const buildSellerExpirationEmail = async (event, dependencies) => {
-  const { customerName, customerEmail, salespersonName, salespersonEmail, expiresAt, unusedInvitation } = event;
+  const { customerName, customerEmail, salespersonEmail, expiresAt, unusedInvitation } = event;
   const expirationDate = new Date(expiresAt).toUTCString();
   const token = await issueSellerMagicToken(salespersonEmail, dependencies);
   const management = await catalogSellerEmailLink(salespersonEmail, salespersonEmail, { ...dependencies, sellerMagicToken: token });
-  const greeting = salespersonName ? `Hello ${salespersonName},` : 'Hello,';
-  const heading = unusedInvitation ? 'Customer catalog invitation expired' : 'Customer catalog access expired';
+  // Historic invitation names are free-text and may refer to a customer.
+  const greeting = 'Hello,';
+  const heading = unusedInvitation ? 'Catalog invitation expired' : 'Catalog access expired';
   const explanation = unusedInvitation
     ? 'Your customer did not open the invitation before it expired.'
     : "Your customer's catalog access has expired.";
-  const instructions = unusedInvitation
-    ? 'Please review this customer and send a new invitation if appropriate.'
-    : 'Please review this customer and decide whether to extend catalog access, make it permanent or leave it expired. You can manage access directly in My Customers. No access has been renewed automatically.';
+  const instructions = 'This is just a notice. You do not need to renew access unless you wish to. If the customer tries to open the catalog again, they can request renewal through a short form, and you will be notified by email.';
   return {
     to: salespersonEmail,
     subject: `Prime Line | ${heading} | ${customerEmail}`,
-    text: `${greeting}\n\n${explanation}\nCustomer: ${customerName || customerEmail}.\nCustomer email: ${customerEmail}\nExpiration: ${expirationDate}\n\n${instructions}${management.text}`,
+    text: `${greeting}\n\n${explanation}\n${customerName ? `Customer name: ${customerName}\n` : ''}Customer email: ${customerEmail}\nExpiration: ${expirationDate}\n\n${instructions}${management.text}`,
     html: renderCatalogEmail({
       heading, eyebrow: 'Catalog Management',
       body: `<p>${escapeHtml(greeting)}</p><p style="font-size:17px;line-height:1.7;"><strong>${escapeHtml(explanation)}</strong></p><p style="line-height:1.7;">${escapeHtml(instructions)}</p>${management.html}
-        <dl><dt><strong>Customer</strong></dt><dd>${escapeHtml(customerName || customerEmail)}</dd>
+        <dl>${customerName ? `<dt><strong>Customer name</strong></dt><dd>${escapeHtml(customerName)}</dd>` : ''}
         <dt><strong>Customer email</strong></dt><dd>${escapeHtml(customerEmail)}</dd>
         <dt><strong>Expiration (UTC)</strong></dt><dd>${escapeHtml(expirationDate)}</dd></dl>`,
       footer: 'Prime Line Distributors · Catalog Administration'
@@ -417,5 +416,6 @@ export default async () => {
 };
 
 export const config = { schedule: '*/15 * * * *' };
+
 
 
