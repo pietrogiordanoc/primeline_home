@@ -481,3 +481,79 @@ test('recovers only an old proven bounded lock; leaves unverified locks intact',
   await state.invitationStore.setJSON(key, { owner: 'other', createdAt: now - 1000000, bounded: true });
   assert.equal((await notifyExpiredGuestInvitations(dependencies)).seller.sent, 1);
 });
+
+
+test('seller notification audit identifies exact expiry, recipient and Resend reference without inventing legacy evidence', async () => {
+  const { attachSellerExpirationNotices } = await import('../functions/catalog-guest-admin.js');
+  const now = Date.UTC(2026, 11, 30), expiresAt = now - 1000;
+  const messageId = '12345678-1234-1234-1234-123456789abc';
+  const owner = 'sales@primelinedist.com';
+  const invitation = { id:'audit-invite', customerEmail:'buyer@example.com', sharedBy:owner, status:'pending', expiresAt };
+  const state = makeDependencies({ invitations:[invitation], now,
+    sendExpirationEmail:async()=>({status:'accepted'}),
+    sendSellerExpirationEmail:async()=>({status:'accepted',messageId}) });
+  assert.equal((await notifyExpiredGuestInvitations(state.dependencies)).seller.sent,1);
+  const row = { id:'grant', invitationId:invitation.id, expiresAt, sharedBy:owner,status:'expired' };
+  const rows = [row,{...row,sharedBy:'new@primelinedist.com'}, {...row,expiresAt:expiresAt-1}, {...row,status:'active'}];
+  await attachSellerExpirationNotices(rows,state.dependencies);
+  assert.deepEqual(row.sellerExpirationNotice,{status:'sent',recipient:owner,sentAt:now,updatedAt:now,messageId});
+  assert.equal(rows[1].sellerExpirationNotice.status,'previous-seller');
+  assert.equal(rows[2].sellerExpirationNotice.status,'unrecorded');
+  assert.equal(rows[3].sellerExpirationNotice,undefined);
+  const digest = createHash('sha256').update(invitation.id+':'+expiresAt).digest('hex');
+  const key = 'seller-expiration:'+digest;
+  for (const [status,expected] of [['sent','legacy-sent'],['failed','failed'],['unknown','unknown'],['sending','sending']]) {
+    await state.notificationStore.setJSON(key,{status,expiresAt,invitationId:invitation.id});
+    await attachSellerExpirationNotices([row],state.dependencies);
+    assert.equal(row.sellerExpirationNotice.status,expected);
+    assert.equal(row.sellerExpirationNotice.recipient,undefined);
+  }
+  await attachSellerExpirationNotices([row],{getExpirationNotificationStore:async()=>{throw Error('offline')}});
+  assert.equal(row.sellerExpirationNotice.status,'unavailable');
+});
+
+test('returning expired customer can submit again from entry; seller failure cannot suppress admin notice or honest receipt', async () => {
+  const { createGuestEntryHandler } = await import('../functions/catalog-guest-entry.js');
+  const { createCatalogGuestRedeemHandler } = await import('../functions/catalog-guest-redeem.js');
+  const { createGuestInvitationRecord, GUEST_DEVICE_COOKIE } = await import('../shared/catalog-guest-access.js');
+  const now = Date.UTC(2026,11,30), owner = 'sales@primelinedist.com', email = 'buyer@example.com';
+  const { invitation, token } = createGuestInvitationRecord({customerEmail:email,duration:'7-days',sharedBy:owner,sharedByName:'Taylor Morgan',now:now-86400000*40});
+  invitation.expiresAt = now-1000;
+  const state = makeDependencies({now,invitations:[invitation]});
+  await state.invitationStore.setJSON('token:'+invitation.tokenHash,{invitationId:invitation.id});
+  const entryStore=createStore(), claimStore=createStore(), indexStore=createStore();
+  const messages=[];
+  let failSeller=true;
+  const deps={...state.dependencies,getEntryStore:async()=>entryStore,getClaimStore:async()=>claimStore,
+    getGuestAdminIndexStore:async()=>indexStore,createCode:()=>123456,sellerMagicToken:'test-seller-token',
+    getPublicBaseUrl:()=> 'https://primelinedist.com',
+    sendCodeEmail:async m=>{messages.push(m);return true},
+    sendRenewalEmail:async m=>{messages.push(m);if(failSeller&&m.to===owner)throw Error('test failure');return {status:'accepted'}}};
+  const device=GUEST_DEVICE_COOKIE+'=11111111-1111-4111-8111-111111111119';
+  const event=(body,cookie=device)=>({httpMethod:'POST',headers:{host:'primelinedist.com',origin:'https://primelinedist.com','x-forwarded-proto':'https',cookie},body:JSON.stringify(body)});
+  const redeem=createCatalogGuestRedeemHandler(deps);
+  assert.equal((await redeem(event({purpose:'invite',token}))).statusCode,401);
+  const entry=createGuestEntryHandler(deps);
+  const run=async()=>{
+    const requested=await entry(event({action:'request',email}));
+    assert.equal(JSON.parse(requested.body).state,'code');
+    const cookie=requested.multiValueHeaders['Set-Cookie'][0].split(';')[0]+'; '+device;
+    const verified=await entry(event({action:'verify',email,code:'123456'},cookie));
+    assert.equal(JSON.parse(verified.body).state,'expired');
+    assert.equal(JSON.parse(verified.body).sellerEmail,owner);
+    return JSON.parse((await entry(event({action:'renew',email,name:'Buyer',company:'Demo'},cookie))).body);
+  };
+  assert.equal((await run()).state,'recorded');
+  assert.deepEqual(messages.map(x=>x.to),[email,owner,ADMIN_EMAIL,email]);
+  assert.match(messages[3].text,/Customer Service/);
+  assert.doesNotMatch(messages[3].text,/sent to your Prime Line sales representative/);
+  failSeller=false;
+  assert.equal((await run()).state,'submitted');
+  assert.deepEqual(messages.slice(4).map(x=>x.to),[email,owner,ADMIN_EMAIL,email]);
+  assert.match(messages[5].html,/REVIEW CUSTOMER ACCESS/);
+  assert.match(messages[6].html,/SUPER ADMIN COPY/);
+  assert.match(messages[7].html,/Taylor Morgan/);
+  assert.equal((await entryStore.list({prefix:'renewal:'})).blobs.length,2);
+  assert.equal((await state.invitationStore.get('invitation:'+invitation.id,{type:'json'})).expiresAt,invitation.expiresAt);
+  assert.equal((await state.grantStore.list({prefix:'grant:'})).blobs.length,0);
+});

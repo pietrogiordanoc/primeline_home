@@ -128,6 +128,40 @@ const refreshSharedByOptions = (values) => {
   guestAccessSharedByFilter.value = salespeople.has(selected) ? selected : '';
 };
 
+const renderSellerExpirationNotice = notice => {
+  const labels = {
+    sent: 'Seller notified', 'legacy-sent': 'Notice sent · recipient unrecorded',
+    'previous-seller': 'Previous seller notified', failed: 'Notice failed',
+    unknown: 'Notice unconfirmed', sending: 'Notice in progress / unconfirmed',
+    unrecorded: 'No notice recorded', unavailable: 'Notice status unavailable',
+    'no-seller': 'No seller assigned', 'admin-owner': 'Super Admin is owner'
+  };
+  const details = document.createElement('details');
+  details.className = `guest-expiration-notice is-${notice.status === 'sent' ? 'sent' : notice.status === 'failed' ? 'failed' : 'review'}`;
+  const summary = document.createElement('summary');
+  summary.textContent = labels[notice.status] || labels.unavailable;
+  details.append(summary);
+  const info = document.createElement('small');
+  const date = notice.sentAt ?? notice.updatedAt;
+  info.textContent = [
+    notice.recipient ? `To: ${notice.recipient}` : '',
+    Number.isFinite(date) ? new Date(date).toLocaleString() : '',
+    ['sent', 'legacy-sent', 'previous-seller'].includes(notice.status)
+      ? 'Accepted by email provider; delivery not verified here.' : '',
+    notice.status === 'unrecorded' ? 'No matching seller notification record for this expiration.' : ''
+  ].filter(Boolean).join(' · ');
+  if (info.textContent) details.append(info);
+  if (notice.messageId && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(notice.messageId)) {
+    const link = document.createElement('a');
+    link.href = `https://resend.com/emails/${notice.messageId}`;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = 'View email in Resend';
+    details.append(link);
+  }
+  return details;
+};
+
 const renderGuestEntries = () => {
   const entries = guestEntries;
   guestAccessCount.textContent = `${guestTotal} matching record(s).`;
@@ -181,6 +215,7 @@ const renderGuestEntries = () => {
         detail.textContent = `Bulk deletion: ${entry.bulkBlockReason}`;
         cell.append(detail);
       }
+      if (label === 'Status' && isSuperAdmin && entry.sellerExpirationNotice) cell.append(renderSellerExpirationNotice(entry.sellerExpirationNotice));
       row.append(cell);
     });
 
@@ -1090,3 +1125,4 @@ export const initializeCatalogGuestAdmin = async () => {
   guestPage = 1;
   await loadGuestEntries();
 };
+
