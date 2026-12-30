@@ -65,7 +65,7 @@ const makeDependencies = ({ invitations = [], grants = [], now, sendExpirationEm
   };
 };
 
-test('does not send an access-loss email for an unused expired invitation', async () => {
+test('notifies admin and seller once for an unused expired invitation, with distinct wording', async () => {
   const now = Date.UTC(2026, 11, 1);
   const expiresAt = now - 60_000;
   const invitation = {
@@ -78,8 +78,9 @@ test('does not send an access-loss email for an unused expired invitation', asyn
     expiresAt,
     usedAt: null
   };
-  const emails = [];
+  const emails = [], seller = [];
   const state = makeDependencies({
+    sendSellerExpirationEmail: async email => { seller.push(email); return { status: 'accepted' }; },
     invitations: [invitation],
     now,
     sendExpirationEmail: async (email, key) => {
@@ -88,11 +89,19 @@ test('does not send an access-loss email for an unused expired invitation', asyn
     }
   });
 
-  assert.deepEqual(await notifyExpiredGuestInvitations(state.dependencies), { sent: 0, failed: 0, unknown: 0 });
-  assert.deepEqual(await notifyExpiredGuestInvitations(state.dependencies), { sent: 0, failed: 0, unknown: 0 });
-  assert.equal(emails.length, 0);
+  const first = await notifyExpiredGuestInvitations(state.dependencies);
+  assert.equal(first.sent, 1);
+  assert.equal(first.seller.sent, 1);
+  const second = await notifyExpiredGuestInvitations(state.dependencies);
+  assert.equal(second.sent, 0);
+  assert.equal(second.seller.sent, 0);
+  assert.equal(emails.length, 1);
+  assert.equal(seller.length, 1);
+  assert.match(seller[0].html, /Customer catalog invitation expired/);
+  assert.match(seller[0].html, /MANAGE MY CUSTOMERS/);
+  assert.match(emails[0].email.html, /Unused PDF catalog invitation expired/);
   assert.deepEqual(await state.invitationStore.get('invitation:pending-invitation', { type: 'json' }), invitation);
-  assert.equal((await state.notificationStore.list({ prefix: 'expiration:' })).blobs.length, 0);
+  assert.equal((await state.notificationStore.list({ prefix: 'expiration:' })).blobs.length, 1);
 });
 
 test('notifies once for expired redeemed access, but ignores live, permanent and revoked records', async () => {
@@ -121,7 +130,7 @@ test('notifies once for expired redeemed access, but ignores live, permanent and
     }
   });
 
-  assert.deepEqual(await notifyExpiredGuestInvitations(state.dependencies), { sent: 1, failed: 0, unknown: 0 });
+  assert.deepEqual(await notifyExpiredGuestInvitations(state.dependencies), { sent: 1, failed: 0, unknown: 0, seller: { sent: 1, failed: 0, unknown: 0 }, deferred: 0, errors: 0 });
   assert.equal(emails.length, 1);
   assert.equal(emails[0].to, ADMIN_EMAIL);
   assert.match(emails[0].text, /Jordan <Lee>/);
@@ -154,8 +163,8 @@ test('retries definite Resend failures with the same idempotency key and does no
     }
   });
 
-  assert.deepEqual(await notifyExpiredGuestInvitations(state.dependencies), { sent: 0, failed: 1, unknown: 1 });
-  assert.deepEqual(await notifyExpiredGuestInvitations(state.dependencies), { sent: 1, failed: 0, unknown: 0 });
+  assert.deepEqual(await notifyExpiredGuestInvitations(state.dependencies), { sent: 0, failed: 1, unknown: 1, seller: { sent: 2, failed: 0, unknown: 0 }, deferred: 0, errors: 0 });
+  assert.deepEqual(await notifyExpiredGuestInvitations(state.dependencies), { sent: 1, failed: 0, unknown: 0, seller: { sent: 0, failed: 0, unknown: 0 }, deferred: 0, errors: 0 });
   assert.equal(keys.filter(key => key.includes(createHash('sha256').update(`retry:${now - 1}`).digest('hex'))).length, 2);
   assert.equal(keys.filter(key => key.includes(createHash('sha256').update(`unknown:${now - 2}`).digest('hex'))).length, 1);
 });
@@ -355,7 +364,7 @@ test('seller gets the branded one-use personal link and admin receives no privat
   assert.deepEqual(await state.grantStore.get('grant:expired', { type: 'json' }), grant);
 });
 
-test('recent previously notified expiration is recovered for seller only, older history is not mailed', async () => {
+test('both recent and older outstanding seller notifications are recovered without duplicating admin notices', async () => {
   const now = Date.UTC(2026, 11, 24, 14);
   const recent = { id: 'recent', email: 'recent@example.com', sharedBy: 'sales@primelinedist.com', status: 'active', expiresAt: now - 47 * 3600000 };
   const old = { ...recent, id: 'old', email: 'old@example.com', expiresAt: now - 80 * 3600000 };
@@ -369,8 +378,9 @@ test('recent previously notified expiration is recovered for seller only, older 
   await notifyExpiredGuestInvitations(state.dependencies);
   await notifyExpiredGuestInvitations(state.dependencies);
   assert.equal(admin.length, 0);
-  assert.equal(seller.length, 1);
+  assert.equal(seller.length, 2);
   assert.match(seller[0].text, /recent@example.com/);
+  assert.match(seller[1].text, /old@example.com/);
 });
 
 test('seller definite failures retry independently; unknown results never retry', async () => {
@@ -408,4 +418,66 @@ test('seller is not emailed for a live duplicate, revoked access, awaiting respo
     await notifyExpiredGuestInvitations(state.dependencies);
     assert.equal(seller.length, 0);
   }
+});
+
+
+test('unused permanent, revoked, reissued, linked, superseded or awaiting invitations do not trigger notices', async () => {
+  const now = Date.UTC(2026, 11, 30);
+  const invitation = { id: 'expired', customerEmail: 'buyer@example.com', sharedBy: 'sales@primelinedist.com', status: 'pending', duration: '7-days', expiresAt: now - 1 };
+  for (const [invitations, grants] of [
+    [[{ ...invitation, duration: 'permanent' }], []],
+    [[{ ...invitation, status: 'revoked' }], []],
+    [[{ ...invitation, status: 'reissued' }], []],
+    [[{ ...invitation, awaitingResponseAt: now }], []],
+    [[invitation, { ...invitation, id: 'new', expiresAt: now + 1000 }], []],
+    [[invitation], [{ id: 'live', invitationId: invitation.id, email: invitation.customerEmail, status: 'active', expiresAt: null }]],
+    [[invitation], [{ id: 'pending', invitationId: invitation.id, email: invitation.customerEmail, status: 'pending', expiresAt: now - 1 }]]
+  ]) {
+    let calls = 0;
+    const send = async () => { calls++; return { status: 'accepted' }; };
+    const state = makeDependencies({ now, invitations, grants, sendExpirationEmail: send, sendSellerExpirationEmail: send });
+    const result = await notifyExpiredGuestInvitations(state.dependencies);
+    assert.equal(result.errors, 0);
+    assert.equal(calls, 0);
+  }
+});
+
+test('one customer processing failure does not block the rest and is counted', async () => {
+  const now = Date.UTC(2026, 11, 30);
+  const grants = ['broken', 'good'].map((id, i) => ({ id, email: id + '@example.com', status: 'active', sharedBy: 'sales@primelinedist.com', expiresAt: now - 1 - i }));
+  const state = makeDependencies({ now, grants, sendExpirationEmail: async () => ({ status: 'accepted' }) });
+  const get = state.notificationStore.get.bind(state.notificationStore);
+  state.notificationStore.get = async (key, options) => {
+    if (key === 'customer-expiration:' + hashEmail(grants[0].email)) throw new Error('test failure');
+    return get(key, options);
+  };
+  const result = await notifyExpiredGuestInvitations(state.dependencies);
+  assert.equal(result.errors, 1);
+  assert.equal(result.sent, 1);
+  assert.equal(result.seller.sent, 1);
+});
+
+test('time budget defers remaining records without booking notifications', async () => {
+  const now = Date.UTC(2026, 11, 30);
+  const grant = { id: 'expired', email: 'buyer@example.com', status: 'active', sharedBy: 'sales@primelinedist.com', expiresAt: now - 1 };
+  const state = makeDependencies({ now, grants: [grant], sendExpirationEmail: async () => ({ status: 'accepted' }) });
+  const result = await notifyExpiredGuestInvitations({ ...state.dependencies, deadlineReached: () => true });
+  assert.equal(result.deferred, 1);
+  assert.equal(state.notificationStore.data.size, 0);
+  assert.equal((await notifyExpiredGuestInvitations(state.dependencies)).seller.sent, 1);
+});
+
+test('recovers only an old proven bounded lock; leaves unverified locks intact', async () => {
+  const now = Date.UTC(2026, 11, 30);
+  const grant = { id: 'expired', email: 'buyer@example.com', status: 'active', sharedBy: 'sales@primelinedist.com', expiresAt: now - 1 };
+  const state = makeDependencies({ now, grants: [grant], sendExpirationEmail: async () => ({ status: 'accepted' }) });
+  const key = 'customer-share-lock:' + hashEmail(grant.email);
+  const dependencies = { ...state.dependencies, allowBoundedLockRecovery: true, hasBoundedFunctionRuntime: () => true };
+  for (const lock of [{ owner: 'other', createdAt: now - 1000000, bounded: false }, { owner: 'other', createdAt: now - 1000, bounded: true }]) {
+    await state.invitationStore.setJSON(key, lock);
+    assert.equal((await notifyExpiredGuestInvitations(dependencies)).sent, 0);
+    assert.deepEqual(await state.invitationStore.get(key, { type: 'json' }), lock);
+  }
+  await state.invitationStore.setJSON(key, { owner: 'other', createdAt: now - 1000000, bounded: true });
+  assert.equal((await notifyExpiredGuestInvitations(dependencies)).seller.sent, 1);
 });
